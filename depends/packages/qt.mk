@@ -22,6 +22,7 @@ $(package)_patches += fix-gcc16-qcompare.patch
 $(package)_patches += fix-gcc16-sfinae-qanystringview.patch
 $(package)_patches += fix-gcc16-sfinae-qbitarray.patch
 $(package)_patches += fix-gcc16-sfinae-qregularexpression.patch
+$(package)_patches += qtdeclarative_skip_svgtoqml.patch
 
 $(package)_qttranslations_file_name=$(qt_details_qttranslations_file_name)
 $(package)_qttranslations_sha256_hash=$(qt_details_qttranslations_sha256_hash)
@@ -134,6 +135,8 @@ $(package)_config_opts += -no-feature-androiddeployqt
 $(package)_config_opts += -no-feature-macdeployqt
 $(package)_config_opts += -no-feature-qmake
 $(package)_config_opts += -no-feature-windeployqt
+$(package)_config_opts += -no-feature-qml-profiler
+$(package)_config_opts += -no-feature-qml-preview
 
 ifeq ($(host),$(build))
 # Qt Tools module.
@@ -294,7 +297,8 @@ define $(package)_preprocess_cmds
   patch -p1 -i $($(package)_patch_dir)/fix-gcc16-qcompare.patch && \
   patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qanystringview.patch && \
   patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qbitarray.patch && \
-  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qregularexpression.patch
+  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qregularexpression.patch && \
+  patch -p1 -i $($(package)_patch_dir)/qtdeclarative_skip_svgtoqml.patch
 endef
 
 define $(package)_config_cmds
