@@ -25,6 +25,7 @@ class QObject;
 
 namespace interfaces {
 class PSGTPoolContext;
+class VotingManager;
 } // namespace interfaces
 
 //! The models StartGridcoinQt builds for one GUI session, handed to the front
@@ -37,6 +38,10 @@ struct ModelBundle
     MRCModel& mrc;
     ResearcherModel& researcher;
     VotingModel& voting;
+    //! The voting interface VotingModel reads, owned by StartGridcoinQt as the
+    //! models are. The QML module reads the current poll title from it on its
+    //! call runner.
+    interfaces::VotingManager& voting_manager;
     interfaces::PSGTPoolContext* psgt;
 };
 

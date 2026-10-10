@@ -1905,7 +1905,7 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // setWalletModel() builds the page's table model (attachModels
                 // keeps that order).
                 const ModelBundle models{clientModel, walletModel, mrcModel, researcherModel, votingModel,
-                                         psgt_pool_context.get()};
+                                         *voting_manager, psgt_pool_context.get()};
 
                 // Exception-safe teardown of the view models (Phase 1c-ii-c).
                 // The main window lives in an OUTER scope than the models and

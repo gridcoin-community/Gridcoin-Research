@@ -30,6 +30,8 @@ private Q_SLOTS:
     void researcherModeAndLimit();
     void pollTitleRefresh();
     void updateCheckLaneAndGates();
+    void detachOrder();
+    void attachModelsAttachesAll();
     void clipboardStrips();
     void statusReadSetsConnections();
     void syncProgressAndToolTip();
@@ -45,6 +47,7 @@ private Q_SLOTS:
     void pollTitleEmptyWhenSyncLostInFlight();
     void scraperStartsWaiting();
     void stakingToolTipFollowsMask();
+    void detachDropsReadsAndReattachReads();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_STATUSADAPTERTESTS_H

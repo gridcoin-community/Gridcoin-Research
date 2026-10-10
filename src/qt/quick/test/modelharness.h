@@ -283,7 +283,7 @@ public:
     qt_test::QmlFakeWallet& wallet() { return *wallet_fake; }
 
     //! The models as QmlFrontEnd::attachModels takes them.
-    ModelBundle bundle() { return ModelBundle{client, wallet_model, mrc, researcher, voting, nullptr}; }
+    ModelBundle bundle() { return ModelBundle{client, wallet_model, mrc, researcher, voting, voting_manager, nullptr}; }
 
     ModelHarnessIsolation isolation;
     StatusFakeNode node;

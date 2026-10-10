@@ -118,12 +118,13 @@ void QmlStatusAdapterTests::harnessBuildsModels()
         // (3) The harness builds the five models, and their settings and
         // datadir stay under its own roots.
         qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
         std::atomic<int> disconnects{0};
         qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
         qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
         fe.attachModels(harness.bundle());
 
-        harness.options.setMaskValues(true);
+        fe.provider().walletSummary().setMaskValues(true);
         QVERIFY(harness.options.getMaskValues());
         const QString settings_file = QSettings().fileName();
         QVERIFY2(settings_file.startsWith(harness.isolation.settingsRoot()), qPrintable(settings_file));
@@ -1235,6 +1236,595 @@ void QmlStatusAdapterTests::updateCheckLaneAndGates()
         QVERIFY(SerialProbe(runner));
         QCOMPARE(harness.node.m_disable_update_check_reads - before, 2);
     }
+}
+
+void QmlStatusAdapterTests::detachOrder()
+{
+    {
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        fe.attachModels(harness.bundle());
+        QVERIFY(SettleSerial(fe.callRunner()));
+        const int level = fe.provider().clientStatus().connectionLevel();
+
+        // detachWallet destroys the OverviewTxModel, which unregisters the
+        // view while the transaction source is alive.
+        fe.detachModels();
+        QCOMPARE(harness.tx_source.unregisteredViews(), std::vector<int>{GRC::VIEW_OVERVIEW});
+
+        // A detached adapter no longer follows its model.
+        emit harness.client.numConnectionsChanged(3);
+        QCOMPARE(fe.provider().clientStatus().connectionLevel(), level);
+    }
+
+    // A detach() with no attach() before it returns cleanly.
+    {
+        Clipboard clipboard(1);
+        ClientStatus status(1);
+        WalletSummary summary(1, clipboard);
+        ResearcherSummary researcher(1);
+        RecentTransactions recent(1);
+        VotingSummary voting(1);
+        AboutInfo about(1);
+        status.detach();
+        summary.detach();
+        researcher.detach();
+        recent.detach();
+        voting.detach();
+        about.detach();
+    }
+
+    // Every invokable is safe on a front end that never attached.
+    {
+        const bool old_quit = qApp->quitOnLastWindowClosed();
+        qApp->setQuitOnLastWindowClosed(false);
+        qml_test::ScopeExit restore_quit([old_quit] { qApp->setQuitOnLastWindowClosed(old_quit); });
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        fe.construct();
+        QVERIFY2(fe.rootObject(), "the root did not load");
+        fe.showMain(false);
+        qml_test::PumpFor(100ms);
+
+        QmlProvider& provider = fe.provider();
+        provider.recentTransactions().setVisibleRows(30);
+        QCOMPARE(provider.aboutInfo().checkForUpdate(), quint64{0});
+        QVERIFY(!provider.walletSummary().copyAmount(WalletSummary::Balance));
+        provider.walletSummary().setMaskValues(true);
+        provider.aboutInfo().refreshUpdateCheck();
+        qml_test::PumpFor(50ms);
+        QVERIFY(qml_test::g_rethrown.empty());
+        QVERIFY(qml_test::g_failed.empty());
+    }
+}
+
+void QmlStatusAdapterTests::detachDropsReadsAndReattachReads()
+{
+    // Each part detaches an adapter while one of its reads is in flight:
+    // posted, and held on a fake's latch or queued behind a held serial call.
+    // The read is then released and runs to its end, and the runner delivers
+    // it as it delivers any read, but detach() moved the adapter's epoch: no
+    // value the delivery sets changes and none of its signals is emitted.
+    // Parts 2, 3, 6, 7, 9 and 10 then attach the same adapter again. The
+    // dropped delivery left the read's in-flight mark, or the pending check,
+    // set, so the adapter reads again only because attach() clears it; part 6
+    // also needs attach() to reset the limit last posted.
+
+    // ClientStatus's attach read (deliverHydrate).
+    {
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        // What the delivery would show: the pushed blocks, difficulty and
+        // miner state, and the node's connection count and warnings.
+        harness.push([](interfaces::GuiStateSnapshot& next) {
+            next.height = 1234;
+            next.peers_height = 1230;
+            next.difficulty = 7.5;
+            next.staking = true;
+            next.coin_weight = 42;
+            next.net_weight = 400;
+        });
+        harness.node.m_node_count = 8;
+        harness.node.setWarnings("W");
+        qml_test::Latch latch;
+        QmlCallRunner runner(TestPolicy());
+        ClientStatus status(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            status.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.node.m_warnings_latch = nullptr;
+        });
+        // The hydrate waits in getWarnings.
+        harness.node.m_warnings_latch = &latch;
+        status.attach(harness.client, runner);
+        const QString warnings = status.statusBarWarnings();
+        QSignalSpy blocks_changed(&status, &ClientStatus::blocksChanged);
+        QSignalSpy connections_changed(&status, &ClientStatus::connectionsChanged);
+        QSignalSpy weights_changed(&status, &ClientStatus::weightsChanged);
+        QSignalSpy warnings_changed(&status, &ClientStatus::warningsChanged);
+        QSignalSpy sync_changed(&status, &ClientStatus::syncChanged);
+        QSignalSpy staking_changed(&status, &ClientStatus::stakingChanged);
+        status.detach();
+        latch.open = true;
+        // The hydrate ran to its end.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_warnings_calls >= 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(status.numBlocks(), 0);
+        QCOMPARE(status.numConnections(), 0);
+        QCOMPARE(status.difficulty(), 0.0);
+        QCOMPARE(status.stakingState(), ClientStatus::UnableToStake);
+        QCOMPARE(status.statusBarWarnings(), warnings);
+        QCOMPARE(blocks_changed.count(), 0);
+        QCOMPARE(connections_changed.count(), 0);
+        QCOMPARE(weights_changed.count(), 0);
+        QCOMPARE(warnings_changed.count(), 0);
+        QCOMPARE(sync_changed.count(), 0);
+        QCOMPARE(staking_changed.count(), 0);
+    }
+
+    // ClientStatus's status read (deliverStatusRead).
+    {
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        qml_test::Latch latch;
+        QmlCallRunner runner(TestPolicy());
+        ClientStatus status(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            status.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.node.m_warnings_latch = nullptr;
+        });
+        status.attach(harness.client, runner);
+        QVERIFY(SettleSerial(runner));
+        // What the delivery would show: the node's count, not the signal's,
+        // and the node's warnings.
+        harness.node.m_node_count = 8;
+        harness.node.setWarnings("W");
+        harness.node.m_warnings_latch = &latch;
+        const int before = harness.node.m_warnings_calls;
+        // The signal sets its own count and posts the read, which waits in
+        // getWarnings.
+        emit harness.client.numConnectionsChanged(3);
+        QCOMPARE(status.numConnections(), 3);
+        const QString warnings = status.statusBarWarnings();
+        QSignalSpy connections_changed(&status, &ClientStatus::connectionsChanged);
+        QSignalSpy warnings_changed(&status, &ClientStatus::warningsChanged);
+        QSignalSpy sync_changed(&status, &ClientStatus::syncChanged);
+        status.detach();
+        latch.open = true;
+        // The status read ran to its end.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_warnings_calls >= before + 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(status.numConnections(), 3);
+        QCOMPARE(status.statusBarWarnings(), warnings);
+        QCOMPARE(connections_changed.count(), 0);
+        QCOMPARE(warnings_changed.count(), 0);
+        QCOMPARE(sync_changed.count(), 0);
+
+        // Attached again, a connection signal posts a status read that runs
+        // and sets the node's count.
+        const int at_attach = harness.node.m_warnings_calls;
+        status.attach(harness.client, runner);
+        QVERIFY(SettleSerial(runner));
+        // The hydrate's own getWarnings call.
+        QCOMPARE(harness.node.m_warnings_calls.load(), at_attach + 1);
+        emit harness.client.numConnectionsChanged(5);
+        QCOMPARE(status.numConnections(), 5);
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_warnings_calls >= at_attach + 2; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(status.numConnections(), 8);
+        QCOMPARE(harness.node.m_warnings_calls.load(), at_attach + 2);
+    }
+
+    // ClientStatus's scraper read (deliverScraperRead).
+    {
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        // A snapshot time, so the convergence event below would read as
+        // converged.
+        interfaces::ScraperConvergenceSnapshot snapshot;
+        snapshot.time = 1700000000;
+        harness.node.setScraperSnapshot(snapshot);
+        qml_test::Latch latch;
+        QmlCallRunner runner(TestPolicy());
+        ClientStatus status(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            status.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            ReapPool();
+            harness.node.m_scraper_latch = nullptr;
+        });
+        status.attach(harness.client, runner);
+        // The attach's scraper read has been delivered: its pooled delivery
+        // is queued before the probe's.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_scraper_calls >= 1; }, 2s));
+        ReapPool();
+        QVERIFY(SerialProbe(runner));
+        // The event's read waits in getScraperConvergenceSnapshot.
+        harness.node.m_scraper_latch = &latch;
+        const int before = harness.node.m_scraper_calls;
+        emit harness.client.updateScraperStatus(static_cast<int>(scrapereventtypes::Convergence), CT_NEW);
+        QCOMPARE(status.scraperState(), ClientStatus::Waiting);
+        const QString tooltip = status.scraperToolTip();
+        QSignalSpy scraper_changed(&status, &ClientStatus::scraperChanged);
+        status.detach();
+        latch.open = true;
+        // The scraper read ran to its end, and its delivery is queued before
+        // the probe's.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_scraper_calls >= before + 1; }, 2s));
+        ReapPool();
+        QVERIFY(SerialProbe(runner));
+        QCOMPARE(status.scraperState(), ClientStatus::Waiting);
+        QCOMPARE(status.scraperToolTip(), tooltip);
+        QCOMPARE(scraper_changed.count(), 0);
+
+        // Attached again, the attach's scraper read runs and shows the
+        // snapshot's current event, now a convergence.
+        snapshot.current_event_type = static_cast<int>(scrapereventtypes::Convergence);
+        snapshot.current_event_status = CT_NEW;
+        harness.node.setScraperSnapshot(snapshot);
+        const int at_attach = harness.node.m_scraper_calls;
+        status.attach(harness.client, runner);
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_scraper_calls >= at_attach + 1; }, 2s));
+        ReapPool();
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(status.scraperState(), ClientStatus::Converged);
+        QCOMPARE(scraper_changed.count(), 1);
+    }
+
+    // WalletSummary's lock-state read (deliverLock).
+    {
+        qml_test::ModelHarness harness;
+        // What the delivery would show: a locked wallet.
+        harness.wallet().m_lock_state.crypted = true;
+        harness.wallet().m_lock_state.locked = true;
+        qt_test::FakeLatch latch;
+        QmlCallRunner runner(TestPolicy());
+        Clipboard clipboard(1);
+        WalletSummary summary(1, clipboard);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            summary.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.wallet().m_lock_state_latch = nullptr;
+        });
+        // The lock-state read waits in getLockState; the balance read queues
+        // behind it, with zero balances that would change nothing.
+        harness.wallet().m_lock_state_latch = &latch;
+        summary.attach(harness.wallet_model, &harness.options, runner);
+        QVERIFY(!summary.encryptionStatusKnown());
+        QSignalSpy status_changed(&summary, &WalletSummary::encryptionStatusChanged);
+        QSignalSpy known_changed(&summary, &WalletSummary::encryptionStatusKnownChanged);
+        summary.detach();
+        latch.open = true;
+        // The lock-state read ran to its end.
+        QVERIFY(qml_test::PumpUntil(
+            [&] { return harness.wallet().m_lock_state_thread.load() != std::thread::id{}; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(!summary.encryptionStatusKnown());
+        QCOMPARE(summary.encryptionStatus(), WalletSummary::Unencrypted);
+        QCOMPARE(status_changed.count(), 0);
+        QCOMPARE(known_changed.count(), 0);
+    }
+
+    // WalletSummary's balance read (deliverBalances).
+    {
+        qml_test::ModelHarness harness;
+        // What the delivery would show.
+        harness.wallet().m_balance = 5 * COIN;
+        harness.wallet().m_stake = 2 * COIN;
+        harness.wallet().m_unconfirmed_balance = 3 * COIN;
+        harness.wallet().m_immature_balance = 4 * COIN;
+        qt_test::FakeLatch latch;
+        QmlCallRunner runner(TestPolicy());
+        Clipboard clipboard(1);
+        WalletSummary summary(1, clipboard);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            summary.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.wallet().m_balance_latch = nullptr;
+        });
+        // The lock-state read is delivered; the balance read after it waits
+        // in tryGetBalances.
+        harness.wallet().m_balance_latch = &latch;
+        summary.attach(harness.wallet_model, &harness.options, runner);
+        QVERIFY(qml_test::PumpUntil([&] { return summary.encryptionStatusKnown(); }, 2s));
+        QSignalSpy balances_changed(&summary, &WalletSummary::balancesChanged);
+        summary.detach();
+        latch.open = true;
+        // The balance read ran to its end.
+        QVERIFY(qml_test::PumpUntil(
+            [&] { return harness.wallet().m_balance_thread.load() != std::thread::id{}; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(summary.balance(), qint64{0});
+        QCOMPARE(summary.stake(), qint64{0});
+        QCOMPARE(summary.unconfirmedBalance(), qint64{0});
+        QCOMPARE(summary.immatureBalance(), qint64{0});
+        QCOMPARE(balances_changed.count(), 0);
+    }
+
+    // RecentTransactions's limit change (deliverLimit).
+    {
+        qml_test::ModelHarness harness;
+        qt_test::FakeLatch latch;
+        QmlCallRunner runner(TestPolicy());
+        RecentTransactions recent(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            recent.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.tx_source.m_set_view_limit_latch = nullptr;
+        });
+        recent.attach(harness.wallet_model, &harness.options, runner);
+        // The change from the attach limit 21 to 90 waits in setViewLimit,
+        // and a second change, to 6, marks it for a re-post at its delivery.
+        harness.tx_source.m_set_view_limit_latch = &latch;
+        recent.setVisibleRows(30);
+        recent.setVisibleRows(2);
+        QCOMPARE(harness.tx_source.setViewLimitCalls(), 0);
+        recent.detach();
+        latch.open = true;
+        // The change ran to its end.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.tx_source.setViewLimitCalls() >= 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        // No re-post of the limit 6 followed it.
+        QCOMPARE(harness.tx_source.viewLimits(), std::vector<int>{90});
+
+        // Attached again at the attach limit 21, a change to 90 reaches
+        // setViewLimit.
+        recent.attach(harness.wallet_model, &harness.options, runner);
+        recent.setVisibleRows(30);
+        QVERIFY(qml_test::PumpUntil([&] { return harness.tx_source.setViewLimitCalls() >= 2; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(harness.tx_source.viewLimits(), (std::vector<int>{90, 90}));
+    }
+
+    // VotingSummary's title read (deliverRead).
+    {
+        qml_test::ModelHarness harness;
+        // What the delivery would show: polls are available, with a title.
+        harness.voting_manager.setCurrentPollTitle("first");
+        harness.pushSynced();
+        qt_test::FakeLatch latch;
+        QmlCallRunner runner(TestPolicy());
+        // The default refresh interval: no timer read falls inside the test.
+        VotingSummary voting(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            voting.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            harness.voting_manager.m_current_poll_title_latch = nullptr;
+        });
+        // The attach read waits in currentPollTitle.
+        harness.voting_manager.m_current_poll_title_latch = &latch;
+        voting.attach(harness.voting, harness.voting_manager, runner);
+        QSignalSpy title_changed(&voting, &VotingSummary::currentPollTitleChanged);
+        voting.detach();
+        latch.open = true;
+        // The title read ran to its end.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.voting_manager.m_current_poll_title_calls >= 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(voting.currentPollTitle(), QString());
+        QCOMPARE(title_changed.count(), 0);
+
+        // Attached again, the attach's title read runs and shows the title.
+        voting.attach(harness.voting, harness.voting_manager, runner);
+        QVERIFY(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s));
+        QCOMPARE(harness.voting_manager.m_current_poll_title_calls.load(), 2);
+        QCOMPARE(title_changed.count(), 1);
+    }
+
+    // AboutInfo's attach read (deliverHydrate).
+    {
+        qml_test::ModelHarness harness;
+        // What the delivery would show: a version, on mainnet, where the
+        // update check is available.
+        harness.node.m_mainnet = true;
+        harness.node.setClientVersion("v1.0");
+        // No call of this read waits on a latch, so a call held on the serial
+        // lane holds it, and the read queues behind that call.
+        qml_test::Latch latch;
+        std::atomic<bool> holding{false};
+        QmlCallRunner runner(TestPolicy());
+        AboutInfo about(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            about.detach();
+        });
+        qml_test::ScopeExit unlatch([&] { latch.open = true; });
+        QVERIFY(runner.postSerial(
+            [&] {
+                holding = true;
+                latch.wait();
+            },
+            [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return holding.load(); }, 2s));
+        const int before = harness.node.m_disable_update_check_reads;
+        about.attach(harness.client, runner);
+        QSignalSpy version_changed(&about, &AboutInfo::fullVersionChanged);
+        QSignalSpy available_changed(&about, &AboutInfo::updateCheckAvailableChanged);
+        about.detach();
+        latch.open = true;
+        // The attach read ran to its end: it read the node's setting.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_disable_update_check_reads >= before + 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(about.fullVersion(), QString());
+        QVERIFY(!about.updateCheckAvailable());
+        QCOMPARE(version_changed.count(), 0);
+        QCOMPARE(available_changed.count(), 0);
+    }
+
+    // AboutInfo's setting read (deliverSettingRead).
+    {
+        qml_test::ModelHarness harness;
+        harness.node.m_mainnet = true;
+        harness.node.setClientVersion("v1.0");
+        // No call of this read waits on a latch either: it queues behind a
+        // call held on the serial lane.
+        qml_test::Latch latch;
+        std::atomic<bool> holding{false};
+        QmlCallRunner runner(TestPolicy());
+        AboutInfo about(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            about.detach();
+        });
+        qml_test::ScopeExit unlatch([&] { latch.open = true; });
+        about.attach(harness.client, runner);
+        QVERIFY(qml_test::PumpUntil([&] { return about.updateCheckAvailable(); }, 2s));
+        // What the delivery would show: the node's setting now disables the
+        // check.
+        harness.node.m_settings["disableupdatecheck"] = "1";
+        QVERIFY(runner.postSerial(
+            [&] {
+                holding = true;
+                latch.wait();
+            },
+            [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return holding.load(); }, 2s));
+        const int before = harness.node.m_disable_update_check_reads;
+        about.refreshUpdateCheck();
+        QVERIFY(about.updateCheckAvailable());
+        QSignalSpy available_changed(&about, &AboutInfo::updateCheckAvailableChanged);
+        about.detach();
+        latch.open = true;
+        // The setting read ran to its end.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_disable_update_check_reads >= before + 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(about.updateCheckAvailable());
+        QCOMPARE(about.updateCheckDisabledReason(), QString());
+        QCOMPARE(available_changed.count(), 0);
+
+        // Attached again, the attach read finds the check disabled; with the
+        // node's setting cleared, a refresh posts a setting read that runs
+        // and makes the check available.
+        about.attach(harness.client, runner);
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(!about.updateCheckAvailable());
+        harness.node.m_settings["disableupdatecheck"] = "0";
+        const int at_refresh = harness.node.m_disable_update_check_reads;
+        about.refreshUpdateCheck();
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_disable_update_check_reads >= at_refresh + 1; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(about.updateCheckAvailable());
+    }
+
+    // AboutInfo's update check (deliverCheck).
+    {
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        harness.node.m_mainnet = true;
+        harness.node.setClientVersion("v1.0");
+        // What the delivery would report: a newer version.
+        interfaces::LatestVersionInfo info;
+        info.version = "v2.0";
+        harness.node.setLatestVersion(info);
+        qml_test::Latch latch;
+        QmlCallRunner runner(TestPolicy());
+        AboutInfo about(1);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            about.detach();
+        });
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            ReapPool();
+            harness.node.m_update_check_latch = nullptr;
+        });
+        QSignalSpy running_changed(&about, &AboutInfo::updateCheckRunningChanged);
+        about.attach(harness.client, runner);
+        QVERIFY(qml_test::PumpUntil([&] { return about.updateCheckAvailable(); }, 2s));
+        // The first attach found no check pending, so it emitted nothing.
+        QCOMPARE(running_changed.count(), 0);
+        // The check waits in checkForLatestUpdate, on the pooled lane.
+        harness.node.m_update_check_latch = &latch;
+        const quint64 id = about.checkForUpdate();
+        QVERIFY(id != 0);
+        QCOMPARE(running_changed.count(), 1);
+        QSignalSpy finished(&about, &AboutInfo::updateCheckFinished);
+        about.detach();
+        latch.open = true;
+        // The check ran to its end, and its delivery is queued before the
+        // probe's.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_update_check_calls >= 1; }, 2s));
+        ReapPool();
+        QVERIFY(SerialProbe(runner));
+        QCOMPARE(finished.count(), 0);
+        QCOMPARE(about.pendingRequestId(), id);
+        QCOMPARE(running_changed.count(), 1);
+
+        // Attached again, the check left pending is cleared at once, and a
+        // new check gets a new id and is delivered.
+        about.attach(harness.client, runner);
+        QCOMPARE(running_changed.count(), 2);
+        QVERIFY(!about.updateCheckRunning());
+        QVERIFY(SettleSerial(runner));
+        const quint64 next = about.checkForUpdate();
+        QVERIFY(next != 0);
+        QVERIFY(next != id);
+        QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, 2s));
+        QCOMPARE(finished.at(0).at(0).toULongLong(), next);
+        QVERIFY(!about.updateCheckRunning());
+    }
+}
+
+void QmlStatusAdapterTests::attachModelsAttachesAll()
+{
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    harness.node.setClientVersion("v1.0");
+    harness.node.m_node_count = 3;
+    harness.wallet().m_balance = 5 * COIN;
+    harness.researcher_context.m_snapshot.has_eligible_projects = true;
+    // The model caches its snapshot when it is built.
+    harness.pushResearcher();
+    harness.voting_manager.setCurrentPollTitle("Community poll");
+    // Polls wait for the sync (VotingModel::available).
+    harness.pushSynced();
+    std::vector<TransactionRecord> rows(2);
+    rows[0].address = "first";
+    rows[1].address = "second";
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+
+    // Each value differs from its adapter's unattached default.
+    QmlProvider& provider = fe.provider();
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.clientStatus().numConnections() == 3; }, 2s), "ClientStatus");
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.walletSummary().balance() == 5 * COIN; }, 2s), "WalletSummary");
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.researcherSummary().mode() == ResearcherSummary::Solo; }, 2s),
+             "ResearcherSummary");
+    QVERIFY2(qml_test::PumpUntil(
+                 [&] { return provider.votingSummary().currentPollTitle() == QStringLiteral("Community poll"); }, 2s),
+             "VotingSummary");
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.aboutInfo().fullVersion() == QStringLiteral("v1.0"); }, 2s),
+             "AboutInfo");
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.recentTransactions().rowCount() == 2; }, 2s),
+             "RecentTransactions");
 }
 
 void QmlStatusAdapterTests::clipboardStrips()
