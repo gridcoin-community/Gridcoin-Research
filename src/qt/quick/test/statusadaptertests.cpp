@@ -21,6 +21,7 @@
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
+#include <qt/quick/votingsummary.h>
 #include <qt/quick/walletsummary.h>
 #include <qt/walletmodel.h>
 #include <util.h>
@@ -1003,6 +1004,36 @@ void QmlStatusAdapterTests::researcherModeAndLimit()
     QVERIFY(!researcher.beaconVisible());
 }
 
+void QmlStatusAdapterTests::pollTitleRefresh()
+{
+    qml_test::ModelHarness harness;
+    harness.voting_manager.setCurrentPollTitle("first");
+    // Polls wait for the sync (VotingModel::available).
+    harness.pushSynced();
+    QmlCallRunner runner(TestPolicy());
+    VotingSummary voting(1, 50ms);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        voting.detach();
+    });
+    voting.attach(harness.voting, harness.voting_manager, runner);
+    QVERIFY(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s));
+
+    // The timer refreshes it with no newPollReceived.
+    harness.voting_manager.setCurrentPollTitle("second");
+    QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("second"); }, 2s),
+             "the refresh timer did not read the new title");
+
+    // The adapter's copy of the model's rule (the cut to 80 characters and the
+    // '_' mapping) against the model's own result.
+    const std::string long_title = std::string(60, 'a') + "_" + std::string(39, 'b');
+    harness.voting_manager.setCurrentPollTitle(long_title);
+    const QString expected = harness.voting.getCurrentPollTitle();
+    QCOMPARE(expected.size(), qsizetype(80));
+    QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle() == expected; }, 2s),
+             qPrintable(voting.currentPollTitle()));
+}
+
 void QmlStatusAdapterTests::clipboardStrips()
 {
     Clipboard clipboard(1);
@@ -1440,6 +1471,116 @@ void QmlStatusAdapterTests::unitChangeEmitsDataChanged()
     const QString thin(QChar(0x2009));
     QCOMPARE(recent.data(recent.index(0, 0), RecentTransactions::AmountTextRole).toString(),
              QStringLiteral("1") + thin + QStringLiteral("000.00 mGRC"));
+}
+
+void QmlStatusAdapterTests::pollTitleReadsCoalesce()
+{
+    qml_test::ModelHarness harness;
+    harness.voting_manager.setCurrentPollTitle("first");
+    // Polls wait for the sync (VotingModel::available).
+    harness.pushSynced();
+    QmlCallRunner runner(TestPolicy());
+    // The default refresh interval: no timer read falls inside the test.
+    VotingSummary voting(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        voting.detach();
+    });
+    voting.attach(harness.voting, harness.voting_manager, runner);
+    // The attach read has been delivered, so no title read is in flight.
+    QVERIFY(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s));
+    harness.voting_manager.setCurrentPollTitle("second");
+    const int before = harness.voting_manager.m_current_poll_title_calls;
+
+    // Three signals with no event-loop pass between them: the first posts a
+    // read, and its delivery re-posts once.
+    emit harness.voting.newPollReceived();
+    emit harness.voting.newPollReceived();
+    emit harness.voting.newPollReceived();
+    QVERIFY(qml_test::PumpUntil([&] { return harness.voting_manager.m_current_poll_title_calls - before >= 2; }, 2s));
+    QVERIFY(SettleSerial(runner));
+    QCOMPARE(harness.voting_manager.m_current_poll_title_calls - before, 2);
+    QCOMPARE(voting.currentPollTitle(), QStringLiteral("second"));
+}
+
+void QmlStatusAdapterTests::pollTitleReadWhenAvailable()
+{
+    // Polls wait for the sync: the title reads empty until a push makes them
+    // available, and that push reads it, with no new poll and well inside the
+    // refresh interval (Widgets: BitcoinGUI::updateCurrentPollTitle runs on
+    // VotingModel::availableChanged).
+    qml_test::ModelHarness harness;
+    harness.voting_manager.setCurrentPollTitle("first");
+    QmlCallRunner runner(TestPolicy());
+    // The default refresh interval: no timer read falls inside the test.
+    VotingSummary voting(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        voting.detach();
+    });
+    voting.attach(harness.voting, harness.voting_manager, runner);
+    QVERIFY(SettleSerial(runner));
+    QCOMPARE(voting.currentPollTitle(), QString());
+    QCOMPARE(harness.voting_manager.m_current_poll_title_calls.load(), 0);
+
+    harness.pushSynced();
+    QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s),
+             "the push that made polls available did not read the title");
+
+    // And the push that makes them unavailable again empties it.
+    harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle().isEmpty(); }, 2s),
+             "the push that made polls unavailable did not empty the title");
+}
+
+void QmlStatusAdapterTests::pollTitleEmptyWhenSyncLostInFlight()
+{
+    // A push that ends the polls' availability while a title read is in
+    // flight: the read delivers no title, not even for a moment, and its
+    // re-read finds polls unavailable.
+    qml_test::ModelHarness harness;
+    harness.voting_manager.setCurrentPollTitle("first");
+    harness.pushSynced();
+    QmlCallRunner runner(TestPolicy());
+    // The default refresh interval: no timer read falls inside the test.
+    VotingSummary voting(1);
+    QSignalSpy title_changed(&voting, &VotingSummary::currentPollTitleChanged);
+    qt_test::FakeLatch latch;
+    qml_test::ScopeExit detach([&] {
+        latch.open = true;
+        runner.drain();
+        voting.detach();
+        harness.voting_manager.m_current_poll_title_latch = nullptr;
+    });
+    harness.voting_manager.m_current_poll_title_latch = &latch;
+    voting.attach(harness.voting, harness.voting_manager, runner);
+    harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    latch.open = true;
+    // The attach read was made: polls were available when it was posted.
+    QVERIFY(qml_test::PumpUntil([&] { return harness.voting_manager.m_current_poll_title_calls >= 1; }, 2s));
+    QVERIFY(SettleSerial(runner));
+    QCOMPARE(voting.currentPollTitle(), QString());
+    // The title the read found was never shown.
+    QCOMPARE(title_changed.count(), 0);
+
+    // A title already shown stays until a read in flight is delivered: a
+    // read is held while a push ends the polls' availability again, and the
+    // title empties at that read's delivery, with no further read.
+    harness.pushSynced();
+    QVERIFY(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s));
+    QVERIFY(SettleSerial(runner));
+    const int calls = harness.voting_manager.m_current_poll_title_calls;
+    latch.open = false;
+    emit harness.voting.newPollReceived();
+    harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QCOMPARE(voting.currentPollTitle(), QStringLiteral("first"));
+    QCOMPARE(title_changed.count(), 1);
+    latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return harness.voting_manager.m_current_poll_title_calls > calls; }, 2s));
+    QVERIFY(SettleSerial(runner));
+    QCOMPARE(voting.currentPollTitle(), QString());
+    QCOMPARE(title_changed.count(), 2);
+    QCOMPARE(harness.voting_manager.m_current_poll_title_calls.load(), calls + 1);
 }
 
 void QmlStatusAdapterTests::scraperStartsWaiting()
