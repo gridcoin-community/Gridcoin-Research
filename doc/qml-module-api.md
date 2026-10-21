@@ -203,6 +203,41 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `claimPendingUri()` | invokable | Takes the bridge's pending URI unless a send is in progress: a valid one fills the page, with the address's saved label if the URI has none, and emits `uriAccepted()`, an invalid one emits `uriRejected(title, text)`. A finished send claims a URI that waited for it. |
 | `outOfSyncTitle()`, `outOfSyncText()` | invokables | The Widgets warning shown before the send page while the wallet is out of sync. |
 
+`Security` (singleton): the wallet's passphrase prompts (encrypt, change the passphrase, unlock for staking) and the
+lock. Lane: the modal `GuiIpcWorker` for the change and the unlock, with the autounlock status read that follows a
+change; serial for every other wallet call below except the encryption itself, which `confirmEncrypt` runs on the GUI
+thread (section 6). The three prompts take the shared prompt latch as its `Security` owner, so one passphrase prompt or
+wallet operation runs at a time across the module; the lock takes no latch. The prompts' titles, texts, labels and
+captions are QML's; one with a Widgets twin is in its twin's context.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `busy` | property, bool | A prompt of `Security` is open: from a request that took the latch until its `finished`. After an unlock's error, or a connection lost during the lock-state read, no `finished` comes and it stays true. It reads `Security`'s own request, not the latch, which `WalletOps` may hold. |
+| `inFlight` | property, bool | The open prompt's change or unlock is running; after an unlock's error it stays true until detach. Every further answer is refused meanwhile. |
+| `cancelling` | property, bool | That call was cancelled by `cancel`; true until the request finishes, or, after an unlock's error, until detach. |
+| `quitHeld` | property, bool | The user asked to quit while the passphrase change runs; the quit waits for its result (section 6). |
+| `encrypting` | property, bool | The wallet was encrypted, and the request has not finished yet: the list of old backups is being read. |
+| `oldBackups` | property, list of strings | The paths of the automatic backups made before the encryption, which still hold unencrypted keys. Set before `finished(id, Encrypted, ...)`; empty when the list could not be read. Show them as plain text. |
+| `capsLockOn` | property, bool | Inferred, as `AskPassphraseDialog` infers it, from the key presses a window receives while a prompt is open; false at each prompt's start. |
+| `Op` | enum | `Encrypt`, `ChangePassphrase` or `UnlockStaking`. |
+| `Result` | enum | `NotReady` (unattached, or the runner, closed at quit, refused the call), `Busy` (the prompt latch is held), `NotApplicable` (the wallet's state does not allow it, or an encryption succeeded or threw and the application must quit first), `Cancelled`, `Encrypted`, `Changed`, `NotChanged` (the change was refused, and a quit waits for its result), `Unknown` (the encryption or the change threw: it may have happened), `Unlocked`, `Locked` or `Failed`. |
+| `Failure` | enum | `Empty`, `Mismatch`, `WrongPassphrase` or `WrongPassphraseNul` (the passphrase holds a zero byte). |
+| `requestEncrypt()`, `requestChangePassphrase()`, `requestStakingUnlock()` | invokables | Start a prompt and return its id at once. A request that cannot take the latch finishes `Busy`. One lock-state read then decides whether it applies (an encryption while unencrypted, a change once encrypted, an unlock while locked); one that does not finishes `NotApplicable`, and a read that threw finishes `Failed`. After a lost connection the request finishes nothing: the front end's `on_disconnect` has it. |
+| `passphraseRequested(id, op)` | signal | The request `id` needs its passphrase. An answer sent before this signal arrived is refused. |
+| `answerEncrypt(id, passphrase, repeat)` | invokable | An empty field or a mismatch emits `passphraseFailed`; a match holds the passphrase in a `SecureString` and emits `encryptConfirmationRequested(id)`. Returns false, and changes nothing, unless `id` waits for that answer. |
+| `encryptConfirmationRequested(id)` | signal | Widgets' warning before an encryption is to be asked. |
+| `confirmEncrypt(id, yes)` | invokable | No finishes `Cancelled`. Yes runs the encryption, and returns only after that call has returned (section 6). When it succeeded the request finishes `Encrypted` later, once the list of old backups was read, or before this returns, with no list, when the runner was closed during the call; when it was refused or threw, the request has finished `Failed` or `Unknown` before this returns. |
+| `answerChangePassphrase(id, oldPassphrase, newPassphrase, repeat)` | invokable | An empty old or new passphrase fails as `Empty`, and a repeat that differs, an empty one too, as `Mismatch`; otherwise the change runs. A wrong old passphrase emits `passphraseFailed`, and the request waits for another answer; a right one finishes `Changed`, and an error `Unknown`. |
+| `answerUnlock(id, passphrase, stakingOnly)` | invokable | An empty field fails as above; otherwise the unlock runs, for staking only when `stakingOnly`. A wrong passphrase emits `passphraseFailed`; a right one finishes `Unlocked`; an error finishes nothing and goes to the front end's `on_failure` or `on_disconnect`. The unlock stands until the user locks the wallet: it is no capability. |
+| `passphraseFailed(id, reason)` | signal | The answer failed; the request waits for another answer. |
+| `cancel(id)` | invokable | Finishes the open request `Cancelled`. While its change or unlock runs, it asks the call to stop and returns true, and the request finishes when the call has returned: `Cancelled`; `Changed` or `Unlocked` when the cancel came too late; for a change also `NotChanged`, in place of `Cancelled`, when a quit waits for its result, and `Unknown` when it threw. An unlock that threw finishes nothing. Under `-multiprocess` the core does not see the cancel, so the wait can last as long as the call. Returns false, and changes nothing, when `id` is not open, once the encryption was confirmed, or once an unlock's call has failed with an error. |
+| `finished(id, result, message)` | signal | The request ended; a prompt has released the latch. The message is empty except for `Encrypted`, `Changed`, `NotChanged`, `Unknown` and an encryption's `Failed`. `Changed`'s can name a file and is plain text; the others are fixed texts for styled display. |
+| `acknowledge(id)` | invokable | The user closed the notice of `finished(id, ...)`, or it could not be shown. QML calls it for every notice; an id that owes nothing is ignored. After `Encrypted` the application quits, once; without it, in the single-process build, 120 seconds after the encryption. After an encryption's `Unknown` the error goes to the front end's `on_failure` or `on_disconnect`. After the change's three endings a quit that waited is made; a change that ended with a lost connection quits in any case. |
+| `quitNow()` | invokable | Quits at once, whatever holds a quit: "Close now" in the passphrase window. |
+| `lock()` | invokable | Locks the wallet on the serial lane and returns an id: `finished(id, Locked)`, or `Failed` when the call returned false or threw. A lost connection finishes nothing: the front end's `on_disconnect` has it. |
+| `busyChanged`, `inFlightChanged`, `cancellingChanged`, `quitHeldChanged`, `encryptingChanged`, `oldBackupsChanged`, `capsLockOnChanged` | signals | The matching property changed. |
+
 ### `Shell` (singleton)
 
 | Name | Kind | Meaning |
@@ -210,7 +245,7 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `marker` | property, constant | Identifies the provider that owns the instance; used by the identity tests. |
 | `shown` | property | True once the composition root asked the root to show its main window (`showMain`). |
 | `startMinimized` | property | True when the main window was asked to show minimized (`-min`). |
-| `quitRequested` | property | True once a quit was requested; from then on `requestClose()` returns true, so the main window's close handler accepts every close. |
+| `quitRequested` | property | True once a quit was made (one that waits, section 6, is made later); from then on `requestClose()` returns true, so the main window's close handler accepts every close. |
 | `ipcActive` | property | True in a split (`-multiprocess`) build, where the IPC facts below are set. |
 | `ipcGitCommitMismatch` | property | True when the GUI and the node were built from different commits. |
 | `ipcGuiVersion` | property | The GUI process's own version. |
@@ -221,8 +256,9 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `ipcSocketPath` | property | The socket the GUI connected on. |
 | `ipcNodeIdentity` | property | The node's raw identity token; empty means unavailable. |
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
-| `requestQuit()` | invokable | The user asks to quit. The front end quits at once, or, while a passphrase change is running or an encryption's message has not opened yet, once the change has ended or the message is closed. `Qt.quit()` and `Qt.exit()` do the same. |
-| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the change has ended or the message is closed, or the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
+| `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
+| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the message about how that ended is closed, or, while a change runs, when the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host after showing one of its windows; and the About window after opening its version window. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` also emits it, non-modal, on the GUI thread, for a config file it cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
@@ -440,12 +476,15 @@ open. There is no nested event loop and no blocking connection anywhere in the
 module but one: `gridcoinresearch-qml`'s start-up error box in `qml_main.cpp`, shown from
 the factory before `GuiMain` opens its log, connects to a daemon or starts the core, as
 `GuiMain`'s own start-up error boxes are. Besides the synchronous calls section 4 lists, the
-module has one wait on the GUI thread by design, at teardown in `GuiFrontEnd::detachModels`:
+module has two waits on the GUI thread by design: one inside the event loop,
+`Security.confirmEncrypt(id, true)`'s wallet encryption (section 6; an IPC round trip under
+`-multiprocess`), and one at teardown in `GuiFrontEnd::detachModels`:
 `QmlCallRunner::drain()`, where teardown waits for an in-flight serial call.
 `WalletOpGate::detach()`, which `QmlFrontEnd::detachWallet` calls after that drain, does not
 wait for a passphrase check still running on the modal `GuiIpcWorker`: it cancels it, and ends
-a capability already granted. In the split build a check still blocked ends when the
-connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
+a capability already granted. `SecurityAdapter::detach()` cancels a change or an unlock still
+running there, logs its name, and does not wait for it either. In the split build a call still blocked there ends when
+the connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
 `Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
 trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
 composition root reaps the global `QThreadPool` on the GUI thread after `detachModels`
@@ -474,6 +513,20 @@ runner classifies it as it does a serial call's. A write that needs no passphras
 seed's delivery and `sideStakes.refresh()` go through the same guard: the call returns false or nothing, never an
 exception into QML. After any of these `saving` is true, so that the page starts no change, until `discard()`, a
 `leave()` with no request open, or the detach.
+
+One answer blocks: `Security.confirmEncrypt(id, true)` returns only after the wallet's encryption call has returned
+(section 6). QML must call it directly from the handler of the input that confirms, never through `Qt.callLater`, a
+`Timer` or another queued hop: a quit already queued would run first, end the event loop, and the confirmed encryption
+would never start.
+
+`Security`'s prompts take the same shape. The encryption: `Security.requestEncrypt()`, then `passphraseRequested(id,
+Encrypt)`, answered by `answerEncrypt(id, passphrase, repeat)`; then `encryptConfirmationRequested(id)`, answered by
+`confirmEncrypt(id, yes)`, which runs the encryption; after a success the list of old backups is read on the serial
+lane, and its delivery emits `finished`. The change and the unlock: `requestChangePassphrase()` or
+`requestStakingUnlock()`, then `passphraseRequested(id, op)`, answered by `answerChangePassphrase` or `answerUnlock`;
+the answer's call runs on the modal `GuiIpcWorker`, and its delivery emits `passphraseFailed`, keeping the request open,
+or `finished`, or, after an unlock's error, neither (section 6). Each result with a message is shown in a notice, whose
+closing calls `acknowledge(id)`.
 
 ## 6. Lanes
 
@@ -524,6 +577,21 @@ The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcW
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
 The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a call still running on the modal worker, this check or one of `Security`'s, keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so `Security`'s passphrase prompts are refused too), and a dropped release is posted again by the next request.
+
+The wallet security prompts. `Security` runs the passphrase change and the unlock on the modal `GuiIpcWorker`, for the gate's reason: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. The job shares ownership of the wallet, holds the passphrases in its own closure, and reaches the adapter only through a pointer that `detach()` clears, so it can outlive both. An exception an unlock throws is thrown again on the serial lane, for the runner's policy; the request then stays as it is until detach. An exception a change throws is never handed on: the user is told instead that either passphrase may open the wallet, and which to try first. The lock-state read, the lock and the list of old backups run on the serial lane, and their closures capture the `Wallet&`.
+
+One wallet call runs on the GUI thread inside the event loop: `Security.confirmEncrypt(id, true)` calls `encryptWallet` directly and returns only after it, as Widgets' `AskPassphraseDialog` encrypts. For as long as the call takes, the whole QML GUI does not repaint or take input. That is the encryption's own work (key derivation, `NewKeyPool`, `CDB::Rewrite`) plus any wait for the wallet lock while other wallet work already running holds it (a block being connected, the stake miner, a wallet-wide scan), as under Widgets. The call runs under the application's wait override cursor, as Widgets' `AskPassphraseDialog` runs it under its `BusyCursor`. A quit requested meanwhile is handled after it, so no quit the GUI handles can discard an encryption the user confirmed. No thread waits for a QML dialog or answer during the call: every core message is delivered queued (section 7), and the module's only blocking construct, `qml_main.cpp`'s start-up error box, runs before the event loop. Two bounded waits remain, both as under Widgets. In the monolith the call holds `cs_wallet` on the GUI thread, so a core thread that takes that lock (the staking miner's `TrySignClaim`, while it holds `cs_main`) waits until the encryption ends. A URI handed to the GUI (`ThreadSafeHandleURI`, outside the module, a blocking queued call from the URI-listener thread) waits until the call returns. While the encryption runs, the operating system may report the GUI as not responding (Windows after about five seconds, then offering to close the program; some Linux desktops offer Force Quit). Ending the process then, like a session-end kill, cuts the encryption off part-way, as it would under Widgets. A kill after the database commit and before the rewrite leaves an encrypted wallet whose file was not rewritten. It is the module's only own wallet call that blocks the GUI thread while the event loop runs (section 4 lists the synchronous reads the module inherits, such as `WalletModel::updateStatus`'s lock-state read); the module's other own synchronous wallet call, `WalletOps`' detach release, runs only after the event loop has returned. `lint-qml-module.sh` holds the in-loop exception to one marked line (`QML-GUI-THREAD-CALL`), and the standing unlock to another (`QML-STANDING-UNLOCK`).
+
+The prompts' phases. A `Security` prompt is `Reading` while its lock-state read runs (and after a connection lost during it), `Prompted` while it waits for a passphrase, `Confirming` while the encryption's confirmation is asked, `InFlight` while a change or an unlock runs (after an unlock's error, until detach), and `Encrypting` from the encryption's call until the call failed or the list of old backups was delivered. Each answer is accepted only in its own phase. The passphrase window refuses the user's close in the last two, and in `InFlight` takes it as a cancel unless a user's quit waits, which has cancelled the change already; a close sent once a quit was made is accepted. A call's delivery acts only if its request is still open and in the phase that made the call; otherwise it drops its result and logs. The finish step takes the id and is a no-op unless that id is open, so a stale delivery can never release the latch or clear a newer request. At detach a change or an unlock still running is logged by its name, its result is not delivered, and nothing is emitted.
+
+Quits that wait. Some endings must be read before the application goes: which passphrase opens the wallet, and which old backups still hold unencrypted keys. `SecurityAdapter` knows whether one of them holds a quit, and `QmlFrontEnd` remembers the quit. When the notice of a passphrase change is closed and nothing else holds the quit, `QmlFrontEnd` makes it, once. Closing the notice of an encryption that succeeded, or of a change that lost the connection, quits whether or not a quit was remembered; after an encryption that threw, the remembered quit is dropped, and the runner's policy, which gets the error then, ends the application.
+
+- The core's stop (`requestQuitForCoreStop`) waits only under `-multiprocess`: while a change runs, from an encryption that succeeded or threw until its notice is closed, and while a change's notice is open. A change that was refused, and whose window waits for another answer, finishes as `NotChanged` then. While the quit waits, `ClientModel::stopPolling()` has stopped the poll of the core. In one process the core's stop is the application's, and is never held.
+- The user's quit (`Shell.requestQuit()`, `Shell.requestClose()`, `Qt.quit()`) waits in both builds: while a change runs, which it also cancels, and between an encryption and its notice. While it waits for a change, the passphrase window says so, and "Close now" (`quitNow()`) quits. A user's quit while a notice is open is made at once, since the user has the message in front of them.
+- `QmlFrontEnd::requestQuit()`, unlike `Shell.requestQuit()`, is never held: a termination signal, a session end and, on macOS, the quits that Qt cannot tell from a logout (Cmd+Q, the application menu's and the Dock's Quit) go there or straight to the application.
+- A notice that cannot be shown is acknowledged at once, so nothing is held for a window that never opened.
+
+Passphrases. A passphrase crosses from QML only as an answer's argument: the passphrase window passes its fields' text straight to the answer and clears the fields when it submits, on every result for its own request, and when it closes. In C++ every passphrase for the wallet becomes a `SecureString` (a repeat is only compared), and every `SecureString` is reserved to `MAX_PASSPHRASE_SIZE` before it is filled; the encryption's passphrase stays in one while its confirmation is asked. `test/lint/lint-qml-module.sh` refuses a `QString`, `QByteArray`, `std::string` or `QVariant` member whose name starts with `m_`, or a `Q_PROPERTY`, named for a passphrase in the module's C++, a QML property of type string, var or variant named for one, and `XMLHttpRequest` in the carried QML.
 
 ## 7. Core messages
 
@@ -586,8 +654,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
   (`UnlockDialog.qml`) and the new
-  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml` and
-  `WalletPrompts.qml` bind `Gridcoin.Qml` or no context property at all. Of the other
+  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
+  `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
+  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`) bind
+  `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
   properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
   file is removed from it when it binds to `Gridcoin.Qml` names, a listed file that binds none
@@ -601,6 +671,18 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
+- Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and
+  an accepted URI too. It then raises an open core message, the wallet's notices and, last,
+  the application's modal window, and requests activation only for the window it raised last:
+  X11 carries out the activation of a window that is being shown once it has appeared, after
+  the raises. A core message, a wallet notice, the About window and its version window end
+  the same way when they open: one that is not modal stays below an open modal window. When
+  the last core message is closed, the modal window it covered is raised again. A minimized
+  core message or modal window is restored. The window manager has the last word on the
+  order, under Wayland above all. A new application-modal window needs no line of its own in
+  any of these places.
+- A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
+  URIs only once the main window exists.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
   GraphicalEffects module (section 1). Without it `gridcoinresearch-qml` stops at start with
   a message naming the module (section 1). A root that compiles but cannot be created ends
