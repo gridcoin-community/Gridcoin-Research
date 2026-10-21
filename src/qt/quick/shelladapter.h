@@ -61,6 +61,11 @@ public:
     //! instead, or that the quit is held and is made later; a hidden window with
     //! no tray could not be restored, so there is no hide without a tray.
     Q_INVOKABLE bool requestClose();
+    //! Raises and activates the application's modal window, if one is open, and
+    //! restores it first when it is minimized. Of several it is the one opened
+    //! last, which blocks the others. False when none is open: the caller then
+    //! activates its own window.
+    Q_INVOKABLE bool raiseModalWindow();
 
     int marker() const { return m_marker; }
     bool shown() const { return m_shown; }

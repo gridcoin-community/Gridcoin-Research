@@ -40,6 +40,7 @@ Window {
             var component = Qt.createComponent("VersionInfoWindow.qml")
             var versionWindow = component.createObject(window, { version: version, details: details, upgradeType: upgradeType })
             versionWindow.show()
+            Shell.raiseModalWindow()
         }
     }
     Shortcut {

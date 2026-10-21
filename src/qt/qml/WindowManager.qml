@@ -77,6 +77,23 @@ Item {
         }
     }
 
+    // An accepted URI has filled the send page, and the main window switches to
+    // it. The window is brought back here, below what is open.
+    Connections {
+        target: SendCoins
+        function onUriAccepted() {
+            // A quit was requested first, as for the tray.
+            if (Shell.quitRequested) return
+            if (mainWindow) showMainWindow()
+        }
+    }
+
+    // The wallet's passphrase window and its notices. It hides its own windows
+    // on Shell.hideMainRequested, as the root does.
+    SecurityHost {
+        id: securityHost
+    }
+
     SystemTrayIcon {
         id: trayIcon
         objectName: "trayIcon"
@@ -114,6 +131,39 @@ Item {
                 onTriggered: showAboutWindow()
             }
         }
+        // The Widgets front end's Settings menu: Encrypt while unencrypted,
+        // Change Passphrase once encrypted, Unlock while locked, Lock while
+        // unlocked.
+        Menu {
+            id: settingsMenu
+            title: qsTranslate("BitcoinGUI", "&Settings")
+            MenuItem {
+                objectName: "encryptMenuItem"
+                text: qsTranslate("BitcoinGUI", "&Encrypt Wallet...")
+                enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus === WalletSummary.Unencrypted
+                onTriggered: Security.requestEncrypt()
+            }
+            MenuItem {
+                objectName: "changePassphraseMenuItem"
+                text: qsTranslate("BitcoinGUI", "&Change Passphrase...")
+                enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus !== WalletSummary.Unencrypted
+                onTriggered: Security.requestChangePassphrase()
+            }
+            MenuItem {
+                objectName: "unlockMenuItem"
+                text: qsTranslate("BitcoinGUI", "&Unlock Wallet...")
+                visible: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus === WalletSummary.Locked
+                onTriggered: Security.requestStakingUnlock()
+            }
+            MenuItem {
+                objectName: "lockMenuItem"
+                text: qsTranslate("BitcoinGUI", "&Lock Wallet")
+                visible: WalletSummary.encryptionStatusKnown
+                         && (WalletSummary.encryptionStatus === WalletSummary.Unlocked
+                             || WalletSummary.encryptionStatus === WalletSummary.UnlockedForStakingOnly)
+                onTriggered: Security.lock()
+            }
+        }
         Menu {
             id: editMenu
             title: qsTr("&Edit")
@@ -149,12 +199,20 @@ Item {
             mainWindow.setVisible(true)
         }
         mainWindow.raise()
-        mainWindow.requestActivate()
-        // A core message shown before the main window stays above it.
+        // Three stay above it: the core message on screen, restored if it was
+        // minimized, the wallet's notices and, last, the modal window that
+        // blocks the others. Only the last one raised is activated: X11
+        // activates a window that is being shown once it has appeared, which
+        // is after the raises here.
+        let active = mainWindow
         if (coreMessageWindow !== null && coreMessageWindow.visible) {
+            if (coreMessageWindow.visibility === Window.Minimized) coreMessageWindow.showNormal()
             coreMessageWindow.raise()
-            coreMessageWindow.requestActivate()
+            active = coreMessageWindow
         }
+        const notice = securityHost.raiseNotices()
+        if (notice !== null) active = notice
+        if (!Shell.raiseModalWindow()) active.requestActivate()
     }
 
     function showMainWindowMinimized() {
@@ -183,7 +241,13 @@ Item {
             coreMessages = []
             return
         }
-        if (currentMessage !== null || coreMessages.length === 0) return
+        if (currentMessage !== null) return
+        if (coreMessages.length === 0) {
+            // The last message is closed. A modal window it covered may be
+            // below the main window by now, brought back meanwhile.
+            Shell.raiseModalWindow()
+            return
+        }
         currentMessage = coreMessages[0]
         coreMessages = coreMessages.slice(1)
         var component = Qt.createComponent("CoreMessageWindow.qml")
@@ -197,7 +261,9 @@ Item {
         coreMessageWindow.dismissed.connect(coreMessageDismissed)
         coreMessageWindow.show()
         coreMessageWindow.raise()
-        coreMessageWindow.requestActivate()
+        // An open modal window blocks a message that is not modal itself, so
+        // it stays above it. A modal message is the last one opened.
+        if (!Shell.raiseModalWindow()) coreMessageWindow.requestActivate()
     }
 
     function coreMessageDismissed() {
@@ -222,6 +288,6 @@ Item {
         }
         aboutWindow.show()
         aboutWindow.raise()
-        aboutWindow.requestActivate()
+        if (!Shell.raiseModalWindow()) aboutWindow.requestActivate()
     }
 }

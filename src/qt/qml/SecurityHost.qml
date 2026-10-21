@@ -22,10 +22,24 @@ Item {
 
     readonly property string busyText: qsTranslate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.")
 
+    // An open modal window blocks a notice that is not modal itself, so it stays
+    // above it.
     function showWindow(window) {
         window.show()
         window.raise()
-        window.requestActivate()
+        if (!Shell.raiseModalWindow()) window.requestActivate()
+    }
+
+    // Puts the open notices above a main window that was just raised. Returns
+    // the last one, for the caller to activate, or null.
+    function raiseNotices() {
+        var last = null
+        for (const n of securityHost.notices) {
+            n.show()
+            n.raise()
+            last = n
+        }
+        return last
     }
 
     // Creates and shows a notice with these initial properties, of which

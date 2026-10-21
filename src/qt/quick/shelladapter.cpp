@@ -7,8 +7,10 @@
 #include <qt/guifrontend.h>
 #include <qt/quick/qmlprovider.h>
 
+#include <QGuiApplication>
 #include <QJSEngine>
 #include <QSystemTrayIcon>
+#include <QWindow>
 #include <QtGlobal>
 
 #include <utility>
@@ -50,6 +52,20 @@ bool ShellAdapter::requestClose()
         return false;
     }
     return userQuit();
+}
+
+bool ShellAdapter::raiseModalWindow()
+{
+    QWindow* const window = QGuiApplication::modalWindow();
+    if (!window) return false;
+    // Raising and activating does not restore a minimized window on Windows. A
+    // maximized one stays maximized.
+    if (window->windowStates() & Qt::WindowMinimized) {
+        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+    }
+    window->raise();
+    window->requestActivate();
+    return true;
 }
 
 void ShellAdapter::setShown(bool shown)

@@ -103,18 +103,11 @@ ApplicationWindow {
         function onNavigateRequested(path) { menu.select(path) }
     }
 
-    // An accepted URI has filled the send page: show the window and switch to
-    // the page.
+    // An accepted URI has filled the send page: switch to it. The root shows
+    // the window.
     Connections {
         target: SendCoins
         function onUriAccepted() {
-            if (window.visibility === Window.Minimized) {
-                window.showNormal()
-            } else if (!window.visible) {
-                window.show()
-            }
-            window.raise()
-            window.requestActivate()
             menu.select("SendView.qml")
         }
     }
