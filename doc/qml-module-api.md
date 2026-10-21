@@ -597,8 +597,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `visible: true` and such an initial property are deferred alike. So the root drives its
   windows only through the `QWindow` methods: `show()`, `showNormal()`, `showMinimized()`,
   `showMaximized()`, `setVisible()` and `hide()`. `test/lint/lint-qml-module.sh` fails when
-  `WindowManager.qml` assigns to a `.visible` or `.visibility` property, as in
-  `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
+  `WindowManager.qml` or `SecurityHost.qml` assigns to a `.visible` or `.visibility` property,
+  as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat

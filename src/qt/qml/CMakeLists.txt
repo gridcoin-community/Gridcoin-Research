@@ -76,6 +76,7 @@ qt_add_qml_module(gridcoinqmlapp
         OnboardingWindow.qml
         OverviewView.qml
         PanelTitle.qml
+        PassphraseWindow.qml
         PollCreationWindow.qml
         PollDetailsWindow.qml
         PollTabButton.qml
@@ -85,6 +86,9 @@ qt_add_qml_module(gridcoinqmlapp
         ReceiveView.qml
         RecentTransactionItem.qml
         SearchBox.qml
+        SecurityActionsMenu.qml
+        SecurityHost.qml
+        SecurityNoticeWindow.qml
         SendView.qml
         SettingsView.qml
         SplashScreen.qml
