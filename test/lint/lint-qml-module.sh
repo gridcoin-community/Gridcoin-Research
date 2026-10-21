@@ -66,6 +66,15 @@
 # Rule (iv): src/qt/qml/SecurityHost.qml, which the root holds and which shows
 # the wallet's passphrase window and notices, follows the same rule.
 #
+# Passphrases, rules (i) to (iii): no QString, QByteArray, std::string or
+# QVariant member of the C++ module (tests excluded) whose name starts with m_
+# and no Q_PROPERTY there is named for a passphrase, no QML property of type
+# string, var or variant is, and no QML file uses XMLHttpRequest, which could
+# write one to a file or send it out: the C++ module keeps a passphrase only in
+# a SecureString, and QML only in the fields it is typed into. The rules go by
+# the name, on one line: a member of another type, one without the m_ prefix, or
+# one whose name has no "pass", is review's to find.
+#
 # Neither tree may name Apple's SF Pro fonts: the QML front end takes its font
 # family from Fonts.uiFamily (the platform's system font on Apple platforms,
 # the bundled Inter elsewhere), and SF Pro's licence does not allow bundling
@@ -172,6 +181,42 @@ if [ "${MARKER_LINES}" -ne 1 ] || [[ "${MARKER_OUTPUT}" != src/qt/quick/security
     echo "encryptWallet call line(s):"
     echo "${CALL_OUTPUT}"
     EXIT_CODE=1
+fi
+
+# Rule (i).
+OUTPUT=$(git grep -n -i -E '(QString|QByteArray|std::string|QVariant)\s+m_\w*pass|Q_PROPERTY\([^)]*pass' -- src/qt/quick ':!src/qt/quick/test')
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -eq 0 ]; then
+    echo "Rule (i): a passphrase member or property in the QML module (src/qt/quick, tests excluded); hold a passphrase only in a SecureString:"
+    echo "${OUTPUT}"
+    EXIT_CODE=1
+elif [ ${RC} -ne 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+
+# Rule (ii).
+OUTPUT=$(git grep -n -i -E 'property\s+(string|var|variant)\s+\w*pass' -- src/qt/qml)
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -eq 0 ]; then
+    echo "Rule (ii): a QML property named for a passphrase (src/qt/qml); pass the field's text straight to the module's answer and clear the field:"
+    echo "${OUTPUT}"
+    EXIT_CODE=1
+elif [ ${RC} -ne 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+
+# Rule (iii).
+OUTPUT=$(git grep -n -E 'XMLHttpRequest|QML_XHR_ALLOW_FILE_WRITE' -- src/qt/qml)
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -eq 0 ]; then
+    echo "Rule (iii): XMLHttpRequest in the carried QML (src/qt/qml); it can write a file and reach the network, and the passphrase fields are in this tree:"
+    echo "${OUTPUT}"
+    EXIT_CODE=1
+elif [ ${RC} -ne 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
 fi
 
 OUTPUT=$(git ls-files -- 'src/qt/qml/*.cpp' 'src/qt/qml/*.h')
