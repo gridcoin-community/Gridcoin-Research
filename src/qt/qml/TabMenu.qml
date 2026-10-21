@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Rectangle {
     id: backgroundRect
@@ -30,6 +31,26 @@ Rectangle {
             menuList.currentIndex = 6
             backgroundRect.menuButtonClicked("SettingsView.qml")
         }
+    }
+
+    // As the Widgets front end's Alt+7: unlock a locked wallet (for staking,
+    // as its Unlock Wallet action does), lock an unlocked one.
+    Shortcut {
+        sequence: "Alt+7"
+        enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus !== WalletSummary.Unencrypted
+        onActivated: {
+            if (WalletSummary.encryptionStatus === WalletSummary.Locked) {
+                Security.requestStakingUnlock()
+            } else {
+                Security.lock()
+            }
+        }
+    }
+
+    SecurityActionsMenu {
+        id: securityMenu
+        parent: lockButton
+        y: lockButton.height
     }
 
     ListModel {
@@ -165,18 +186,21 @@ Rectangle {
         }
         MenuButton{
             id: lockButton
+            objectName: "lockButton"
             height: buttonHeight+15
             width: parent.width-30
-            labelText: qsTr("Lock Wallet")
-            imagePath: MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_lock_white.svg","qrc:/icons/tabmenu/ic_menu_lock_blue.svg")
+            // Until the wallet's state is known the button reads as it always
+            // did, and is disabled.
+            enabled: WalletSummary.encryptionStatusKnown
+            labelText: !WalletSummary.encryptionStatusKnown ? qsTr("Lock Wallet")
+                       : WalletSummary.encryptionStatus === WalletSummary.Unencrypted ? qsTr("Encrypt Wallet")
+                       : WalletSummary.encryptionStatus === WalletSummary.Locked ? qsTr("Unlock Wallet")
+                       : qsTr("Lock Wallet")
+            imagePath: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus === WalletSummary.Locked
+                       ? MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_unlock_white.svg","qrc:/icons/tabmenu/ic_menu_unlock_blue.svg")
+                       : MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_lock_white.svg","qrc:/icons/tabmenu/ic_menu_lock_blue.svg")
             anchors.horizontalCenter: parent.horizontalCenter
-            onClicked: {
-                if (MMPTheme.isLightTheme){
-                    MMPTheme.theme = MMPTheme.darkTheme
-                } else {
-                    MMPTheme.theme = MMPTheme.lightTheme
-                }
-            }
+            onClicked: securityMenu.open()
         }
     }
     Image {
