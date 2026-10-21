@@ -9,6 +9,7 @@
 #include <qt/quick/clipboard.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
+#include <qt/quick/securityadapter.h>
 #include <qt/quick/sendadapter.h>
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
@@ -42,12 +43,13 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_voting_summary = std::make_unique<VotingSummary>(m_marker);
     m_about_info = std::make_unique<AboutInfo>(m_marker);
     // The wallet-operation gate keeps a reference to the prompt latch, which
-    // the wallet's other passphrase prompts take too in a later change, so
-    // the latch comes first.
+    // `SecurityAdapter`'s passphrase prompts take too, so the latch comes
+    // first.
     m_wallet_prompt_latch = std::make_unique<WalletPromptLatch>();
     m_wallet_ops = std::make_unique<WalletOpGate>(m_marker, *m_wallet_prompt_latch);
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
+    m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
 }
 
 QmlProvider::~QmlProvider()
@@ -128,6 +130,11 @@ SendAdapter& QmlProvider::sendAdapter()
 SettingsAdapter& QmlProvider::settings()
 {
     return *m_settings;
+}
+
+SecurityAdapter& QmlProvider::security()
+{
+    return *m_security;
 }
 
 int QmlProvider::marker() const

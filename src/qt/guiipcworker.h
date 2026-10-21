@@ -35,8 +35,8 @@ public:
     //! behind the work of another.
     enum class Role {
         //! Work a modal dialog waits for, such as a file transfer or a passphrase check. A
-        //! passphrase check may be left running when the front end detaches; see
-        //! ModalWorkerDrainGuard.
+        //! passphrase check, and the unlock or the change of the passphrase it is part of, may be
+        //! left running when the front end detaches; see ModalWorkerDrainGuard.
         Modal,
         //! The coin list's wallet scan, which takes as long as the wallet is large, so a prompt
         //! must never wait behind it.
@@ -97,9 +97,10 @@ private:
 //! Drains a worker when its scope ends, by a return or by an exception, if it was armed.
 //!
 //! For StartGridcoinQt in the monolithic build. A front end may detach while a passphrase check it
-//! started still runs on the modal worker, on the wallet that Shutdown() is about to destroy. The
-//! split build must not arm it: there a cancel does not reach a blocked call, and the connection,
-//! whose loss ends one, is dropped later.
+//! started, or a change of the passphrase, still runs on the modal worker, on the wallet that
+//! Shutdown() is about to destroy: a change the wallet has accepted completes first. The split
+//! build must not arm it: there a cancel does not reach a blocked call, and the connection, whose
+//! loss ends one, is dropped later.
 class ModalWorkerDrainGuard
 {
 public:

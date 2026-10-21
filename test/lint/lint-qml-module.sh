@@ -9,20 +9,28 @@
 # src/qt/quick, the C++ module, does not hold the GUI thread for a prompt or a
 # long call: every prompt is a request, then a signal, then an answer, and a
 # long call runs on one of QmlCallRunner's lanes, or on the modal GuiIpcWorker
-# for a passphrase check. Two waits are by design: QmlCallRunner::drain(), where
-# teardown waits for an in-flight serial call, and qml_main.cpp's start-up error
-# box, shown before any event loop runs (the first check does not scan
-# qml_main.cpp). WalletOpGate::detach(), which QmlFrontEnd::detachWallet calls
-# after that drain, does not wait for a passphrase check still running: it
-# cancels it, and ends a capability already granted with one wallet call on the
-# GUI thread. The first check is a tripwire for the common
-# constructs that block or spin a nested event loop, not a proof that none
-# exists: QEventLoop, an exec call, a blocking queued connection (including
-# GUIUtil's helper that returns one), waitForFinished, waitForDone,
-# processEvents, qWait, a QFuture result, and the static dialogs of
-# QMessageBox, QFileDialog, QInputDialog, QColorDialog and QFontDialog. The
-# module's tests (src/qt/quick/test/) are not scanned: a test may run the
-# application's own event loop, as the quit test does.
+# for a passphrase check. Three waits are by design. The first is
+# QmlCallRunner::drain(), where teardown waits for an in-flight serial call.
+# WalletOpGate::detach(), which QmlFrontEnd::detachWallet calls after that
+# drain, does not wait for a passphrase check still running: it cancels it, and
+# ends a capability already granted with one wallet call on the GUI thread.
+# SecurityAdapter::detach(), called next to it, cancels an unlock or a passphrase
+# change still running and does not wait for it either. The
+# second is qml_main.cpp's start-up error box, shown before any event loop runs
+# (the first check does not scan qml_main.cpp). The third is
+# SecurityAdapter::confirmEncrypt's wallet encryption, which runs on the GUI
+# thread when the user confirms, as Widgets encrypts; rule (v) below holds it
+# to one marked line, and it relies on no event being processed inside the
+# call. Rule (v) does not find an unmarked synchronous wallet call (no rule
+# did before; review enforces that), and it cannot tell which thread runs the
+# marked line. The first check is a tripwire for
+# the common constructs that block or spin a nested event loop, not a proof
+# that none exists: QEventLoop, an exec call, a blocking queued connection
+# (including GUIUtil's helper that returns one), waitForFinished,
+# waitForDone, processEvents, sendPostedEvents, qWait, a QFuture result, and
+# the static dialogs of QMessageBox, QFileDialog, QInputDialog, QColorDialog
+# and QFontDialog. The module's tests (src/qt/quick/test/) are not scanned: a
+# test may run the application's own event loop, as the quit test does.
 #
 # The second check fails on the message, file and input dialog classes named
 # anywhere in the module, qml_main.cpp included, and not only on the static
@@ -36,12 +44,13 @@
 # calls that unlock the wallet beyond one operation, or widen or narrow its
 # unlock (unlockWallet, restrictToStakingOnly and the retired elevateWallet):
 # the module asks for the passphrase through its wallet-operation gate instead,
-# whose capability authorises one operation. The one allowed use, by its text,
+# whose capability authorises one operation. One use, allowed by its text,
 # is SideStakeListModel's add: the sidestake table tries the node first and asks
 # only after a refusal, nothing in the module answers that request, and under a
 # capability the gate began the node does not refuse. The table's setData and
 # removeRows reach the same request, and cannot be told by name from every other
-# model's. All three grep the text, the third as whole words, so the module's
+# model's. One marked line, the user's own unlock, is excepted too; see the
+# check. All three grep the text, the third as whole words, so the module's
 # comments name none of these words either.
 #
 # src/qt/qml, the carried QML front end, holds QML only, so the module's checks
@@ -75,7 +84,7 @@ if [ -z "$(git ls-files -- src/qt/qml)" ]; then
     exit 1
 fi
 
-PATTERN='QEventLoop|\bexec[[:space:]]*\(|BlockingQueuedConnection|blockingGUIThreadConnection|waitForFinished|waitForDone|processEvents|qWait|(\.|->)result[[:space:]]*\(|QMessageBox::(critical|warning|information|question|about)|QFileDialog::get|QInputDialog::get|QColorDialog::getColor|QFontDialog::getFont'
+PATTERN='QEventLoop|\bexec[[:space:]]*\(|BlockingQueuedConnection|blockingGUIThreadConnection|waitForFinished|waitForDone|processEvents|sendPostedEvents|qWait|(\.|->)result[[:space:]]*\(|QMessageBox::(critical|warning|information|question|about)|QFileDialog::get|QInputDialog::get|QColorDialog::getColor|QFontDialog::getFont'
 OUTPUT=$(git grep -n -E "${PATTERN}" -- src/qt/quick ':!src/qt/quick/test' ':!src/qt/quick/qml_main.cpp')
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -eq 0 ]; then
@@ -103,19 +112,63 @@ if [ -n "${OUTPUT}" ]; then
     EXIT_CODE=1
 fi
 
+# The other exception is the user's own unlock, which SecurityAdapter::answerUnlock
+# makes as Widgets' Unlock button does: a standing change of the wallet's state,
+# which no capability can replace, since a capability ends after five minutes or
+# with the connection. It sits on exactly one line of
+# src/qt/quick/securityadapter.cpp that carries the QML-STANDING-UNLOCK marker.
+# Every other line that matches, comments included, fails, but for
+# SideStakeListModel's add.
 UNLOCK_PATTERN='\b(requestUnlock|UnlockContext|sendVote|sendPoll|addRow|elevateSettingsBeforeChange|elevateSettingsAfterRefusal|unlockWallet|elevateWallet|restrictToStakingOnly)\b'
 # SideStakeListModel's add, by text.
 UNLOCK_ALLOWED='^src/qt/quick/sidestakelistmodel\.cpp:[0-9]+:[[:space:]]+if \(m_table->addRow\(address, allocation, description\)\.isEmpty\(\)\) \{$'
-OUTPUT=$(git grep -n -E "${UNLOCK_PATTERN}" -- src/qt/quick ':!src/qt/quick/test')
+STANDING_UNLOCK='^src/qt/quick/securityadapter\.cpp:[0-9]+:.*[.>]unlockWallet\(.*QML-STANDING-UNLOCK'
+OUTPUT=$(git grep -n -E "${UNLOCK_PATTERN}|QML-STANDING-UNLOCK" -- src/qt/quick ':!src/qt/quick/test')
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -gt 1 ]; then
     echo "lint-qml-module: git grep failed (exit ${RC})."
     exit 1
 fi
 OUTPUT=$(grep -v -E "${UNLOCK_ALLOWED}" <<< "${OUTPUT}")
+STANDING_LINES=$(grep -E "${STANDING_UNLOCK}" <<< "${OUTPUT}")
+OUTPUT=$(grep -v -E "${STANDING_UNLOCK}" <<< "${OUTPUT}")
 if [ -n "${OUTPUT}" ]; then
-    echo "The QML module reaches the synchronous unlock contract, or unlocks the wallet beyond one operation, or widens or narrows its unlock (src/qt/quick, tests excluded); ask through the wallet-operation gate instead:"
+    echo "The QML module reaches the synchronous unlock contract, or unlocks the wallet beyond one operation, or widens or narrows its unlock (src/qt/quick, tests excluded; only the user's own unlock is allowed, on the one QML-STANDING-UNLOCK line of securityadapter.cpp, and SideStakeListModel's add); ask through the wallet-operation gate instead:"
     echo "${OUTPUT}"
+    EXIT_CODE=1
+fi
+# The words, not the lines, are counted, so the marked line covers one call.
+STANDING_WORDS=$(grep -o -E "${UNLOCK_PATTERN}" <<< "${STANDING_LINES}" | grep -c .)
+if [ "${STANDING_WORDS}" -ne 1 ]; then
+    echo "Exactly one line, in src/qt/quick/securityadapter.cpp, may call unlockWallet, once, and it must carry the QML-STANDING-UNLOCK marker; found ${STANDING_WORDS} such call(s):"
+    echo "${STANDING_LINES}"
+    EXIT_CODE=1
+fi
+
+# Rule (v), the GUI-thread wallet call: the module's one wallet call on the
+# GUI thread inside the event loop, the encryption the user confirms, sits on
+# exactly one line, in src/qt/quick/securityadapter.cpp, that carries the
+# QML-GUI-THREAD-CALL marker, and no other line under src/qt/quick (tests
+# excluded), comments included, carries the marker or calls the encryption.
+MARKER_OUTPUT=$(git grep -n 'QML-GUI-THREAD-CALL' -- src/qt/quick ':!src/qt/quick/test')
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -gt 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+CALL_OUTPUT=$(git grep -n -E '[.>]encryptWallet\(' -- src/qt/quick ':!src/qt/quick/test')
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -gt 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+MARKER_LINES=$(grep -c . <<< "${MARKER_OUTPUT}")
+if [ "${MARKER_LINES}" -ne 1 ] || [[ "${MARKER_OUTPUT}" != src/qt/quick/securityadapter.cpp:* ]] || [ "${CALL_OUTPUT}" != "${MARKER_OUTPUT}" ]; then
+    echo "Rule (v), the GUI-thread wallet call: the wallet encryption the user confirms is the QML module's one wallet call on the GUI thread inside the event loop (doc/qml-module-api.md section 6; #3455 step 10). Exactly one line under src/qt/quick (tests excluded), in src/qt/quick/securityadapter.cpp, may carry the QML-GUI-THREAD-CALL marker, and it must be the only line there that calls encryptWallet."
+    echo "Marker line(s):"
+    echo "${MARKER_OUTPUT}"
+    echo "encryptWallet call line(s):"
+    echo "${CALL_OUTPUT}"
     EXIT_CODE=1
 fi
 

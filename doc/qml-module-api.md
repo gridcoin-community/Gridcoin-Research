@@ -163,8 +163,8 @@ check.
 | `text()` | invokable | The clipboard's text. |
 
 `WalletOps` (singleton): the wallet-operation gate. One wallet operation at a time across the module, through the
-prompt latch the gate takes; its `Security` owner is for the wallet's other passphrase prompts, which take it in a
-later change. Lane: the modal `GuiIpcWorker` for the passphrase check and the lock-state read after a
+prompt latch the gate takes; its `Security` owner is `Security`'s, for the encrypt, change-passphrase and
+unlock-for-staking prompts. Lane: the modal `GuiIpcWorker` for the passphrase check and the lock-state read after a
 refusal; serial for the other wallet calls, except some ends of a capability (section 6).
 
 | Name | Kind | Meaning |
@@ -462,9 +462,9 @@ passphrase authorises lasts five minutes, and it ends sooner if the wallet locks
 unlocked wallet asks for none, and can lock during the send too. If the send is no longer authorised when an attempt
 runs, the wallet sends nothing and says so, and the gate asks for the passphrase again (`unlockRequested` with the same
 id) unless the wallet needs none by then; the send then goes on with the fee accepted so far. The gate takes the prompt
-latch, which the wallet's other passphrase prompts take too in a later change, so one wallet operation runs at a time
-across the module: a send asked for while the latch is held, or whose read the runner refuses after its close at quit,
-finishes at once with `Busy`.
+latch, which `Security`'s passphrase prompts take too, so one wallet operation or passphrase prompt runs at a time across
+the module: a send asked for while the latch is held, or whose read the runner refuses after its close at quit, finishes
+at once with `Busy`.
 
 `Settings` is the gate's other user. `Settings.apply()` asks before it writes when UPnP, the proxy or side staking
 changes, and a sidestake edit asks after the node has refused it. Its writes are the options and sidestake tables'
@@ -523,7 +523,7 @@ The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcW
 
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
-The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a check still running keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so the other passphrase prompts, once they take it, are refused too), and a dropped release is posted again by the next request.
+The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a call still running on the modal worker, this check or one of `Security`'s, keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so `Security`'s passphrase prompts are refused too), and a dropped release is posted again by the next request.
 
 ## 7. Core messages
 

@@ -14,8 +14,8 @@
 //! One latch rather than one flag per prompt: the connection to the wallet
 //! holds one capability, so beginning a second operation's would end the
 //! first's, and the first to finish would end the second's. Owner::Security is
-//! for the wallet's own passphrase prompts (encrypt, change the passphrase,
-//! unlock for staking), which take it in a later change.
+//! for `SecurityAdapter`'s passphrase prompts (encrypt, change the passphrase,
+//! unlock for staking).
 class WalletPromptLatch
 {
 public:

@@ -27,8 +27,8 @@ class QJSEngine;
 
 //! The QML singleton `WalletOps`: the wallet-operation gate. One wallet
 //! operation at a time across the module, through its prompt latch, which
-//! the wallet's other passphrase prompts take too in a later change. It is
-//! owned by QmlProvider, which hands QML this instance through create().
+//! `SecurityAdapter`'s passphrase prompts take too. It is owned by
+//! QmlProvider, which hands QML this instance through create().
 //!
 //! An operation asks with begin(), naming the kind of operation it is. The
 //! gate first reads the lock state on the call runner's serial lane; an

@@ -12,6 +12,7 @@
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
+#include <qt/quick/securityadapter.h>
 #include <qt/quick/sendadapter.h>
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
@@ -185,6 +186,8 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
+    m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
+                                  m_callbacks.is_disconnect);
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.
     if (m_bridge) {
@@ -274,10 +277,12 @@ void QmlFrontEnd::detachWallet()
     m_wallet = nullptr;
     m_provider->walletSummary().detach();
     m_provider->recentTransactions().detach();
-    // After the drain, so that no serial call uses the wallet. It cancels a
-    // passphrase check still running and does not wait for it.
+    // After the drain, so that no serial call uses the wallet. The gate and the
+    // security adapter each cancel a passphrase check, or a change, still
+    // running, and do not wait for it.
     m_provider->walletOps().detach();
     m_provider->sendAdapter().detach();
+    m_provider->security().detach();
 }
 
 void QmlFrontEnd::detachMRC()

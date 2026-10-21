@@ -40,6 +40,7 @@ qt_add_qml_module(gridcoinqml
         aboutinfo.h
         clipboard.cpp
         clipboard.h
+        modalanswer.h
         walletpromptlatch.h
         walletopgate.cpp
         walletopgate.h
@@ -51,6 +52,8 @@ qt_add_qml_module(gridcoinqml
         settingsadapter.h
         sidestakelistmodel.cpp
         sidestakelistmodel.h
+        securityadapter.cpp
+        securityadapter.h
 )
 target_include_directories(gridcoinqml PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gridcoinqml PUBLIC
