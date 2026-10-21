@@ -23,7 +23,7 @@
 # to one marked line, and it relies on no event being processed inside the
 # call. Rule (v) does not find an unmarked synchronous wallet call (no rule
 # did before; review enforces that), and it cannot tell which thread runs the
-# marked line. The first check is a tripwire for
+# marked line, which QmlSecurityTests pins. The first check is a tripwire for
 # the common constructs that block or spin a nested event loop, not a proof
 # that none exists: QEventLoop, an exec call, a blocking queued connection
 # (including GUIUtil's helper that returns one), waitForFinished,

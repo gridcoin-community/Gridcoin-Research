@@ -400,16 +400,19 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
         QVERIFY2(qml_test::PumpUntil([&] { QQuickWindow* about = RootWindow(fe, "aboutWindow"); return about && about->isVisible(); }, 2s), "the About window was not shown");
     }
 
-    // No models are attached, so no version window and no recent-list
-    // delegate is created: those two files are listed, but only the others
-    // are evaluated here.
+    // No models are attached, so no version window, no recent-list delegate,
+    // no passphrase window and no security notice (each created on demand) is
+    // created: those four files are listed, but only the others are evaluated
+    // here.
     const QStringList files{QStringLiteral("SplashScreen.qml"), QStringLiteral("WindowManager.qml"),
                             QStringLiteral("MainWindow.qml"), QStringLiteral("TabMenu.qml"),
                             QStringLiteral("CoreMessageWindow.qml"), QStringLiteral("OverviewView.qml"),
                             QStringLiteral("StatusFooter.qml"), QStringLiteral("RecentTransactionItem.qml"),
                             QStringLiteral("AboutWindow.qml"), QStringLiteral("BuildMismatchBanner.qml"),
                             QStringLiteral("VersionInfoWindow.qml"), QStringLiteral("UnlockDialog.qml"),
-                            QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml")};
+                            QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml"),
+                            QStringLiteral("PassphraseWindow.qml"), QStringLiteral("SecurityNoticeWindow.qml"),
+                            QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

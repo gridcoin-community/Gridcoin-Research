@@ -137,11 +137,12 @@ private:
 //! node read they make. getWarnings, getScraperConvergenceSnapshot and
 //! checkForLatestUpdate can each be held at their start on a Latch, and record
 //! their calling thread and count their calls; getSettingBool counts its
-//! "disableupdatecheck" reads. The settings reads and writes take the lock,
-//! because the settings adapter reads them on the serial lane; a test reads
-//! the recorded batches through changeCalls(). handleRwSettingsUpdated keeps
-//! its callback, which fireRwSettingsUpdated() calls. With m_elevation_wallet
-//! set, changeSettings reads m_elevated from that wallet.
+//! "disableupdatecheck" reads, and getTotalBytesRecv its calls, and can throw
+//! as a call does whose connection was lost. The settings reads and writes take
+//! the lock, because the settings adapter reads them on the serial lane; a test
+//! reads the recorded batches through changeCalls(). handleRwSettingsUpdated
+//! keeps its callback, which fireRwSettingsUpdated() calls. With
+//! m_elevation_wallet set, changeSettings reads m_elevated from that wallet.
 //! m_before_change, when set, is called at the start of changeSettings; a test
 //! throws from it, as a call to a node that fails does. m_before_setting_bool
 //! is the same for getSettingBool, on whichever thread calls it.
@@ -167,6 +168,10 @@ public:
     std::atomic<std::thread::id> m_scraper_thread{};
     std::atomic<int> m_update_check_calls{0};
     std::atomic<int> m_disable_update_check_reads{0};
+    std::atomic<int> m_traffic_reads{0};
+
+    //! When true, getTotalBytesRecv throws.
+    std::atomic<bool> m_traffic_throws{false};
 
     void setWarnings(std::string warnings)
     {
@@ -196,6 +201,12 @@ public:
     }
 
     int getNodeCount() override { return m_node_count; }
+    uint64_t getTotalBytesRecv() override
+    {
+        ++m_traffic_reads;
+        if (m_traffic_throws) throw std::runtime_error("IPC client method called after disconnect.");
+        return 0;
+    }
     bool isTestNet() override { return m_testnet; }
     bool isMainNet() override { return m_mainnet; }
     std::string getClientVersion() override

@@ -11,6 +11,7 @@
 #include "qmltestutil.h"
 #include "quittests.h"
 #include "rootwiringtests.h"
+#include "securitytests.h"
 #include "sendadaptertests.h"
 #include "settingsadaptertests.h"
 #include "settingswiringtests.h"
@@ -66,8 +67,8 @@ int main(int argc, char* argv[])
 
     bool fInvalid = false;
 
-    // First: these two are the only classes that run the application's event
-    // loop.
+    // First: these two test the application's event loop itself. A few later
+    // cases run it too.
     QmlQuitTests test1;
     if (QTest::qExec(&test1) != 0) fInvalid = true;
 
@@ -109,6 +110,9 @@ int main(int argc, char* argv[])
 
     QmlSettingsWiringTests test14;
     if (QTest::qExec(&test14) != 0) fInvalid = true;
+
+    QmlSecurityTests test15;
+    if (QTest::qExec(&test15) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
