@@ -13,7 +13,10 @@ names later changes will add.
 - The tests are `test_gridcoin-qml`, built into `<build>/qmltest/`. It is registered with
   CTest as `gridcoin_qml_tests`.
 - With the option the build also produces `gridcoinresearch-qml` in `<build>/bin/`: the GUI
-  with the QML front end (section 8). Without the option the module is not built; the default
+  with the QML front end (section 8). On macOS it is the app bundle
+  `gridcoinresearch-qml.app`, which the `deploy_qml` target deploys, with the QML modules it
+  imports, into its own DMG (`deploy` still makes the Widgets one). Without the option the
+  module is not built; the default
   build still changes in the core-message routing, the detach step, the detach guard's reap of
   the global thread pool, and the process's exit status, which is now the one
   `StartGridcoinQt` returns.
