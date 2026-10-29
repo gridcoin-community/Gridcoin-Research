@@ -224,12 +224,72 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `requestQuit()` | invokable | Begins an application quit through the front end. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead (`hideToTrayRequested`). A hidden window with no tray could not be restored, so there is no hide without a tray. A later change may answer false and ask QML to confirm first, for confirm-on-close, quitting once QML answers. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
-| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. |
+| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` also emits it, non-modal, on the GUI thread, for a config file it cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
 | `showMainRequested(minimized)` | signal | The root should show its main window. |
 | `hideMainRequested()` | signal | The first step of the detach: the root hides every window it shows, not only the main window. Qt's quit closes none of them, and the GUI thread pumps no events for the rest of the teardown. `QmlFrontEnd::hideMain()` then hides any top-level window still visible. |
 | `hideToTrayRequested()` | signal | Emitted by `requestClose()` when it hides to the tray. |
+
+On the C++ side, `ShellAdapter::setWindowOptions(minimizeToTray, minimizeOnClose,
+confirmOnClose)` stores the three window options; `Settings` calls it at attach and after
+each Apply. Only minimise-on-close is read today, by `requestClose()`.
+
+### `Settings` (singleton)
+
+The settings screen's options. Each staged property shows a value the user may still
+change: a write stages it (a write of the value already staged does nothing), `apply()`
+submits the staged values, and `discard()` drops them. A seed (the stored values, read
+again) is copied into every property that is not staged, or whose staged value equals the
+previous seed. A value that `apply()` stored is its property's seed at once.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `startAtStartup`, `startAtStartupMinimized` | properties, bool | The login item and its minimised start. Never submitted while `startupOptionsAvailable` is false. Lane: none (the options model's getters). |
+| `disableUpdateCheck`, `enableStaking`, `enableStakeSplit`, `enableSideStaking`, `contractChangeToInput` | properties, bool | The node's settings of those names. Lane: serial (the seed). |
+| `stakingEfficiency`, `minStakeSplitValue` | properties, string | Whole numbers as text; checked on Apply only while `enableStakeSplit` is staged true (75 to 98, and 800 GRC up to the money supply), and otherwise put back to the seed. Lane: serial. |
+| `reserveBalance` | property, string | The reserve in the staged display unit. Staged as halfords; a text that does not parse, or a negative amount, is refused on Apply. Lane: serial. |
+| `mapPortUpnp` | property, bool | Lane: none (`OptionsModel::data`, a node read). |
+| `proxyUse`, `proxyIp`, `proxyPort` | properties, bool, string, int | The proxy; the address and the port (1 to 65535) are checked on Apply only while `proxyUse` is staged true, and otherwise put back to the seed and not submitted. `proxyUse` reads as on only when the options model has it on and the core has a proxy, so a proxy an earlier version kept and the core was never given reads as off, with its address. Staging it on sends that address to the core on Apply; staging it on and off again drops the kept setting on Apply. Lane: none, but for the core's proxy, read with the seed (serial). |
+| `minimizeToTray`, `minimizeOnClose`, `confirmOnClose` | properties, bool | The window options pushed to `Shell`. Lane: none. |
+| `disableTrxNotifications`, `disablePollNotifications`, `displayAddresses`, `coinControlFeatures` | properties, bool | Lane: none. |
+| `displayUnit` | property, int | A `displayUnits` value. Staging it formats `reserveBalance` again. Lane: none. |
+| `language` | property, string | A `languages` value; "" is the system default. Lane: none. |
+| `theme` | property, string | "dark" or "light", the stored stylesheet. Lane: none. |
+| `loaded` | property, bool | A seed has been delivered since the last attach. |
+| `seedGeneration` | property, int | Counts the delivered seeds. |
+| `dirty` | property, bool | A staged value differs from its seed. |
+| `saving` | property, bool | A Save or a sidestake edit waits for the wallet-operation gate. Also true after a write, or a read on the GUI thread, threw (section 5), until `discard()`, a `leave()` with no request open, or the detach. |
+| `restartRequired` | property, bool | A proxy or language change was saved; it takes effect after a restart. |
+| `lastError` | property, string | The first refusal of the last Apply, or why it submitted nothing: a value that fails its check, a cancelled passphrase prompt, or another wallet operation under way. |
+| `appliedTheme` | property, string | The stored theme, set at attach and when the stored theme changes; the root's `MMPTheme` follows it. Empty before the first attach. |
+| `trayAvailable`, `startupOptionsAvailable`, `updateCheckOptionAvailable`, `upnpAvailable`, `confirmOnCloseAvailable`, `configFileAvailable` | properties, bool | Whether each control applies here: a system tray; the login item (always false in this front end); mainnet, read with the seed and false before it; UPnP compiled in; not macOS; the core has told its config file path. |
+| `languages`, `displayUnits` | properties, constant | Lists of `{value, text}`: the default and each translation the resources hold, as `OptionsDialog` lists them; the display units. |
+| `sideStakes` | property, constant | The sidestake list model, below. |
+| `apply()` | invokable | Checks every staged value; when a check fails it submits nothing, sets `lastError` and returns false. Otherwise it submits each staged value that differs from its seed through `OptionsModel::setData`, in the options model's order: a row the model refuses keeps its text in `lastError`, the rest are still submitted, and the call returns false. Then it drops the staged values and reads the seed again. A Save that changes UPnP, the proxy or side staking first asks `WalletOps`, which asks for the passphrase if the wallet needs one; a cancel submits nothing and keeps the staged values. It returns true: saved, or started; `saving` tells when it has ended, `lastError` how. While another wallet operation runs, such a Save submits nothing and returns false with a text; while `saving`, every call returns false. Lane: none (the GUI thread), but for the gate's own wallet calls (section 6). |
+| `discard()` | invokable | Puts every property back to its seed, and gives up a save or sidestake edit that waits for the wallet-operation gate. Lane: none. |
+| `leave()` | invokable | The settings screen has closed. A save or sidestake edit that waits for the gate goes on: its passphrase prompt stays open and can be answered or cancelled over the next screen, and what is still staged when it ends is dropped. A refusal that comes when the screen is gone is kept in `lastError` (the list's own for a sidestake) and shows when the screen next opens; it is not logged. With nothing waiting, the same as `discard()`. Lane: none. |
+| `reload()` | invokable | Reads the seed again. The settings screen calls it when it opens, so it also cancels a `leave()` that has not taken effect: the staged values stay. Lane: serial. |
+| `openConfigFile()` | invokable | Opens the core's config file in the system's handler, as `GUIUtil::openCoreFile` does. False when it was not opened: the core runs under another account, the file does not exist, or nothing could open it. Each of these is told through `Shell.coreMessage`, in that function's words. Lane: none. |
+| `changed`, `loadedChanged`, `seedGenerationChanged`, `savingChanged`, `restartRequiredChanged`, `lastErrorChanged`, `appliedThemeChanged`, `configFileAvailableChanged` | signals | The matching properties changed (`changed` for every staged property and `dirty`). |
+
+`Settings.sideStakes` is a list model over `SideStakeTableModel`, reset whenever the table's
+layout changes. Lane: none for all of it: each call below is a `SideStakeTableModel` call on
+the GUI thread. When the node refuses an add, edit or remove for want of the wallet
+passphrase, the call returns false with no text and the edit is repeated once `WalletOps` has
+been given it; `Settings.saving` is true meanwhile, and while it is, these three return false
+without a call.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `address`, `allocationText`, `allocation`, `description`, `status`, `mandatory`, `editable` | roles | One sidestake; `editable` is false for a mandatory one. |
+| `add(address, allocation, description)` | invokable | Adds a local sidestake; true when it is stored at once, false, with `lastError`, when the table refuses it. |
+| `added()` | signal | An add was stored, at once or after the passphrase. |
+| `edit(row, allocation, description)` | invokable | Edits a local sidestake, as `EditSideStakeDialog` does; a mandatory row is refused before any edit reaches the table. |
+| `remove(row)` | invokable | Removes a local sidestake; a mandatory row is refused with `lastError` set; a delete the table refuses returns false, with `lastError` set only when it needed the wallet passphrase and was not given it. |
+| `refresh()` | invokable | Reads the table again. |
+| `lastError` | property, string | The last refusal of an add or edit (`EditSideStakeDialog`'s text for the table's answer) or the mandatory-row refusal; after a refused delete, the text when it needed the wallet passphrase, and otherwise empty. |
 
 ### `Splash` (singleton)
 
@@ -354,6 +414,22 @@ Added by `RecentTransactions` (through `OverviewTxModel`):
 `setViewLimit` runs on the serial lane. Under `-multiprocess` each call above is an IPC
 round trip on the GUI thread.
 
+Added by `Settings`:
+
+- `OptionsModel::setData` on Apply, with the `getSetting*` and `changeSettings` calls it
+  makes for the node's settings.
+- The seed's `OptionsModel::data` read of the UPnP row (`getSettingBool("upnp")`).
+- `changeSettings` on Apply, for a proxy an earlier version kept.
+- Up to two `getSettingBool` reads (`OptionsModel::needsSettingsElevation`) before an Apply
+  that changes UPnP or side staking.
+- The wallet's lock state (`getLockState()`), once the node has refused a sidestake edit that
+  needs the wallet passphrase.
+- The `SideStakeTableModel` calls behind `Settings.sideStakes` that reach the node
+  (`addRow`, `setData`, `removeRows` and `refresh`); its reads come from the table's
+  cached snapshot.
+
+Each is an IPC round trip on the GUI thread under `-multiprocess`.
+
 ## 5. Request, signal, answer
 
 Every prompt the module raises follows one shape: QML calls a `Q_INVOKABLE` request that returns
@@ -388,6 +464,15 @@ id) unless the wallet needs none by then; the send then goes on with the fee acc
 latch, which the wallet's other passphrase prompts take too in a later change, so one wallet operation runs at a time
 across the module: a send asked for while the latch is held, or whose read the runner refuses after its close at quit,
 finishes at once with `Busy`.
+
+`Settings` is the gate's other user. `Settings.apply()` asks before it writes when UPnP, the proxy or side staking
+changes, and a sidestake edit asks after the node has refused it. Its writes are the options and sidestake tables'
+synchronous calls, so they run on the GUI thread when the request is granted, and the authorisation ends after them.
+When one throws, the end is queued on the serial lane first, and the exception is thrown again there behind it, so the
+runner classifies it as it does a serial call's. A write that needs no passphrase, the comparison before a Save, the
+seed's delivery and `sideStakes.refresh()` go through the same guard: the call returns false or nothing, never an
+exception into QML. After any of these `saving` is true, so that the page starts no change, until `discard()`, a
+`leave()` with no request open, or the detach.
 
 ## 6. Lanes
 
@@ -427,15 +512,15 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, and for `AboutInfo.refreshUpdateCheck()`'s node read. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver; the `Settings` seed's is also cleared by a detach.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
 Constraints on later steps. No caller may call `QmlCallRunner::bumpGeneration` between `attachModels` and `detachModels`: a bump drops the deliveries of reads in flight, and an adapter whose delivery was dropped keeps its read in flight for the rest of the session. No step may block the serial thread waiting for a user answer: a prompt happens between serial calls.
 
-The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, the operation's own calls and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
+The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
 
-A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation under the lease is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
+A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
 The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a check still running keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so the other passphrase prompts, once they take it, are refused too), and a dropped release is posted again by the next request.
 
@@ -443,7 +528,8 @@ The gate's serial closures capture what they need of the `Wallet&`, the request'
 
 A core message raised in the GUI process while the main window exists reaches
 `Shell.coreMessage` queued, from whatever thread raised it, and that thread never waits for
-the QML front end. Under `-multiprocess`, messages raised in the daemon stay in the
+the QML front end. `Settings.openConfigFile()` emits the signal itself, non-modal, on the GUI
+thread. Under `-multiprocess`, messages raised in the daemon stay in the
 daemon's log and stderr. A message raised while no main window exists (before it is
 constructed, or once teardown has cleared it after the event loop) is not shown, and is
 written to the GUI log and stderr, modal or not, as under Widgets. One raised after the
@@ -496,8 +582,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
-  status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the send page
-  (`SendView.qml`), the unlock dialog (`UnlockDialog.qml`) and the new
+  status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
+  screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
+  (`UnlockDialog.qml`) and the new
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml` and
   `WalletPrompts.qml` bind `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
