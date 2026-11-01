@@ -13,6 +13,7 @@
 #include "rootwiringtests.h"
 #include "sendadaptertests.h"
 #include "settingsadaptertests.h"
+#include "settingswiringtests.h"
 #include "statusadaptertests.h"
 #include "walletopgatetests.h"
 #include "walletpromptqmltests.h"
@@ -105,6 +106,9 @@ int main(int argc, char* argv[])
 
     QmlSettingsAdapterTests test13;
     if (QTest::qExec(&test13) != 0) fInvalid = true;
+
+    QmlSettingsWiringTests test14;
+    if (QTest::qExec(&test14) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
