@@ -31,13 +31,18 @@
 # one call, matched by their text at any line, so another dialog in that file
 # fails unless its line repeats one of those two texts. The third check fails
 # on the Widgets models' synchronous unlock contract (the model's unlock
-# request and its scoped unlock context), on the Widgets voting and address-book
-# calls that run it, and on the wallet interface's calls that unlock the wallet
-# beyond one operation, or widen or narrow its unlock (unlockWallet,
-# restrictToStakingOnly and the retired elevateWallet): the module asks for the
-# passphrase through its wallet-operation gate instead, whose capability
-# authorises one operation. All three grep the text, the third as whole words, so
-# the module's comments name none of these words either.
+# request and its scoped unlock context), on the Widgets voting, address-book,
+# options and sidestake-table calls that run it, and on the wallet interface's
+# calls that unlock the wallet beyond one operation, or widen or narrow its
+# unlock (unlockWallet, restrictToStakingOnly and the retired elevateWallet):
+# the module asks for the passphrase through its wallet-operation gate instead,
+# whose capability authorises one operation. The one allowed use, by its text,
+# is SideStakeListModel's add: the sidestake table tries the node first and asks
+# only after a refusal, nothing in the module answers that request, and under a
+# capability the gate began the node does not refuse. The table's setData and
+# removeRows reach the same request, and cannot be told by name from every other
+# model's. All three grep the text, the third as whole words, so the module's
+# comments name none of these words either.
 #
 # src/qt/qml, the carried QML front end, holds QML only, so the module's checks
 # cannot be sidestepped there. Only the files listed below still bind the
@@ -98,16 +103,20 @@ if [ -n "${OUTPUT}" ]; then
     EXIT_CODE=1
 fi
 
-UNLOCK_PATTERN='\b(requestUnlock|UnlockContext|sendVote|sendPoll|addRow|unlockWallet|elevateWallet|restrictToStakingOnly)\b'
+UNLOCK_PATTERN='\b(requestUnlock|UnlockContext|sendVote|sendPoll|addRow|elevateSettingsBeforeChange|elevateSettingsAfterRefusal|unlockWallet|elevateWallet|restrictToStakingOnly)\b'
+# SideStakeListModel's add, by text.
+UNLOCK_ALLOWED='^src/qt/quick/sidestakelistmodel\.cpp:[0-9]+:[[:space:]]+if \(m_table->addRow\(address, allocation, description\)\.isEmpty\(\)\) \{$'
 OUTPUT=$(git grep -n -E "${UNLOCK_PATTERN}" -- src/qt/quick ':!src/qt/quick/test')
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
-if [ ${RC} -eq 0 ]; then
+if [ ${RC} -gt 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+OUTPUT=$(grep -v -E "${UNLOCK_ALLOWED}" <<< "${OUTPUT}")
+if [ -n "${OUTPUT}" ]; then
     echo "The QML module reaches the synchronous unlock contract, or unlocks the wallet beyond one operation, or widens or narrows its unlock (src/qt/quick, tests excluded); ask through the wallet-operation gate instead:"
     echo "${OUTPUT}"
     EXIT_CODE=1
-elif [ ${RC} -ne 1 ]; then
-    echo "lint-qml-module: git grep failed (exit ${RC})."
-    exit 1
 fi
 
 OUTPUT=$(git ls-files -- 'src/qt/qml/*.cpp' 'src/qt/qml/*.h')

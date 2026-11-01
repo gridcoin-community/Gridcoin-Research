@@ -93,8 +93,8 @@ public:
     void destroySplash() override;
     void showBuildMismatchWarning(const QString& gui_commit, const QString& node_commit) override;
     void setIpcConnectionInfo(const GuiIpcInfo& info) override;
-    //! Stores the model pointers and tells the shell whether closing the window
-    //! minimizes it.
+    //! Stores the model pointers and attaches the provider's adapters; the
+    //! settings adapter tells the shell the window options.
     void attachModels(const ModelBundle& models) override;
     //! Asks the root to show its main window and sets Shell.shown. A quit
     //! requested before the event loop runs is posted again here, so the event

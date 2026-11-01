@@ -13,6 +13,7 @@
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/sendadapter.h>
+#include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 #include <qt/quick/votingsummary.h>
@@ -176,9 +177,6 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_voting = &models.voting;
     m_psgt = models.psgt;
 
-    OptionsModel* options = models.client.getOptionsModel();
-    shell().setMinimizeOnClose(options && options->getMinimizeOnClose());
-
     m_provider->clientStatus().attach(models.client, *m_runner);
     m_provider->walletSummary().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->researcherSummary().attach(models.researcher, models.client.getOptionsModel());
@@ -197,6 +195,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
                          &m_provider->sendAdapter(), &SendAdapter::claimPendingUri);
         m_provider->sendAdapter().claimPendingUri();
     }
+    m_provider->settings().attach(models.client, models.client.getOptionsModel(), *m_runner);
 }
 
 void QmlFrontEnd::showMain(bool minimized)
@@ -265,6 +264,7 @@ void QmlFrontEnd::detachClient()
 {
     m_client = nullptr;
     shell().setMinimizeOnClose(false);
+    m_provider->settings().detach();
     m_provider->clientStatus().detach();
     m_provider->aboutInfo().detach();
 }

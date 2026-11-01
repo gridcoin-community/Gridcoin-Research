@@ -29,25 +29,124 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace qml_test {
+
+//! Whether the node lets a settings change through that needs the wallet
+//! passphrase: the wallet is unencrypted or fully unlocked, or its capability
+//! is one for settings.
+inline bool SettingsElevated(const qt_test::ScriptedWallet& wallet)
+{
+    const interfaces::WalletLockState state = wallet.lockState();
+    return !state.crypted || (!state.locked && !state.unlocked_for_staking_only) ||
+           wallet.capability() == CapabilityKind::Settings;
+}
+
+//! The sidestake fake with its edit commands counted and its settings
+//! notification kept, so a test can tell whether a command reached it. With
+//! m_elevation_wallet set, each command reads m_elevated from that wallet. As
+//! in the node, an add that is stored answers with its address, and one for an
+//! address in the canned local rows is a duplicate, passphrase or not.
+class RecordingSideStakeManager : public qt_test::FakeSideStakeManager
+{
+public:
+    int m_set_allocation_calls{0};
+    int m_set_description_calls{0};
+    qt_test::ScriptedWallet* m_elevation_wallet{nullptr};
+    //! The address of the last setDescription call.
+    std::string m_last_description_address;
+    //! Called at the end of each setAllocation when set: another writer's
+    //! change, seen by the read that follows a stored allocation.
+    std::function<void()> m_after_set_allocation;
+    //! Called at the start of each entries() when set; a test throws from it.
+    std::function<void()> m_before_entries;
+    //! The last callback handleRwSettingsUpdated was given.
+    interfaces::RwSettingsUpdatedFn m_rw_settings_fn;
+
+    interfaces::SideStakeSnapshot entries() override
+    {
+        if (m_before_entries) m_before_entries();
+        return FakeSideStakeManager::entries();
+    }
+    interfaces::SideStakeEditResult addLocal(const std::string& address, double allocation_percent,
+                                             const std::string& description) override
+    {
+        readElevation();
+        interfaces::SideStakeEditResult result =
+            FakeSideStakeManager::addLocal(address, allocation_percent, description);
+        const bool stored = result.status == interfaces::SideStakeEditStatus::OK;
+        if (!stored && result.status != interfaces::SideStakeEditStatus::ELEVATION_REQUIRED) return result;
+        for (const interfaces::SideStakeEntry& entry : m_snapshot.entries) {
+            if (entry.is_mandatory || entry.address != address) continue;
+            result.status = interfaces::SideStakeEditStatus::DUPLICATE_ADDRESS;
+            return result;
+        }
+        if (stored) result.address = address;
+        return result;
+    }
+    interfaces::SideStakeEditResult deleteLocal(const std::string& address) override
+    {
+        readElevation();
+        return FakeSideStakeManager::deleteLocal(address);
+    }
+    interfaces::SideStakeEditResult setAllocation(const std::string& address, double allocation_percent) override
+    {
+        readElevation();
+        ++m_set_allocation_calls;
+        const interfaces::SideStakeEditResult result = FakeSideStakeManager::setAllocation(address, allocation_percent);
+        if (m_after_set_allocation) m_after_set_allocation();
+        return result;
+    }
+    interfaces::SideStakeEditResult setDescription(const std::string& address,
+                                                   const std::string& description) override
+    {
+        readElevation();
+        ++m_set_description_calls;
+        m_last_description_address = address;
+        return FakeSideStakeManager::setDescription(address, description);
+    }
+    std::unique_ptr<interfaces::Handler> handleRwSettingsUpdated(interfaces::RwSettingsUpdatedFn fn) override
+    {
+        m_rw_settings_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    }
+
+private:
+    void readElevation()
+    {
+        if (m_elevation_wallet) m_elevated = SettingsElevated(*m_elevation_wallet);
+    }
+};
 
 //! Fake interfaces::Node for the status adapters: settable values for every
 //! node read they make. getWarnings, getScraperConvergenceSnapshot and
 //! checkForLatestUpdate can each be held at their start on a Latch, and record
 //! their calling thread and count their calls; getSettingBool counts its
-//! "disableupdatecheck" reads.
+//! "disableupdatecheck" reads. The settings reads and writes take the lock,
+//! because the settings adapter reads them on the serial lane; a test reads
+//! the recorded batches through changeCalls(). handleRwSettingsUpdated keeps
+//! its callback, which fireRwSettingsUpdated() calls. With m_elevation_wallet
+//! set, changeSettings reads m_elevated from that wallet.
+//! m_before_change, when set, is called at the start of changeSettings; a test
+//! throws from it, as a call to a node that fails does. m_before_setting_bool
+//! is the same for getSettingBool, on whichever thread calls it.
 class StatusFakeNode : public qt_test::FakeNode
 {
 public:
     std::atomic<int> m_node_count{0};
     std::atomic<bool> m_testnet{false};
     std::atomic<bool> m_mainnet{false};
+    qt_test::ScriptedWallet* m_elevation_wallet{nullptr};
+    std::function<void()> m_before_change;
+    std::function<void()> m_before_setting_bool;
 
     // Optional latches, waited on at the start of the call when set.
     Latch* m_warnings_latch{nullptr};
@@ -99,8 +198,53 @@ public:
     }
     bool getSettingBool(const std::string& name, bool default_val) override
     {
+        if (m_before_setting_bool) m_before_setting_bool();
         if (name == "disableupdatecheck") ++m_disable_update_check_reads;
+        std::lock_guard<std::mutex> lock(m_mutex);
         return FakeNode::getSettingBool(name, default_val);
+    }
+    int64_t getSettingInt(const std::string& name, int64_t default_val) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return FakeNode::getSettingInt(name, default_val);
+    }
+    std::string getSettingStr(const std::string& name, const std::string& default_val) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return FakeNode::getSettingStr(name, default_val);
+    }
+    interfaces::SettingChangeResult changeSettings(
+        const std::vector<std::pair<std::string, std::string>>& settings) override
+    {
+        if (m_before_change) m_before_change();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_elevation_wallet) m_elevated = SettingsElevated(*m_elevation_wallet);
+        return FakeNode::changeSettings(settings);
+    }
+    //! Sets one stored setting, as another writer would.
+    void setSetting(const std::string& name, const std::string& value)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_settings[name] = value;
+    }
+    //! A copy of the recorded changeSettings batches.
+    std::vector<std::vector<std::pair<std::string, std::string>>> changeCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_change_calls;
+    }
+    std::unique_ptr<interfaces::Handler> handleRwSettingsUpdated(RwSettingsUpdatedFn fn) override
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_rw_settings_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    }
+    //! Calls the stored settings callback, as the node does after a write;
+    //! does nothing when none is stored.
+    void fireRwSettingsUpdated()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_rw_settings_fn) m_rw_settings_fn();
     }
     std::string getWarnings() override
     {
@@ -134,6 +278,7 @@ private:
     interfaces::ScraperConvergenceSnapshot m_scraper_snapshot;
     interfaces::LatestVersionInfo m_latest_version;
     std::thread::id m_update_check_thread{};
+    RwSettingsUpdatedFn m_rw_settings_fn;
 };
 
 //! How many ModelHarnessIsolation objects are alive (at most one).
@@ -290,7 +435,7 @@ public:
 
     ModelHarnessIsolation isolation;
     StatusFakeNode node;
-    qt_test::FakeSideStakeManager side_stakes;
+    RecordingSideStakeManager side_stakes;
     OptionsModel options{node, side_stakes};
     std::shared_ptr<qt_test::QmlFakeWallet> wallet_fake;
     qt_test::QmlFakeWalletTxSource tx_source;

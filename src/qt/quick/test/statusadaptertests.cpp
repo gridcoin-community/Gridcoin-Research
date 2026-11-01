@@ -22,7 +22,12 @@
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
+#include <qt/quick/settingsadapter.h>
+#include <qt/quick/shelladapter.h>
+#include <qt/quick/sidestakelistmodel.h>
 #include <qt/quick/votingsummary.h>
+#include <qt/quick/walletopgate.h>
+#include <qt/quick/walletpromptlatch.h>
 #include <qt/quick/walletsummary.h>
 #include <qt/walletmodel.h>
 #include <util.h>
@@ -1249,11 +1254,13 @@ void QmlStatusAdapterTests::detachOrder()
         fe.attachModels(harness.bundle());
         QVERIFY(SettleSerial(fe.callRunner()));
         const int level = fe.provider().clientStatus().connectionLevel();
+        QVERIFY2(qml_test::PumpUntil([&] { return fe.provider().settings().loaded(); }, 2s), "Settings");
 
         // detachWallet destroys the OverviewTxModel, which unregisters the
         // view while the transaction source is alive.
         fe.detachModels();
         QCOMPARE(harness.tx_source.unregisteredViews(), std::vector<int>{GRC::VIEW_OVERVIEW});
+        QVERIFY(!fe.provider().settings().loaded());
 
         // A detached adapter no longer follows its model.
         emit harness.client.numConnectionsChanged(3);
@@ -1269,12 +1276,41 @@ void QmlStatusAdapterTests::detachOrder()
         RecentTransactions recent(1);
         VotingSummary voting(1);
         AboutInfo about(1);
+        qml_test::QueuingFrontEnd shell_frontend;
+        ShellAdapter shell(shell_frontend, 1);
+        WalletPromptLatch prompt_latch;
+        WalletOpGate gate(1, prompt_latch);
+        SettingsAdapter settings(1, shell, gate);
         status.detach();
         summary.detach();
         researcher.detach();
         recent.detach();
         voting.detach();
         about.detach();
+        settings.detach();
+        QVERIFY(!settings.loaded());
+    }
+
+    // Attached with no options model, Settings stays unloaded and saves nothing.
+    {
+        qml_test::ModelHarness harness;
+        QmlCallRunner runner(TestPolicy());
+        qml_test::QueuingFrontEnd shell_frontend;
+        ShellAdapter shell(shell_frontend, 1);
+        WalletPromptLatch prompt_latch;
+        WalletOpGate gate(1, prompt_latch);
+        SettingsAdapter settings(1, shell, gate);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            settings.detach();
+        });
+        settings.attach(harness.client, nullptr, runner);
+        settings.setContractChangeToInput(true);
+        settings.reload();
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(!settings.loaded());
+        QVERIFY(!settings.apply());
+        QVERIFY(harness.node.changeCalls().empty());
     }
 
     // Every invokable is safe on a front end that never attached.
@@ -1295,6 +1331,18 @@ void QmlStatusAdapterTests::detachOrder()
         QVERIFY(!provider.walletSummary().copyAmount(WalletSummary::Balance));
         provider.walletSummary().setMaskValues(true);
         provider.aboutInfo().refreshUpdateCheck();
+        SettingsAdapter& settings = provider.settings();
+        settings.reload();
+        QVERIFY(!settings.apply());
+        settings.discard();
+        settings.leave();
+        QVERIFY(!settings.openConfigFile());
+        SideStakeListModel& side_stakes = settings.sideStakeList();
+        QVERIFY(!side_stakes.add(QStringLiteral("x"), QStringLiteral("1"), QString()));
+        QVERIFY(!side_stakes.edit(0, QStringLiteral("1"), QString()));
+        QVERIFY(!side_stakes.remove(0));
+        side_stakes.refresh();
+        QVERIFY(!settings.loaded());
         qml_test::PumpFor(50ms);
         QVERIFY(qml_test::g_rethrown.empty());
         QVERIFY(qml_test::g_failed.empty());
@@ -1308,7 +1356,7 @@ void QmlStatusAdapterTests::detachDropsReadsAndReattachReads()
     // The read is then released and runs to its end, and the runner delivers
     // it as it delivers any read, but detach() moved the adapter's epoch: no
     // value the delivery sets changes and none of its signals is emitted.
-    // Parts 2, 3, 6, 7, 9 and 10 then attach the same adapter again. The
+    // Parts 2, 3, 6, 7, 9, 10 and 11 then attach the same adapter again. The
     // dropped delivery left the read's in-flight mark, or the pending check,
     // set, so the adapter reads again only because attach() clears it; part 6
     // also needs attach() to reset the limit last posted.
@@ -1787,6 +1835,79 @@ void QmlStatusAdapterTests::detachDropsReadsAndReattachReads()
         QCOMPARE(finished.at(0).at(0).toULongLong(), next);
         QVERIFY(!about.updateCheckRunning());
     }
+
+    // Settings's seed (deliverSeed).
+    {
+        qml_test::ModelHarness harness;
+        // What the delivery would show: a stored setting that is not the
+        // default.
+        harness.node.setSetting("stakingefficiency", "80");
+        // No call of the seed waits on a latch: it queues behind a call held
+        // on the serial lane.
+        qml_test::Latch latch;
+        std::atomic<bool> holding{false};
+        QmlCallRunner runner(TestPolicy());
+        qml_test::QueuingFrontEnd shell_frontend;
+        ShellAdapter shell(shell_frontend, 1);
+        WalletPromptLatch prompt_latch;
+        WalletOpGate gate(1, prompt_latch);
+        SettingsAdapter settings(1, shell, gate);
+        qml_test::ScopeExit detach([&] {
+            runner.drain();
+            settings.detach();
+        });
+        qml_test::ScopeExit unlatch([&] { latch.open = true; });
+        QVERIFY(runner.postSerial(
+            [&] {
+                holding = true;
+                latch.wait();
+            },
+            [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return holding.load(); }, 2s));
+        const int before = harness.node.m_disable_update_check_reads;
+        settings.attach(harness.client, &harness.options, runner);
+        const QString efficiency = settings.stakingEfficiency();
+        QVERIFY(efficiency != QStringLiteral("80"));
+        QSignalSpy changed(&settings, &SettingsAdapter::changed);
+        QSignalSpy loaded_changed(&settings, &SettingsAdapter::loadedChanged);
+        QSignalSpy generation_changed(&settings, &SettingsAdapter::seedGenerationChanged);
+        settings.detach();
+        // Attached and detached again while the first seed waits, so two seeds
+        // of earlier attaches run.
+        settings.attach(harness.client, &harness.options, runner);
+        settings.detach();
+        latch.open = true;
+        // Both ran to their end: each read the node's setting.
+        QVERIFY(qml_test::PumpUntil([&] { return harness.node.m_disable_update_check_reads >= before + 2; }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QVERIFY(!settings.loaded());
+        QCOMPARE(settings.seedGeneration(), 0);
+        QCOMPARE(settings.stakingEfficiency(), efficiency);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(loaded_changed.count(), 0);
+        QCOMPARE(generation_changed.count(), 0);
+
+        // Attached again, it reads again. A seed of the attach before, still
+        // waiting then, delivers nothing: one seed is counted, not two.
+        latch.open = false;
+        holding = false;
+        QVERIFY(runner.postSerial(
+            [&] {
+                holding = true;
+                latch.wait();
+            },
+            [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return holding.load(); }, 2s));
+        settings.attach(harness.client, &harness.options, runner);
+        settings.detach();
+        harness.node.setSetting("stakingefficiency", "85");
+        settings.attach(harness.client, &harness.options, runner);
+        latch.open = true;
+        QVERIFY(qml_test::PumpUntil([&] { return settings.loaded(); }, 2s));
+        QVERIFY(SettleSerial(runner));
+        QCOMPARE(settings.seedGeneration(), 1);
+        QCOMPARE(settings.stakingEfficiency(), QStringLiteral("85"));
+    }
 }
 
 void QmlStatusAdapterTests::attachModelsAttachesAll()
@@ -1825,6 +1946,7 @@ void QmlStatusAdapterTests::attachModelsAttachesAll()
              "AboutInfo");
     QVERIFY2(qml_test::PumpUntil([&] { return provider.recentTransactions().rowCount() == 2; }, 2s),
              "RecentTransactions");
+    QVERIFY2(qml_test::PumpUntil([&] { return provider.settings().loaded(); }, 2s), "Settings");
 }
 
 void QmlStatusAdapterTests::clipboardStrips()

@@ -14,6 +14,7 @@ class GuiFrontEnd;
 class RecentTransactions;
 class ResearcherSummary;
 class SendAdapter;
+class SettingsAdapter;
 class ShellAdapter;
 class SplashAdapter;
 class VotingSummary;
@@ -53,6 +54,7 @@ public:
     WalletPromptLatch& walletPromptLatch();
     WalletOpGate& walletOps();
     SendAdapter& sendAdapter();
+    SettingsAdapter& settings();
     int marker() const;
 
 private:
@@ -69,6 +71,7 @@ private:
     std::unique_ptr<WalletPromptLatch> m_wallet_prompt_latch;
     std::unique_ptr<WalletOpGate> m_wallet_ops;
     std::unique_ptr<SendAdapter> m_send_adapter;
+    std::unique_ptr<SettingsAdapter> m_settings;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H
