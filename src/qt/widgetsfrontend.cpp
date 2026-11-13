@@ -87,6 +87,11 @@ void WidgetsFrontEnd::requestQuitForCoreStop()
     BitcoinGUI::requestQuitForCoreStop();
 }
 
+bool WidgetsFrontEnd::ownsLoginItem() const
+{
+    return true;
+}
+
 void WidgetsFrontEnd::hideMain()
 {
     if (m_window) m_window->hide();

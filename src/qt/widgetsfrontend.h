@@ -32,6 +32,7 @@ public:
     WId nativeWindowId() override;
     void requestQuit() override;
     void requestQuitForCoreStop() override;
+    bool ownsLoginItem() const override;
 
 protected:
     void hideMain() override;

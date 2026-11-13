@@ -1916,8 +1916,9 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
 
                 GUILogPrintf("GUI loaded.");
 
-                // Regenerate startup link, to fix links to old versions
-                GUIUtil::SetStartOnSystemStartup(optionsModel.getStartAtStartup(), optionsModel.getStartMin());
+                // Regenerate startup link, to fix links to old versions. Only the front end
+                // that owns the login item does; see GuiFrontEnd::ownsLoginItem.
+                RegenerateLoginItem(frontend, optionsModel);
 
                 // Move the proxy and UPnP settings an earlier version kept in
                 // Gridcoin-Qt.conf into the core, once. Changing them needs the
