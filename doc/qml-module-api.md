@@ -17,6 +17,9 @@ names later changes will add.
   build still changes in the core-message routing, the detach step, the detach guard's reap of
   the global thread pool, and the process's exit status, which is now the one
   `StartGridcoinQt` returns.
+  The default build also routes the start-up rewrite of the OS login item through the front
+  end that owns it: the Widgets front end rewrites it as before, and the QML front end leaves
+  it alone.
 - On Debian 12 or later and Ubuntu 24.04 or later (Ubuntu 22.04's Qt 6.2 is below the 6.4
   floor) the module needs `qt6-declarative-dev` to build. At run time the module
   needs `qml6-module-qtquick`; the carried tree also needs `qml6-module-qtquick-controls`,
