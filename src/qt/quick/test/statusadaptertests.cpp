@@ -24,6 +24,7 @@
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/votingsummary.h>
 #include <qt/quick/walletsummary.h>
+#include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 #include <util.h>
 
@@ -43,14 +44,17 @@
 #include <QTranslator>
 #include <QUrl>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -96,6 +100,66 @@ int64_t Now()
 void ReapPool()
 {
     QThreadPool::globalInstance()->waitForDone();
+}
+
+//! A record of `type` for `address`, with `label` as its address-book label
+//! snapshot and one coin received.
+TransactionRecord AddressTextRecord(TransactionRecord::Type type, const std::string& label,
+                                    const std::string& address)
+{
+    TransactionRecord record;
+    record.type = type;
+    record.label = label;
+    record.address = address;
+    record.credit = COIN;
+    return record;
+}
+
+//! At least one row of every type of record, each with a label but the second,
+//! in this order: a labelled and an unlabelled receive with address, a send to
+//! address whose label is markup, a receive from other, a generated row, a send
+//! to self, a message, a poll, a beacon advertisement, a send to other, an
+//! "other" row, a vote and an MRC request.
+std::vector<TransactionRecord> AddressTextRows()
+{
+    return {
+        AddressTextRecord(TransactionRecord::RecvWithAddress, "Alice", "addrA"),
+        AddressTextRecord(TransactionRecord::RecvWithAddress, "", "addrB"),
+        AddressTextRecord(TransactionRecord::SendToAddress, "<b>Bob</b>", "addrC"),
+        AddressTextRecord(TransactionRecord::RecvFromOther, "Dave", "addrD"),
+        AddressTextRecord(TransactionRecord::Generated, "Erin", "addrE"),
+        AddressTextRecord(TransactionRecord::SendToSelf, "Grace", "addrH"),
+        AddressTextRecord(TransactionRecord::Message, "Heidi", "addrI"),
+        AddressTextRecord(TransactionRecord::Poll, "Frank", "addrF"),
+        AddressTextRecord(TransactionRecord::BeaconAdvertisement, "Ivan", "addrG"),
+        AddressTextRecord(TransactionRecord::SendToOther, "Judy", "addrJ"),
+        AddressTextRecord(TransactionRecord::Other, "Ken", "addrK"),
+        AddressTextRecord(TransactionRecord::Vote, "Laura", "addrL"),
+        AddressTextRecord(TransactionRecord::MRC, "Mike", "addrM"),
+    };
+}
+
+//! A fake wallet with an address book: the label of each address in it.
+class AddressBookWallet : public qt_test::QmlFakeWallet
+{
+public:
+    std::map<std::string, std::string> m_labels;
+
+    bool getAddressLabel(const std::string& address, std::string& label_out) override
+    {
+        ++m_address_label_calls;
+        const auto entry = m_labels.find(address);
+        if (entry == m_labels.end()) return false;
+        label_out = entry->second;
+        return true;
+    }
+};
+
+//! The role `recent` serves under `name`, or -1. Looked up by name, so a case
+//! compiles whether or not the role exists.
+int RoleNamed(const RecentTransactions& recent, const char* name)
+{
+    return recent.roleNames().key(QByteArray(name), -1);
 }
 
 } // namespace
@@ -898,13 +962,13 @@ void QmlStatusAdapterTests::recentTransactionsRoles()
     recent.attach(harness.wallet_model, &harness.options, runner);
     QCOMPARE(recent.rowCount(), static_cast<int>(expected.size()));
 
-    // Exactly the seven names.
+    // Exactly the eight names.
     QStringList names;
     for (const QByteArray& name : recent.roleNames()) names << QString::fromLatin1(name);
     names.sort();
-    QCOMPARE(names, (QStringList{QStringLiteral("address"), QStringLiteral("amount"), QStringLiteral("amountText"),
-                                 QStringLiteral("confirmed"), QStringLiteral("date"), QStringLiteral("iconSource"),
-                                 QStringLiteral("negative")}));
+    QCOMPARE(names, (QStringList{QStringLiteral("address"), QStringLiteral("addressText"), QStringLiteral("amount"),
+                                 QStringLiteral("amountText"), QStringLiteral("confirmed"), QStringLiteral("date"),
+                                 QStringLiteral("iconSource"), QStringLiteral("negative")}));
 
     for (int row = 0; row < recent.rowCount(); ++row) {
         const QModelIndex index = recent.index(row, 0);
@@ -948,6 +1012,348 @@ void QmlStatusAdapterTests::recentTransactionsRoles()
     latch.open = true;
     QVERIFY(SettleSerial(runner));
     QCOMPARE(harness.tx_source.viewLimits(), (std::vector<int>{90, 120}));
+}
+
+void QmlStatusAdapterTests::recentTransactionsAddressText()
+{
+    // Every type of record is among the rows.
+    const std::vector<TransactionRecord> rows = AddressTextRows();
+    for (int type = TransactionRecord::Other; type <= TransactionRecord::MRC; ++type) {
+        const auto is_type = [type](const TransactionRecord& row) { return row.type == type; };
+        QVERIFY2(std::any_of(rows.begin(), rows.end(), is_type), qPrintable(QString::number(type)));
+    }
+
+    // The address book holds the labels that the records carry.
+    auto wallet = std::make_unique<AddressBookWallet>();
+    AddressBookWallet& book = *wallet;
+    for (const TransactionRecord& row : rows) {
+        if (!row.label.empty()) book.m_labels[row.address] = row.label;
+    }
+    qml_test::ModelHarness harness(std::move(wallet));
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+
+    QmlCallRunner runner(TestPolicy());
+    RecentTransactions recent(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        recent.detach();
+    });
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    QCOMPARE(recent.rowCount(), static_cast<int>(rows.size()));
+    QVERIFY(!harness.options.getDisplayAddresses());
+    const int role = RoleNamed(recent, "addressText");
+    QVERIFY(role != -1);
+
+    // Every served role of every row, read: none looks up an address-book
+    // label.
+    const auto served_texts = [&] {
+        QStringList texts;
+        for (int row = 0; row < recent.rowCount(); ++row) {
+            const QModelIndex index = recent.index(row, 0);
+            for (const int served : recent.roleNames().keys()) (void)recent.data(index, served);
+            texts << recent.data(index, role).toString();
+        }
+        return texts;
+    };
+    // The text the Widgets overview paints for every row, whose label comes from
+    // the address book.
+    const auto widgets_texts = [&] {
+        const QAbstractItemModel& source = *recent.sourceModel();
+        QStringList texts;
+        for (int row = 0; row < source.rowCount(); ++row) {
+            texts << source.data(source.index(row, 0), Qt::DisplayRole).toString();
+        }
+        return texts;
+    };
+
+    // With the option off: the label and a space; the address alone with no
+    // label, and for a receive from other and a send to other whatever their
+    // label; "(n/a)" for a type with no address text.
+    const QString none = TransactionTableModel::tr("(n/a)");
+    const QStringList labels{QStringLiteral("Alice "), QStringLiteral("addrB"), QStringLiteral("<b>Bob</b> "),
+                             QStringLiteral("addrD"), QStringLiteral("Erin "), QStringLiteral("Grace "),
+                             QStringLiteral("Heidi "), none, none, QStringLiteral("addrJ"), none, none, none};
+    QCOMPARE(served_texts(), labels);
+    QCOMPARE(book.m_address_label_calls.load(), 0);
+    QCOMPARE(widgets_texts(), labels);
+    // The address role still serves the raw address.
+    for (int row = 0; row < recent.rowCount(); ++row) {
+        QCOMPARE(recent.data(recent.index(row, 0), RecentTransactions::AddressRole).toString(),
+                 QString::fromStdString(rows[row].address));
+    }
+
+    // With the option on: the address follows each label.
+    const QModelIndex option = harness.options.index(OptionsModel::DisplayAddresses);
+    harness.options.setData(option, true, Qt::EditRole);
+    const QStringList both{QStringLiteral("Alice addrA"), QStringLiteral("addrB"), QStringLiteral("<b>Bob</b> addrC"),
+                           QStringLiteral("addrD"), QStringLiteral("Erin addrE"), QStringLiteral("Grace addrH"),
+                           QStringLiteral("Heidi addrI"), none, none, QStringLiteral("addrJ"), none, none, none};
+    book.m_address_label_calls = 0;
+    QCOMPARE(served_texts(), both);
+    QCOMPARE(book.m_address_label_calls.load(), 0);
+    QCOMPARE(widgets_texts(), both);
+    for (int row = 0; row < recent.rowCount(); ++row) {
+        QCOMPARE(recent.data(recent.index(row, 0), RecentTransactions::AddressRole).toString(),
+                 QString::fromStdString(rows[row].address));
+    }
+    harness.options.setData(option, false, Qt::EditRole);
+
+    // The same records with no label, and none in the address book: the
+    // address alone, with the option off and on.
+    std::vector<TransactionRecord> unlabelled = rows;
+    for (TransactionRecord& row : unlabelled) row.label.clear();
+    book.m_labels.clear();
+    runner.drain();
+    recent.detach();
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, unlabelled);
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    const QStringList addresses{QStringLiteral("addrA"), QStringLiteral("addrB"), QStringLiteral("addrC"),
+                                QStringLiteral("addrD"), QStringLiteral("addrE"), QStringLiteral("addrH"),
+                                QStringLiteral("addrI"), none, none, QStringLiteral("addrJ"), none, none, none};
+    book.m_address_label_calls = 0;
+    QCOMPARE(served_texts(), addresses);
+    QCOMPARE(book.m_address_label_calls.load(), 0);
+    QCOMPARE(widgets_texts(), addresses);
+    harness.options.setData(option, true, Qt::EditRole);
+    book.m_address_label_calls = 0;
+    QCOMPARE(served_texts(), addresses);
+    QCOMPARE(book.m_address_label_calls.load(), 0);
+    QCOMPARE(widgets_texts(), addresses);
+}
+
+void QmlStatusAdapterTests::recentTransactionsDisplayAddresses()
+{
+    qml_test::ModelHarness harness;
+    const std::vector<TransactionRecord> rows = AddressTextRows();
+    const int last = static_cast<int>(rows.size()) - 1;
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+
+    QmlCallRunner runner(TestPolicy());
+    RecentTransactions recent(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        recent.detach();
+    });
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    const int role = RoleNamed(recent, "addressText");
+    QVERIFY(role != -1);
+    QCOMPARE(recent.data(recent.index(0, 0), role).toString(), QStringLiteral("Alice "));
+
+    const QModelIndex option = harness.options.index(OptionsModel::DisplayAddresses);
+    QSignalSpy changed(&recent, &QAbstractItemModel::dataChanged);
+
+    // The option on: one dataChanged over every row, for the address text
+    // alone, and the labelled row now ends in its address.
+    harness.options.setData(option, true, Qt::EditRole);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(0).toModelIndex(), recent.index(0, 0));
+    QCOMPARE(changed.at(0).at(1).toModelIndex(), recent.index(last, 0));
+    QCOMPARE(changed.at(0).at(2).value<QList<int>>(), QList<int>{role});
+    QCOMPARE(recent.data(recent.index(0, 0), role).toString(), QStringLiteral("Alice addrA"));
+
+    // Off again: the same emission, and the label alone.
+    changed.clear();
+    harness.options.setData(option, false, Qt::EditRole);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(0).toModelIndex(), recent.index(0, 0));
+    QCOMPARE(changed.at(0).at(1).toModelIndex(), recent.index(last, 0));
+    QCOMPARE(changed.at(0).at(2).value<QList<int>>(), QList<int>{role});
+    QCOMPARE(recent.data(recent.index(0, 0), role).toString(), QStringLiteral("Alice "));
+
+    // An options row after the display-addresses one (coin control) emits
+    // nothing.
+    changed.clear();
+    harness.options.setData(harness.options.index(OptionsModel::CoinControlFeatures), true, Qt::EditRole);
+    QCOMPARE(changed.count(), 0);
+
+    // A range of options rows that spans the display-addresses one (from
+    // the display unit to the language) emits once, like a change of that
+    // row alone.
+    changed.clear();
+    emit harness.options.dataChanged(harness.options.index(OptionsModel::DisplayUnit),
+                                     harness.options.index(OptionsModel::Language));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(0).toModelIndex(), recent.index(0, 0));
+    QCOMPARE(changed.at(0).at(1).toModelIndex(), recent.index(last, 0));
+    QCOMPARE(changed.at(0).at(2).value<QList<int>>(), QList<int>{role});
+    QCOMPARE(recent.data(recent.index(0, 0), role).toString(), QStringLiteral("Alice "));
+
+    // A detach drops the connection: after a second attach one change emits
+    // once.
+    runner.drain();
+    recent.detach();
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    changed.clear();
+    harness.options.setData(option, true, Qt::EditRole);
+    QCOMPARE(changed.count(), 1);
+
+    // With no rows, a change emits nothing.
+    runner.drain();
+    recent.detach();
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, {});
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    QCOMPARE(recent.rowCount(), 0);
+    changed.clear();
+    harness.options.setData(option, false, Qt::EditRole);
+    QCOMPARE(changed.count(), 0);
+}
+
+void QmlStatusAdapterTests::recentTransactionsLabelEdit()
+{
+    qml_test::ModelHarness harness;
+    const std::vector<TransactionRecord> rows = AddressTextRows();
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+
+    QmlCallRunner runner(TestPolicy());
+    RecentTransactions recent(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        recent.detach();
+    });
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    const int role = RoleNamed(recent, "addressText");
+    QVERIFY(role != -1);
+    const int row = 2;
+    QCOMPARE(recent.data(recent.index(row, 0), role).toString(), QStringLiteral("<b>Bob</b> "));
+
+    // The store's change event for the row after an address-book edit: the
+    // record with its new label. The seed's high-water mark is 0, so the
+    // event's seqno 1 is applied.
+    TransactionRecord edited = rows[row];
+    edited.label = "Carol";
+    QSignalSpy changed(&recent, &QAbstractItemModel::dataChanged);
+    std::vector<GRC::WalletEvent> events;
+    events.push_back(GRC::WalletEvent{1, 0, GRC::RowsChangedPayload{GRC::VIEW_OVERVIEW, 0, row, 1, {edited}}});
+    emit harness.wallet_model.walletEventsDrained(events);
+
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(changed.at(0).at(0).toModelIndex().row() <= row);
+    QVERIFY(changed.at(0).at(1).toModelIndex().row() >= row);
+    QCOMPARE(recent.data(recent.index(row, 0), role).toString(), QStringLiteral("Carol "));
+    QCOMPARE(recent.data(recent.index(0, 0), role).toString(), QStringLiteral("Alice "));
+    QCOMPARE(harness.wallet().m_address_label_calls.load(), 0);
+}
+
+void QmlStatusAdapterTests::widgetsAddressTextStillReadsWallet()
+{
+    // For each record of AddressTextRows(), in its order: a label for its
+    // address in the address book, never the record's own; the address text with
+    // no label; whether that text takes a label; the type's text; and the whole
+    // tooltip, where %1 stands for the address text.
+    struct Expected {
+        QString book;
+        QString address;
+        bool takes_label;
+        QString type;
+        QString tooltip;
+    };
+    const QString none = QStringLiteral("(n/a)");
+    const std::vector<Expected> expected{
+        {QStringLiteral("Ann"), QStringLiteral("addrA"), true, QStringLiteral("Received with"),
+         QStringLiteral("Offline\nReceived with %1: Funds received.")},
+        {QStringLiteral("Beth"), QStringLiteral("addrB"), true, QStringLiteral("Received with"),
+         QStringLiteral("Offline\nReceived with %1: Funds received.")},
+        {QStringLiteral("Cleo"), QStringLiteral("addrC"), true, QStringLiteral("Sent to"),
+         QStringLiteral("Offline\nSent to %1: Funds sent to another address.")},
+        {QStringLiteral("Dora"), QStringLiteral("addrD"), false, QStringLiteral("Received from"),
+         QStringLiteral("Offline\nReceived from %1: Funds received.")},
+        {QStringLiteral("Eve"), QStringLiteral("addrE"), true, QStringLiteral("Mined - Unknown"),
+         QStringLiteral("Offline\nMined - Unknown: Mined transaction of unknown type.")},
+        {QStringLiteral("Hugo"), QStringLiteral("addrH"), true, QStringLiteral("Payment to yourself"),
+         QStringLiteral("Offline\nPayment to yourself: Payment to yourself (e.g. change consolidation).")},
+        {QStringLiteral("Iris"), QStringLiteral("addrI"), true, QStringLiteral("Message"),
+         QStringLiteral("Offline\nMessage: On-chain message transaction.")},
+        {QStringLiteral("Finn"), none, false, QStringLiteral("Poll"),
+         QStringLiteral("Offline\nPoll: On-chain poll creation transaction.")},
+        {QStringLiteral("Gwen"), none, false, QStringLiteral("Beacon Advertisement"),
+         QStringLiteral("Offline\nBeacon Advertisement: Beacon advertisement linking your CPID to your wallet.")},
+        {QStringLiteral("Jack"), QStringLiteral("addrJ"), false, QStringLiteral("Sent to"),
+         QStringLiteral("Offline\nSent to %1: Funds sent to another address.")},
+        {QStringLiteral("Kim"), none, false, QString(),
+         QStringLiteral("Offline\n: Transaction with mixed inputs and outputs.")},
+        {QStringLiteral("Leo"), none, false, QStringLiteral("Vote"),
+         QStringLiteral("Offline\nVote: On-chain vote transaction.")},
+        {QStringLiteral("Mia"), none, false, QStringLiteral("Manual Rewards Claim Request"),
+         QStringLiteral("Offline\nManual Rewards Claim Request: "
+                        "Manual Rewards Claim request submitted to the network.")},
+    };
+    const std::vector<TransactionRecord> rows = AddressTextRows();
+    QCOMPARE(rows.size(), expected.size());
+    std::map<std::string, std::string> labels;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (!expected[i].book.isEmpty()) labels[rows[i].address] = expected[i].book.toStdString();
+    }
+    auto wallet = std::make_unique<AddressBookWallet>();
+    AddressBookWallet& book = *wallet;
+    qml_test::ModelHarness harness(std::move(wallet));
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+
+    QmlCallRunner runner(TestPolicy());
+    RecentTransactions recent(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        recent.detach();
+    });
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    QAbstractItemModel* source = recent.sourceModel();
+    QVERIFY(source);
+    QCOMPARE(source->rowCount(), static_cast<int>(rows.size()));
+
+    // Every row is read four times: with the display-addresses option off and
+    // on, and each time with the labels in the address book and with an empty
+    // one. The records keep their own labels, and no text has one of those. A
+    // text that takes a label asks the wallet for it once per read; the others
+    // never ask.
+    const auto calls = [&] { return book.m_address_label_calls.load(); };
+    const TransactionTableModel& formatter = *harness.wallet_model.getTransactionTableModel();
+    const QModelIndex option = harness.options.index(OptionsModel::DisplayAddresses);
+    for (const bool display_addresses : {false, true}) {
+        harness.options.setData(option, display_addresses, Qt::EditRole);
+        QCOMPARE(harness.options.getDisplayAddresses(), display_addresses);
+        for (const bool in_book : {true, false}) {
+            book.m_labels = in_book ? labels : std::map<std::string, std::string>{};
+            for (int row = 0; row < source->rowCount(); ++row) {
+                const TransactionRecord& record = rows[row];
+                const Expected& want = expected[row];
+                QString label;
+                if (in_book && want.takes_label && !want.book.isEmpty()) label = want.book + QLatin1Char(' ');
+                const QString text = label + want.address;
+                const int lookups = want.takes_label ? 1 : 0;
+                const bool in_tooltip = want.tooltip.contains(QStringLiteral("%1"));
+
+                // The overview model's display text, which the Widgets overview
+                // paints: the address follows a label only with the option on.
+                int before = calls();
+                QCOMPARE(source->data(source->index(row, 0), Qt::DisplayRole).toString(),
+                         label.isEmpty() || display_addresses ? text : label);
+                QCOMPARE(calls(), before + lookups);
+
+                // The option changes none of the other texts: the edit text, the
+                // tooltip, which names the address of a plain send or receive
+                // only, and the accessible texts of the address column and of the
+                // whole row. In them the address follows a label too.
+                before = calls();
+                QCOMPARE(formatter.formatRole(&record, TransactionTableModel::ToAddress, Qt::EditRole).toString(), text);
+                QCOMPARE(calls(), before + lookups);
+
+                before = calls();
+                QCOMPARE(formatter.formatRole(&record, TransactionTableModel::ToAddress, Qt::ToolTipRole).toString(),
+                         QString(want.tooltip).replace(QStringLiteral("%1"), text));
+                QCOMPARE(calls(), before + (in_tooltip ? lookups : 0));
+
+                before = calls();
+                QCOMPARE(formatter.formatRole(&record, TransactionTableModel::ToAddress, Qt::AccessibleTextRole).toString(),
+                         QStringLiteral("Address: ") + text);
+                QCOMPARE(calls(), before + lookups);
+
+                before = calls();
+                QCOMPARE(formatter.formatRole(&record, TransactionTableModel::Status, Qt::AccessibleTextRole).toString(),
+                         QStringLiteral(", ") + want.type + QLatin1Char(' ') + text +
+                             QStringLiteral(", amount [1.00], unconfirmed"));
+                QCOMPARE(calls(), before + lookups);
+            }
+        }
+    }
 }
 
 void QmlStatusAdapterTests::researcherModeAndLimit()
