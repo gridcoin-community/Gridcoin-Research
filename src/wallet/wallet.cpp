@@ -5208,7 +5208,7 @@ bool CWallet::CreateTransaction(const vector<pair<CScript, int64_t> >& vecSend, 
                 // Check that enough fee is included. The renewal's minimum fee was
                 // taken at the largest size its signatures can have, so this check
                 // passes it as built.
-                int64_t nPayFee = renewal_access ? 0 : nTransactionFee * (1 + (int64_t)nBytes / 1000);
+                int64_t nPayFee = renewal_access ? 0 : GetPayFee(nTransactionFee, nBytes);
                 int64_t nMinFee = GetMinFee(wtxNew, 1000, GMF_SEND, nBytes);
 
                 LogPrint(BCLog::LogFlags::ESTIMATEFEE, "INFO %s: nTransactionFee = %s, nBytes = %" PRId64 ", nPayFee = %s"
@@ -5220,9 +5220,10 @@ bool CWallet::CreateTransaction(const vector<pair<CScript, int64_t> >& vecSend, 
                          FormatMoney(nMinFee),
                          FormatMoney(nFeeRet));
 
-                if (nFeeRet < max(nPayFee, nMinFee))
+                const int64_t nRequiredFee = GetSendFee(renewal_access ? 0 : nTransactionFee, nBytes, wtxNew);
+                if (nFeeRet < nRequiredFee)
                 {
-                    nFeeRet = max(nPayFee, nMinFee);
+                    nFeeRet = nRequiredFee;
                     continue;
                 }
 
