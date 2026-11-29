@@ -14,14 +14,15 @@ $(package)_freebsd_dependencies := $($(package)_linux_dependencies)
 $(package)_patches_path := $(qt_details_patches_path)
 $(package)_patches := dont_hardcode_pwd.patch
 $(package)_patches += qtbase_avoid_qmain.patch
-$(package)_patches += qtbase_platformsupport.patch
 $(package)_patches += qtbase_plugins_cocoa.patch
 $(package)_patches += qtbase_skip_tools.patch
 $(package)_patches += rcc_hardcode_timestamp.patch
 $(package)_patches += fix-gcc16-qcompare.patch
-$(package)_patches += fix-gcc16-sfinae-qanystringview.patch
 $(package)_patches += fix-gcc16-sfinae-qbitarray.patch
 $(package)_patches += fix-gcc16-sfinae-qregularexpression.patch
+$(package)_patches += fix-gcc16-sfinae-qchar.patch
+$(package)_patches += fix-qbytearray-include.patch
+$(package)_patches += fix-qxcbatom-include.patch
 
 $(package)_qttranslations_file_name=$(qt_details_qttranslations_file_name)
 $(package)_qttranslations_sha256_hash=$(qt_details_qttranslations_sha256_hash)
@@ -103,6 +104,10 @@ $(package)_config_opts += -no-feature-image_heuristic_mask
 $(package)_config_opts += -no-feature-keysequenceedit
 $(package)_config_opts += -no-feature-lcdnumber
 $(package)_config_opts += -no-feature-libresolv
+# New in Qt 6.8 and on by default with libstdc++: it builds Qt's own code with _GLIBCXX_ASSERTIONS,
+# whose failure messages embed the absolute paths of the C++ standard library headers. Keep it off,
+# as Bitcoin Core does, so those paths stay out of the binaries.
+$(package)_config_opts += -no-feature-libstdcpp_assertions
 $(package)_config_opts += -no-feature-networkdiskcache
 $(package)_config_opts += -no-feature-networkproxy
 $(package)_config_opts += -no-feature-printsupport
@@ -145,8 +150,7 @@ $(package)_config_opts_darwin += -no-feature-printsupport
 $(package)_config_opts_darwin += -no-freetype
 $(package)_config_opts_darwin += -no-pkg-config
 
-$(package)_config_opts_linux := -dbus-runtime
-$(package)_config_opts_linux += -fontconfig
+$(package)_config_opts_linux := -fontconfig
 $(package)_config_opts_linux += -no-feature-process
 $(package)_config_opts_linux += -no-feature-xlib
 $(package)_config_opts_linux += -no-xcb-xlib
@@ -173,8 +177,8 @@ $(package)_config_env_darwin += OBJCXX="$$($(package)_cxx)"
 
 $(package)_cmake_opts := -DCMAKE_PREFIX_PATH=$(host_prefix)
 $(package)_cmake_opts += -DQT_FEATURE_cxx20=ON
-$(package)_cmake_opts += -DQT_ENABLE_CXX_EXTENSIONS=OFF
 $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_WrapLibClang=ON
+$(package)_cmake_opts += -DQT_GENERATE_SBOM=OFF
 
 ifneq ($(V),)
 $(package)_cmake_opts += --log-level=STATUS
@@ -220,6 +224,12 @@ $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_Libb2=TRUE
 $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_WrapSystemDoubleConversion=TRUE
 $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_WrapSystemMd4c=TRUE
 $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_WrapZSTD=TRUE
+endif
+ifeq ($(host_os),linux)
+# Load libdbus-1 at run time. The -dbus-runtime configure option does not select this in
+# Qt 6.8 (https://qt-project.atlassian.net/browse/QTBUG-144864), so a builder with libdbus
+# installed would link it.
+$(package)_cmake_opts += -DINPUT_dbus=runtime
 endif
 ifeq ($(host_os),darwin)
 $(package)_cmake_opts += -DCMAKE_INSTALL_NAME_TOOL=true
@@ -271,14 +281,15 @@ endef
 define $(package)_preprocess_cmds
   patch -p1 -i $($(package)_patch_dir)/dont_hardcode_pwd.patch && \
   patch -p1 -i $($(package)_patch_dir)/qtbase_avoid_qmain.patch && \
-  patch -p1 -i $($(package)_patch_dir)/qtbase_platformsupport.patch && \
   patch -p1 -i $($(package)_patch_dir)/qtbase_plugins_cocoa.patch && \
   patch -p1 -i $($(package)_patch_dir)/qtbase_skip_tools.patch && \
   patch -p1 -i $($(package)_patch_dir)/rcc_hardcode_timestamp.patch && \
   patch -p1 -i $($(package)_patch_dir)/fix-gcc16-qcompare.patch && \
-  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qanystringview.patch && \
   patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qbitarray.patch && \
-  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qregularexpression.patch
+  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qregularexpression.patch && \
+  patch -p1 -i $($(package)_patch_dir)/fix-gcc16-sfinae-qchar.patch && \
+  patch -p1 -i $($(package)_patch_dir)/fix-qbytearray-include.patch && \
+  patch -p1 -i $($(package)_patch_dir)/fix-qxcbatom-include.patch
 endef
 
 define $(package)_config_cmds
