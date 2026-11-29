@@ -39,7 +39,9 @@ if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" != "true" ]; then
 fi
 
 SOURCES_DIR="${1:-/etc/apt/sources.list.d}"
-UNUSED_HOST='://packages\.microsoft\.com([/:]|$)'
+# Anchored at the URI's scheme, so a URI that names the host later in its path
+# (a proxy's, say) is not on the host.
+UNUSED_HOST='^[A-Za-z][A-Za-z0-9+.-]*://packages\.microsoft\.com([/:]|$)'
 REMOVED=0
 
 # Print the URIs of a source file, one per line: drop the comment lines and
