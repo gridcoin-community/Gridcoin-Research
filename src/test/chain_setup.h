@@ -255,7 +255,9 @@ void MakeBlockAndCoinstake(CBlock& block, CMutableTransaction& coinbase,
 //! outputs they spent, the staked kernel included.
 //!
 //! Returns false and sets \p err on failure. It refuses to mine while the
-//! fixture's clock is behind the chain tip (see CLOCK above). One failure comes
+//! fixture's clock is behind the chain tip (see CLOCK above), and while the
+//! staking wallet offers an output of any age that the transaction index
+//! records as spent or that a mempool transaction spends. One failure comes
 //! after acceptance: if the accepted block is not the chain tip the wallet is
 //! not told, and the chain has still advanced.
 //!

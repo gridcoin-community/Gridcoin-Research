@@ -28,6 +28,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -657,6 +658,45 @@ bool CreateAndProcessBlock(CWallet& staking_wallet, CBlock& block_out, std::stri
             err = strprintf("the fixture's clock (%d) is behind the chain tip (%d)",
                             GetMockTime().count(), pindexBest->GetBlockTime());
             return false;
+        }
+    }
+
+    // The wallet must not offer the miner an output that the chain or the pool
+    // already spends. A kernel drawn from one makes a block that is rejected as
+    // a double spend, or one whose coinstake pushes the pooled transaction out,
+    // and which output the miner draws changes with the stake slot, so a case
+    // that leaves one behind fails only now and then. This binary tells the
+    // wallet of no spend it did not make itself and no block this helper did
+    // not mine (see below), so a case that plants a spend of a wallet output,
+    // or connects blocks on its own, has to tell the wallet. Refusing the mine
+    // here makes such a case fail every time.
+    {
+        LOCK2(cs_main, staking_wallet.cs_wallet);
+
+        // Every confirmed candidate whatever its age, so that a spend left
+        // behind is caught at the first mine after it, not once the output is
+        // old enough to stake.
+        std::vector<StakeCandidate> candidates;
+        int64_t balance = 0;
+        staking_wallet.AvailableCoinsForStaking(candidates, std::numeric_limits<unsigned int>::max(), balance);
+
+        CTxDB txdb("r");
+        LOCK(mempool.cs);
+
+        for (const StakeCandidate& candidate : candidates) {
+            const COutPoint out(candidate.tx->GetHash(), candidate.n);
+
+            CTxIndex txindex;
+            const bool chain_spent = txdb.ReadTxIndex(out.hash, txindex) && out.n < txindex.vSpent.size()
+                                     && !txindex.vSpent[out.n].IsNull();
+            const bool pool_spent = mempool.mapNextTx.count(out) > 0;
+
+            if (chain_spent || pool_spent) {
+                err = strprintf("the staking wallet offers the miner %s, which the %s already spends; "
+                                "tell the wallet about that spend",
+                                out.ToString(), chain_spent ? "chain" : "mempool");
+                return false;
+            }
         }
     }
 
