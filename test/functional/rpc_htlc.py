@@ -17,7 +17,8 @@ version 15 active from block 1. On each:
   - a funded contract is refunded, once with a lock that is a height and once
     with a lock that is a time: before the lock refundhtlc refuses, and from
     the first block or second it allows the memory pool takes the refund and a
-    block confirms it.
+    block confirms it;
+  - createhtlc refuses a timeout below 17 and a timeout above the 32-bit maximum.
 """
 
 import hashlib
@@ -130,6 +131,14 @@ class RpcHtlcTest(GridcoinTestFramework):
         refund = node.refundhtlc(txid, vout, node.getnewaddress())
         self.confirm_spend(node, sink, refund)
         self.log.info("refundhtlc by time refused before the lock and confirmed in a block after it")
+
+        # --- createhtlc takes a timeout from 17 to the greatest lock time ---
+        assert_raises_rpc_error(-8, "Timeout must be at least 17",
+                                node.createhtlc, receiver, sender, digest, 16)
+        assert node.createhtlc(receiver, sender, digest, 17).get("p2sh_address")
+        assert_raises_rpc_error(-8, "Timeout must be at most 4294967295",
+                                node.createhtlc, receiver, sender, digest, 2**32)
+        assert node.createhtlc(receiver, sender, digest, 2**32 - 1).get("p2sh_address")
 
     def run_test(self):
         for index, rules in enumerate(("rules of the chain's start", "block version 15 from block 1")):

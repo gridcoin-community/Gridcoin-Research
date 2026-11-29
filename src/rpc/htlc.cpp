@@ -17,6 +17,7 @@
 #include "validation.h"
 #include "wallet/wallet.h"
 
+#include <limits>
 #include <univalue.h>
 
 using namespace std;
@@ -35,7 +36,7 @@ static const RPCHelpMan createhtlc_help{
         {"receiver_addr", RPCArg::Type::STR, RPCArg::Optional::NO, "Address of the receiver (claim path)."},
         {"sender_addr", RPCArg::Type::STR, RPCArg::Optional::NO, "Address of the sender (refund path)."},
         {"hash_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256 hash of the preimage (64 hex chars)."},
-        {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Absolute locktime for the refund path."},
+        {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Absolute locktime for the refund path, from 17 to 4294967295."},
         {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::OMITTED, "Amount in GRC to fund the HTLC."},
     },
     RPCResult{RPCResult::Type::OBJ, "", "",
@@ -91,8 +92,15 @@ UniValue createhtlc(const UniValue& params)
 
     // Parse timeout
     int64_t timeout = params[3].get_int64();
-    if (timeout <= 0)
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be positive");
+
+    // CreateHTLCScript() pushes a timeout of 1 to 16 as one byte of data. The script rules of block version 15 take
+    // a number of 1 to 16 only as OP_1 to OP_16.
+    if (timeout < 17)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be at least 17");
+
+    // A refund carries the timeout as its lock time, which has 32 bits.
+    if (timeout > std::numeric_limits<uint32_t>::max())
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be at most 4294967295");
 
     // Create the HTLC redeem script
     CScript redeemScript = CreateHTLCScript(hash, receiver_pubkey, sender_pubkey, timeout);

@@ -492,19 +492,27 @@ BOOST_AUTO_TEST_CASE(a_spend_of_an_output_whose_redeem_script_createhtlc_does_no
 
 BOOST_AUTO_TEST_CASE(a_claim_and_a_refund_verify_under_the_script_rules_of_block_version_15)
 {
-    HtlcOutput htlc(500);
-    const CScript& script_pub_key = htlc.m_tx_from.vout[0].scriptPubKey;
+    // 17 is the least timeout createhtlc takes.
+    for (const int64_t timeout : {17, 500}) {
+        HtlcOutput htlc(timeout);
+        const CScript& script_pub_key = htlc.m_tx_from.vout[0].scriptPubKey;
 
-    CMutableTransaction claim = htlc.Spend(0);
-    claim.vin[0].scriptSig = CreateHTLCClaimScript(
-        htlc.Sign(htlc.m_receiver_key, claim), htlc.m_preimage, htlc.m_redeem_script);
+        CMutableTransaction claim = htlc.Spend(0);
+        claim.vin[0].scriptSig = CreateHTLCClaimScript(
+            htlc.Sign(htlc.m_receiver_key, claim), htlc.m_preimage, htlc.m_redeem_script);
 
-    BOOST_CHECK(VerifyScript(claim.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(claim), 0));
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(claim.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(claim), 0),
+            "claim, timeout " << timeout);
 
-    CMutableTransaction refund = htlc.Spend(500);
-    refund.vin[0].scriptSig = CreateHTLCRefundScript(htlc.Sign(htlc.m_sender_key, refund), htlc.m_redeem_script);
+        CMutableTransaction refund = htlc.Spend(timeout);
+        refund.vin[0].scriptSig = CreateHTLCRefundScript(
+            htlc.Sign(htlc.m_sender_key, refund), htlc.m_redeem_script);
 
-    BOOST_CHECK(VerifyScript(refund.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(refund), 0));
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(refund.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(refund), 0),
+            "refund, timeout " << timeout);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
