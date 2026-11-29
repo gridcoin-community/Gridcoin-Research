@@ -1729,6 +1729,7 @@ jobs:
             exit 1
           fi
           flatpak build-bundle \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             flatpak-repo \
             "gridcoin-${VERSION}-x86_64.flatpak" \
             us.gridcoin.GridcoinResearch

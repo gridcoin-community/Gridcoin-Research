@@ -50,6 +50,7 @@ flatpak-builder \
 # Bundle
 echo "Creating bundle: ${BUNDLE_NAME}"
 flatpak build-bundle \
+    --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
     "${REPO_DIR}" \
     "${REPO_ROOT}/${BUNDLE_NAME}" \
     "${APP_ID}"
