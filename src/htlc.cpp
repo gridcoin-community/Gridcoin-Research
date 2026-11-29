@@ -152,3 +152,41 @@ bool ParseHTLCScript(
 
     return true;
 }
+
+int HTLCScriptSigArgsExpected(
+    const CScript& redeem_script,
+    const std::vector<std::vector<unsigned char>>& stack)
+{
+    std::vector<unsigned char> hash;
+    CPubKey receiver;
+    CPubKey sender;
+    int64_t timeout;
+
+    if (!ParseHTLCScript(redeem_script, hash, receiver, sender, timeout)) {
+        return -1;
+    }
+
+    // The redeem script must be the one CreateHTLCScript() writes for the fields.
+    if (redeem_script != CreateHTLCScript(hash, receiver, sender, timeout)) {
+        return -1;
+    }
+
+    // The selector is the item before the redeem script.
+    if (stack.size() < 2) {
+        return -1;
+    }
+
+    const std::vector<unsigned char>& selector = stack[stack.size() - 2];
+
+    // OP_TRUE leaves the one byte 0x01, which selects the claim branch.
+    if (selector.size() == 1 && selector[0] == 1) {
+        return 3;
+    }
+
+    // OP_FALSE leaves an empty item, which selects the refund branch.
+    if (selector.empty()) {
+        return 2;
+    }
+
+    return -1;
+}

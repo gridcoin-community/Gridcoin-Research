@@ -140,7 +140,7 @@ BASE_SCRIPTS = [
     #   - rpc_signmessage.py: signmessage/verifymessage/validateaddress
     #   - rpc_rawtransaction.py: createrawtransaction/decode/decodescript/sign
     #   - rpc_psgt.py: PSGT create/decode/convert/combine/process/finalize
-    #   - rpc_htlc.py: createhtlc + decodescript of the redeem script
+    #   - rpc_htlc.py: createhtlc + decodescript of the redeem script; claim and refund into a block
     #   - rpc_txoutproof.py: gettxoutproof/verifytxoutproof Merkle inclusion proofs
     #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey
     #   - rpc_blockchain.py: getblock*/getblockchaininfo/getdifficulty
