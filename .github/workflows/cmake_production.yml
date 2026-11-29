@@ -157,6 +157,7 @@ jobs:
       # 1. Install Host Tools
       - name: Install System Dependencies
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           source ./install_dependencies.sh
           install_deps all false false
 
@@ -1466,6 +1467,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           source ./install_dependencies.sh
           # 4th arg: system Cap'n Proto, for the multiprocess build below.
           install_deps native true true true
@@ -1678,6 +1680,7 @@ jobs:
 
       - name: Install Flatpak and flatpak-builder
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder
 
@@ -1685,9 +1688,9 @@ jobs:
         run: |
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-      - name: Install KDE 6.9 SDK and Runtime
+      - name: Install KDE 6.11 SDK and Runtime
         run: |
-          sudo flatpak install -y --noninteractive flathub org.kde.Platform//6.9 org.kde.Sdk//6.9
+          sudo flatpak install -y --noninteractive flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
 
       - name: Cache flatpak-builder
         uses: actions/cache@v5
@@ -1726,6 +1729,7 @@ jobs:
             exit 1
           fi
           flatpak build-bundle \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             flatpak-repo \
             "gridcoin-${VERSION}-x86_64.flatpak" \
             us.gridcoin.GridcoinResearch
