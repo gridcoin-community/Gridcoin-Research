@@ -4,7 +4,8 @@
 
 //!
 //! \file chain_setup_tests.cpp
-//! \brief The regtest chain fixture's own clock (test/chain_setup.h).
+//! \brief The regtest chain fixture's own clock, and its refusal to mine while
+//! the wallet offers a spent output (test/chain_setup.h).
 //!
 //! In a suite of their own: these cases mine, and each mine stakes one of the
 //! ten premine outputs that a suite's cases share. A suite starts from genesis
@@ -13,17 +14,23 @@
 
 #include "chain.h"
 #include "gridcoin/staking/kernel.h"
+#include "init.h"
 #include "primitives/block.h"
+#include "primitives/transaction.h"
 #include "sync.h"
 #include "test/chain_setup.h"
+#include "txmempool.h"
+#include "uint256.h"
 #include "util.h"
 #include "util/time.h"
+#include "wallet/wallet.h"
 
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -50,6 +57,74 @@ struct StakeMinAgeReset
 
     ~StakeMinAgeReset() { nStakeMinAge = m_stake_min_age; }
 };
+
+//! Takes a transaction out of the mempool again however the case exits.
+struct PooledTxRemover
+{
+    const CTransaction m_tx;
+
+    ~PooledTxRemover() { mempool.remove(m_tx); }
+};
+
+//! Puts the wallet's spent mark on an output back however the case exits.
+struct WalletSpentMarkReset
+{
+    const COutPoint m_out;
+
+    ~WalletSpentMarkReset()
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const auto it = pwalletMain->mapWallet.find(m_out.hash);
+        if (it != pwalletMain->mapWallet.end()) it->second.MarkSpent(m_out.n);
+    }
+};
+
+//! Raises the stake minimum age until no output the wallet holds is old enough
+//! to stake at the fixture's clock. Pair it with a StakeMinAgeReset.
+void PutEveryCandidateBelowStakeAge()
+{
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    // Every output was confirmed at or after genesis.
+    nStakeMinAge = static_cast<unsigned int>(GetAdjustedTime() - pindexGenesisBlock->GetBlockTime() + 24 * 60 * 60);
+
+    std::vector<StakeCandidate> candidates;
+    int64_t balance = 0;
+    pwalletMain->AvailableCoinsForStaking(candidates, GetAdjustedTime(), balance);
+    BOOST_REQUIRE_MESSAGE(candidates.empty(), "an output is still old enough to stake");
+}
+
+//! Tries a mine that must be refused because the wallet offers \p out, which the
+//! \p spender ("chain" or "mempool") already spends, and checks that the refusal
+//! names both and moved neither the chain tip nor the fixture's clock.
+void CheckMineRefusedFor(const COutPoint& out, const std::string& spender)
+{
+    uint256 tip_before;
+    int height_before = 0;
+
+    {
+        LOCK(cs_main);
+        tip_before = hashBestChain;
+        height_before = nBestHeight;
+    }
+
+    const int64_t clock_before = GetMockTime().count();
+
+    CBlock block;
+    std::string err;
+    const bool mined = grc_test::CreateAndProcessBlock(block, err);
+
+    BOOST_CHECK_MESSAGE(!mined, "mined while the wallet offered " << out.ToString());
+    BOOST_CHECK_MESSAGE(err.find(out.ToString()) != std::string::npos, "the error does not name the output: " << err);
+    BOOST_CHECK_MESSAGE(err.find("the " + spender + " already spends") != std::string::npos,
+                        "the error does not name the " << spender << ": " << err);
+    BOOST_CHECK_EQUAL(GetMockTime().count(), clock_before);
+
+    LOCK(cs_main);
+    BOOST_CHECK(hashBestChain == tip_before);
+    BOOST_CHECK_EQUAL(nBestHeight, height_before);
+}
 
 } // anonymous namespace
 
@@ -137,6 +212,67 @@ BOOST_AUTO_TEST_CASE(a_mine_is_refused_while_the_clock_is_behind_the_tip)
 
     LOCK(cs_main);
     BOOST_CHECK_EQUAL(nBestHeight, height_before);
+}
+
+//! A case that pools a spend of a wallet output and does not tell the wallet
+//! leaves the wallet offering that output, and a block drawing it as the kernel
+//! is rejected or pushes the pooled transaction out. The fixture refuses the
+//! mine, naming the output, even while no output is old enough to stake, so
+//! such a case fails at its first mine and not only once the output could be
+//! drawn.
+BOOST_AUTO_TEST_CASE(a_mine_is_refused_while_the_wallet_offers_an_output_the_mempool_spends)
+{
+    const std::vector<COutPoint> premine = grc_test::SpendablePremineOutputs();
+    BOOST_REQUIRE(!premine.empty());
+    const COutPoint out = premine.front();
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const auto it = pwalletMain->mapWallet.find(out.hash);
+        BOOST_REQUIRE(it != pwalletMain->mapWallet.end());
+        BOOST_REQUIRE(!it->second.IsSpent(out.n));
+    }
+
+    const CAmount fee = 10000;
+    const CTransaction spend = grc_test::CreateSpend(grc_test::PremineCoinbase(), out.n, fee);
+    const PooledTxRemover remove_spend{spend};
+    grc_test::AddToMempool(spend, fee);
+
+    const StakeMinAgeReset reset_stake_min_age;
+    PutEveryCandidateBelowStakeAge();
+
+    CheckMineRefusedFor(out, "mempool");
+}
+
+//! A case that connects blocks on its own, or reorganizes, can leave the wallet
+//! offering an output the chain spends. The fixture refuses the mine, naming the
+//! output, even while no output is old enough to stake. The kernel of a block
+//! the fixture mined, with the wallet's spent mark on it taken off again, stands
+//! in for such an output.
+BOOST_AUTO_TEST_CASE(a_mine_is_refused_while_the_wallet_offers_an_output_the_chain_spends)
+{
+    CBlock block;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(grc_test::CreateAndProcessBlock(block, err), "could not mine: " << err);
+    BOOST_REQUIRE(block.vtx.size() > 1 && block.vtx[1].IsCoinStake());
+
+    const COutPoint kernel = block.vtx[1].vin[0].prevout;
+    const WalletSpentMarkReset restore_spent_mark{kernel};
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const auto it = pwalletMain->mapWallet.find(kernel.hash);
+        BOOST_REQUIRE(it != pwalletMain->mapWallet.end());
+        BOOST_REQUIRE(it->second.IsSpent(kernel.n));
+        it->second.MarkUnspent(kernel.n);
+    }
+
+    const StakeMinAgeReset reset_stake_min_age;
+    PutEveryCandidateBelowStakeAge();
+
+    CheckMineRefusedFor(kernel, "chain");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
