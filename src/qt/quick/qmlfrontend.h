@@ -98,8 +98,10 @@ public:
     //! The native id of a window that is never shown, created by construct()
     //! and destroyed by destroyMain(); 0 outside that span. On Windows,
     //! WinShutdownMonitor sees WM_QUERYENDSESSION only through a Qt window's
-    //! procedure, and until showMain() (the start-up wait, -min) the root has
-    //! created no window.
+    //! procedure, and before showMain() the root has a window only while it
+    //! shows its splash or a core message: StartGridcoinQt activates the splash
+    //! only with -splash on and -min off, and finishSplash() closes it, so
+    //! during the start-up wait the root may have none.
     WId nativeWindowId() override;
     //! Records the quit on the shell and quits the application. Quit does
     //! nothing outside the event loop; the flag makes the root's close handler

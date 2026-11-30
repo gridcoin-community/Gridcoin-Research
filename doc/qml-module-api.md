@@ -63,7 +63,7 @@ that arrive later.)
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
 | `requestQuit()` | invokable | Begins an application quit through the front end. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead (`hideToTrayRequested`). A hidden window with no tray could not be restored, so there is no hide without a tray. A later change may answer false and ask QML to confirm first, for confirm-on-close, quitting once QML answers. |
-| `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed. |
+| `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
@@ -159,7 +159,7 @@ there.
 | `_sendCoinsController` | `clearRecipients()` | planned send adapter | |
 | `_sendCoinsController` | `sendCoins()` | planned send adapter | The result arrives through `finished(id, result)`. |
 | `_sendCoinsController` | `coinsSentOrFailed(QString)` | planned send adapter | The result arrives through `finished(id, result)`. |
-| `_nativeDialog` | `information()` | none | QML shows its own dialogs and answers through the request, signal and answer shape; once the front end exists the module never shows a blocking dialog (section 5). |
+| `_nativeDialog` | `information()` | none | QML shows its own windows (a core message gets a CoreMessageWindow, section 7); a prompt a later change adds answers through the request, signal and answer shape; once the front end exists the module never shows a blocking dialog (section 5). |
 | `_nativeDialog` | `warning()` | none | As above. |
 | `_nativeDialog` | `question()` | none | As above. |
 
@@ -177,10 +177,11 @@ Under `-multiprocess` each is an IPC round trip on the GUI thread.
 
 ## 5. Request, signal, answer
 
-Every prompt follows one shape. QML calls a `Q_INVOKABLE` request that returns at once with
-a request id. The module emits a signal saying what it needs. QML answers through a second
-`Q_INVOKABLE`. The module then emits `finished(id, result)`, or a failure signal that keeps
-the request open. There is no nested event loop and no blocking connection anywhere in the
+Every prompt a later change adds follows one shape: QML calls a `Q_INVOKABLE` request that
+returns at once with a request id, the module emits a signal saying what it needs, QML
+answers through a second `Q_INVOKABLE`, and the module emits a completion signal (planned:
+`finished(id, result)`) or a failure signal that keeps the request open. The module has no
+prompt yet. There is no nested event loop and no blocking connection anywhere in the
 module but one: `gridcoinresearch-qml`'s start-up error box in `qml_main.cpp`, shown from
 the factory before `GuiMain` opens its log, connects to a daemon or starts the core, as
 `GuiMain`'s own start-up error boxes are. The one wait on the GUI thread is
@@ -266,20 +267,23 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   loads.
 - Fonts: `Fonts.uiFamily` is the system font family on macOS and iOS and Inter elsewhere, and
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
-- The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
-  `TabMenu.qml`) bind `Gridcoin.Qml`. The other carried screens still bind the context
-  properties of the branch they came from. `test/lint/lint-qml-module.sh` holds the list of
-  files that may (`AboutWindow.qml`, `EditAddressDialog.qml`, `OverviewView.qml`,
-  `ReceiveView.qml`, `SendView.qml`, `StatusFooter.qml` and `UnlockDialog.qml`); a file is
-  removed from it when it binds to `Gridcoin.Qml` names, a listed file that binds none fails
-  the lint, and the list is to be empty before the QML front end becomes the default.
+- The root and its shell (`WindowManager.qml`, `SplashScreen.qml` and `MainWindow.qml`) bind
+  `Gridcoin.Qml`; the shell's `TabMenu.qml` binds none of it. Some of the other carried
+  files still bind the context properties of the branch they came from, and the rest bind
+  none. `test/lint/lint-qml-module.sh` holds the list of files that may (`AboutWindow.qml`,
+  `EditAddressDialog.qml`, `OverviewView.qml`, `ReceiveView.qml`, `SendView.qml`,
+  `StatusFooter.qml` and `UnlockDialog.qml`); a file is removed from it when it binds to
+  `Gridcoin.Qml` names, a listed file that binds none fails the lint, and the list is to be
+  empty before the QML front end becomes the default.
 - Window state: Qt 6.7 and later defer a QML assignment to `visible` or `visibility` on a
   window whose QObject parent is the root `Item`, which is in no window itself; a declared
   `visible: true` and such an initial property are deferred alike. So the root drives its
   windows only through the `QWindow` methods: `show()`, `showNormal()`, `showMinimized()`,
-  `showMaximized()`, `setVisible()` and `hide()`. `test/lint/lint-qml-module.sh` enforces
-  this for `WindowManager.qml`; a later change that writes a window's state from another
-  file follows the same rule.
+  `showMaximized()`, `setVisible()` and `hide()`. `test/lint/lint-qml-module.sh` fails when
+  `WindowManager.qml` assigns to a `.visible` or `.visibility` property, as in
+  `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
+  `visible` or `visibility` given to `createObject`, so those are left to review. A later
+  change that writes a window's state from another file follows the same rule.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
   GraphicalEffects module (section 1). Without it `gridcoinresearch-qml` stops at start with
   a message naming the module (section 1). A root that compiles but cannot be created ends

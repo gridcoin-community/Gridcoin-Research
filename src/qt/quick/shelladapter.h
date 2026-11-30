@@ -76,8 +76,9 @@ public:
     QString ipcNodeIdentity() const { return m_ipc.node_identity; }
     QString ipcNetwork() const { return m_ipc.network; }
 
-    //! Each setter assigns and emits its NOTIFY signal only when the value
-    //! changes.
+    //! setShown, setStartMinimized and setQuitRequested emit their NOTIFY
+    //! signal only when the value changes; setIpcInfo always emits;
+    //! setMinimizeOnClose and setTrayAvailableProbe emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
     //! Sets quitRequested to true.

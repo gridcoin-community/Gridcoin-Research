@@ -7,8 +7,8 @@
 # Checks on the QML front end's two trees.
 #
 # src/qt/quick, the C++ module, does not hold the GUI thread for a prompt or a
-# long call: every prompt is a request, then a signal, then an answer, and long
-# calls run on QmlCallRunner's lanes. Two waits are by design:
+# long call: a prompt is to be a request, then a signal, then an answer, and a
+# long call is to run on one of QmlCallRunner's lanes. Two waits are by design:
 # QmlCallRunner::drain(), where teardown waits for an in-flight serial call,
 # and qml_main.cpp's start-up error box, shown before any event loop runs
 # (qml_main.cpp is not scanned). The first check is a tripwire for the common
@@ -21,10 +21,10 @@
 # application's own event loop, as the quit test does.
 #
 # src/qt/qml, the carried QML front end, holds QML only, so the module's checks
-# cannot be sidestepped there. Its files still bind the context properties of
-# the branch they came from; only the files listed below may, and a change
-# that binds a file to Gridcoin.Qml removes it from the list. A listed file
-# that binds none of them fails too, so the list never outgrows the tree.
+# cannot be sidestepped there. Some of its files still bind the context
+# properties of the branch they came from; only the files listed below may, and
+# a change that binds a file to Gridcoin.Qml removes it from the list. A listed
+# file that binds none of them fails too, so the list never outgrows the tree.
 #
 # The root, src/qt/qml/WindowManager.qml, restores its main window only from
 # the tray: it binds no Qt.application state. It changes a window's state only
