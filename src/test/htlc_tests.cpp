@@ -8,11 +8,115 @@
 #include <crypto/sha256.h>
 #include "htlc.h"
 #include "key.h"
+#include <policy/policy.h>
 #include "script.h"
+#include <validation.h>
 
 using namespace std;
 
 extern uint256 SignatureHash(CScript scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType);
+
+namespace {
+//!
+//! \brief A funded HTLC output and what a spend of it needs.
+//!
+struct HtlcOutput
+{
+    CKey m_receiver_key;
+    CKey m_sender_key;
+    vector<unsigned char> m_preimage;
+    vector<unsigned char> m_hash;
+    CScript m_redeem_script;
+    CTransaction m_tx_from;
+    MapPrevTx m_inputs;
+
+    //!
+    //! \param timeout The lock of the refund branch.
+    //!
+    explicit HtlcOutput(const int64_t timeout)
+        : m_preimage{'s', 'e', 'c', 'r', 'e', 't'}
+        , m_hash(32)
+    {
+        m_receiver_key.MakeNewKey(true);
+        m_sender_key.MakeNewKey(true);
+
+        CSHA256().Write(m_preimage.data(), m_preimage.size()).Finalize(m_hash.data());
+
+        Fund(CreateHTLCScript(m_hash, m_receiver_key.GetPubKey(), m_sender_key.GetPubKey(), timeout));
+    }
+
+    //!
+    //! \brief Make the output pay to a redeem script.
+    //!
+    void Fund(const CScript& redeem_script)
+    {
+        m_redeem_script = redeem_script;
+
+        CMutableTransaction tx_from;
+        tx_from.vout.resize(1);
+        tx_from.vout[0].nValue = 10 * COIN;
+        tx_from.vout[0].scriptPubKey.SetDestination(m_redeem_script.GetID());
+
+        m_tx_from = CTransaction(tx_from);
+        m_inputs.clear();
+        m_inputs[m_tx_from.GetHash()] = std::make_pair(CTxIndex(), m_tx_from);
+    }
+
+    //!
+    //! \brief Whether a claim of the output, in the form claimhtlc writes, has standard inputs.
+    //!
+    bool ClaimIsStandard()
+    {
+        CMutableTransaction claim = Spend(0);
+        claim.vin[0].scriptSig = CreateHTLCClaimScript(Sign(m_receiver_key, claim), m_preimage, m_redeem_script);
+
+        return AreInputsStandard(CTransaction(claim), m_inputs);
+    }
+
+    //!
+    //! \brief A transaction that spends the output, with an empty scriptSig.
+    //!
+    CMutableTransaction Spend(const int64_t lock_time) const
+    {
+        CMutableTransaction tx;
+        tx.nVersion = 2;
+        tx.nTime = GetAdjustedTime();
+        tx.nLockTime = lock_time;
+        tx.vin.resize(1);
+        tx.vin[0].prevout.hash = m_tx_from.GetHash();
+        tx.vin[0].prevout.n = 0;
+        tx.vin[0].nSequence = 0xfffffffe;
+        tx.vout.resize(1);
+        tx.vout[0].nValue = 1 * COIN;
+
+        return tx;
+    }
+
+    vector<unsigned char> Sign(const CKey& key, const CMutableTransaction& tx) const
+    {
+        vector<unsigned char> signature;
+
+        BOOST_REQUIRE(key.Sign(SignatureHash(m_redeem_script, CTransaction(tx), 0, SIGHASH_ALL), signature));
+        signature.push_back((unsigned char) SIGHASH_ALL);
+
+        return signature;
+    }
+
+    vector<unsigned char> RedeemScriptBytes() const
+    {
+        return vector<unsigned char>(m_redeem_script.begin(), m_redeem_script.end());
+    }
+};
+
+//!
+//! \brief The script rules of a block of block version 15: those of block version 14 and V15_SCRIPT_VERIFY_FLAGS
+//! (GetBlockScriptFlags).
+//!
+constexpr unsigned int V15_BLOCK_SCRIPT_FLAGS = SCRIPT_VERIFY_P2SH
+                                                | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY
+                                                | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY
+                                                | V15_SCRIPT_VERIFY_FLAGS;
+} // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(htlc_tests)
 
@@ -292,6 +396,123 @@ BOOST_AUTO_TEST_CASE(htlc_parse_invalid_script)
     int64_t timeout;
 
     BOOST_CHECK(!ParseHTLCScript(notHTLC, hash, receiver, sender, timeout));
+}
+
+BOOST_AUTO_TEST_CASE(a_claim_and_a_refund_of_an_htlc_output_have_standard_inputs)
+{
+    HtlcOutput htlc(500);
+
+    CMutableTransaction claim = htlc.Spend(0);
+    claim.vin[0].scriptSig = CreateHTLCClaimScript(
+        htlc.Sign(htlc.m_receiver_key, claim), htlc.m_preimage, htlc.m_redeem_script);
+
+    BOOST_CHECK(AreInputsStandard(CTransaction(claim), htlc.m_inputs));
+
+    CMutableTransaction refund = htlc.Spend(500);
+    refund.vin[0].scriptSig = CreateHTLCRefundScript(htlc.Sign(htlc.m_sender_key, refund), htlc.m_redeem_script);
+
+    BOOST_CHECK(AreInputsStandard(CTransaction(refund), htlc.m_inputs));
+}
+
+BOOST_AUTO_TEST_CASE(a_spend_of_an_htlc_output_in_another_form_has_no_standard_inputs)
+{
+    HtlcOutput htlc(500);
+
+    CMutableTransaction tx = htlc.Spend(0);
+    const vector<unsigned char> signature = htlc.Sign(htlc.m_receiver_key, tx);
+    const vector<unsigned char> extra{0x2a};
+
+    // A claim with one more item.
+    tx.vin[0].scriptSig = CScript() << extra << signature << htlc.m_preimage << OP_TRUE << htlc.RedeemScriptBytes();
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+
+    // A refund with one more item.
+    tx.vin[0].scriptSig = CScript() << extra << signature << OP_FALSE << htlc.RedeemScriptBytes();
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+
+    // The claim selector without a preimage.
+    tx.vin[0].scriptSig = CScript() << signature << OP_TRUE << htlc.RedeemScriptBytes();
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+
+    // A selector that the script takes as true but that is not OP_TRUE.
+    tx.vin[0].scriptSig = CScript() << signature << htlc.m_preimage << vector<unsigned char>{0x02}
+                                    << htlc.RedeemScriptBytes();
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+
+    // Refund selectors that the script takes as false but that are not OP_FALSE.
+    for (const unsigned char selector : {0x00, 0x80}) {
+        tx.vin[0].scriptSig = CScript() << signature << vector<unsigned char>{selector} << htlc.RedeemScriptBytes();
+        BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+    }
+
+    // The redeem script alone.
+    tx.vin[0].scriptSig = CScript() << htlc.RedeemScriptBytes();
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), htlc.m_inputs));
+}
+
+BOOST_AUTO_TEST_CASE(a_spend_of_an_output_whose_redeem_script_createhtlc_does_not_write_has_no_standard_inputs)
+{
+    HtlcOutput htlc(500);
+    const CScript written = htlc.m_redeem_script;
+    const CPubKey receiver = htlc.m_receiver_key.GetPubKey();
+    const CPubKey sender = htlc.m_sender_key.GetPubKey();
+
+    vector<unsigned char> hash;
+    CPubKey parsed_receiver;
+    CPubKey parsed_sender;
+    int64_t timeout;
+
+    BOOST_CHECK(htlc.ClaimIsStandard());
+
+    // The HTLC script with one more opcode, which ParseHTLCScript() refuses.
+    htlc.Fund(CScript(written) << OP_NOP);
+    BOOST_CHECK(!ParseHTLCScript(htlc.m_redeem_script, hash, parsed_receiver, parsed_sender, timeout));
+    BOOST_CHECK(!htlc.ClaimIsStandard());
+
+    // An opcode in place of the timeout, which ParseHTLCScript() reads as a timeout of zero.
+    htlc.Fund(CScript() << OP_IF << OP_SHA256 << htlc.m_hash << OP_EQUALVERIFY << receiver << OP_CHECKSIG
+                        << OP_ELSE << OP_NOP << OP_CHECKLOCKTIMEVERIFY << OP_DROP << sender << OP_CHECKSIG
+                        << OP_ENDIF);
+    BOOST_CHECK(ParseHTLCScript(htlc.m_redeem_script, hash, parsed_receiver, parsed_sender, timeout));
+    BOOST_CHECK_EQUAL(timeout, 0);
+    BOOST_CHECK(!htlc.ClaimIsStandard());
+
+    // The timeout with a zero byte more than its number needs, which ParseHTLCScript() reads as the same timeout.
+    htlc.Fund(CScript() << OP_IF << OP_SHA256 << htlc.m_hash << OP_EQUALVERIFY << receiver << OP_CHECKSIG
+                        << OP_ELSE << vector<unsigned char>{0xf4, 0x01, 0x00} << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                        << sender << OP_CHECKSIG << OP_ENDIF);
+    BOOST_CHECK(ParseHTLCScript(htlc.m_redeem_script, hash, parsed_receiver, parsed_sender, timeout));
+    BOOST_CHECK_EQUAL(timeout, 500);
+    BOOST_CHECK(htlc.m_redeem_script != written);
+    BOOST_CHECK(!htlc.ClaimIsStandard());
+
+    htlc.Fund(written);
+    BOOST_CHECK(htlc.ClaimIsStandard());
+}
+
+BOOST_AUTO_TEST_CASE(a_claim_and_a_refund_verify_under_the_script_rules_of_block_version_15)
+{
+    // 17 is the least timeout createhtlc takes.
+    for (const int64_t timeout : {17, 500}) {
+        HtlcOutput htlc(timeout);
+        const CScript& script_pub_key = htlc.m_tx_from.vout[0].scriptPubKey;
+
+        CMutableTransaction claim = htlc.Spend(0);
+        claim.vin[0].scriptSig = CreateHTLCClaimScript(
+            htlc.Sign(htlc.m_receiver_key, claim), htlc.m_preimage, htlc.m_redeem_script);
+
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(claim.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(claim), 0),
+            "claim, timeout " << timeout);
+
+        CMutableTransaction refund = htlc.Spend(timeout);
+        refund.vin[0].scriptSig = CreateHTLCRefundScript(
+            htlc.Sign(htlc.m_sender_key, refund), htlc.m_redeem_script);
+
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(refund.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(refund), 0),
+            "refund, timeout " << timeout);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

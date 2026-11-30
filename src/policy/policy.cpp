@@ -10,6 +10,7 @@
 #include "chain.h"
 #include "consensus/consensus.h"
 #include "consensus/tx_verify.h"
+#include "htlc.h"
 
 bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
 {
@@ -159,13 +160,20 @@ bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs)
             CScript subscript(stack.back().begin(), stack.back().end());
             std::vector<std::vector<unsigned char>> vSolutions2;
             txnouttype whichType2;
-            if (!Solver(subscript, whichType2, vSolutions2))
-                return false;
-            if (whichType2 == TX_SCRIPTHASH)
-                return false;
-
             int tmpExpected;
-            tmpExpected = ScriptSigArgsExpected(whichType2, vSolutions2);
+
+            if (Solver(subscript, whichType2, vSolutions2)) {
+                if (whichType2 == TX_SCRIPTHASH)
+                    return false;
+
+                tmpExpected = ScriptSigArgsExpected(whichType2, vSolutions2);
+            } else {
+                // The redeem script of a hash time-locked contract is not one of Solver's templates. A spend of
+                // the script createhtlc writes is standard in the two forms claimhtlc and refundhtlc write, each
+                // of which runs one signature check, and in no other form.
+                tmpExpected = HTLCScriptSigArgsExpected(subscript, stack);
+            }
+
             if (tmpExpected < 0)
                 return false;
             nArgsExpected += tmpExpected;
