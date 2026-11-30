@@ -31,14 +31,15 @@ struct HtlcOutput
     MapPrevTx m_inputs;
 
     //!
-    //! \param timeout The lock of the refund branch.
+    //! \param timeout    The lock of the refund branch.
+    //! \param compressed Whether the two public keys have 33 bytes. They have 65 bytes otherwise.
     //!
-    explicit HtlcOutput(const int64_t timeout)
+    explicit HtlcOutput(const int64_t timeout, const bool compressed = true)
         : m_preimage{'s', 'e', 'c', 'r', 'e', 't'}
         , m_hash(32)
     {
-        m_receiver_key.MakeNewKey(true);
-        m_sender_key.MakeNewKey(true);
+        m_receiver_key.MakeNewKey(compressed);
+        m_sender_key.MakeNewKey(compressed);
 
         CSHA256().Write(m_preimage.data(), m_preimage.size()).Finalize(m_hash.data());
 
@@ -513,6 +514,30 @@ BOOST_AUTO_TEST_CASE(a_claim_and_a_refund_verify_under_the_script_rules_of_block
             VerifyScript(refund.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(refund), 0),
             "refund, timeout " << timeout);
     }
+}
+
+BOOST_AUTO_TEST_CASE(a_claim_and_a_refund_with_65_byte_public_keys_verify_and_have_standard_inputs)
+{
+    const int64_t timeout = 500;
+    HtlcOutput htlc(timeout, false);
+    const CScript& script_pub_key = htlc.m_tx_from.vout[0].scriptPubKey;
+
+    BOOST_REQUIRE_EQUAL(htlc.m_receiver_key.GetPubKey().size(), 65U);
+    BOOST_REQUIRE_EQUAL(htlc.m_sender_key.GetPubKey().size(), 65U);
+
+    CMutableTransaction claim = htlc.Spend(0);
+    claim.vin[0].scriptSig = CreateHTLCClaimScript(
+        htlc.Sign(htlc.m_receiver_key, claim), htlc.m_preimage, htlc.m_redeem_script);
+
+    BOOST_CHECK(VerifyScript(claim.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(claim), 0));
+    BOOST_CHECK(AreInputsStandard(CTransaction(claim), htlc.m_inputs));
+
+    CMutableTransaction refund = htlc.Spend(timeout);
+    refund.vin[0].scriptSig = CreateHTLCRefundScript(
+        htlc.Sign(htlc.m_sender_key, refund), htlc.m_redeem_script);
+
+    BOOST_CHECK(VerifyScript(refund.vin[0].scriptSig, script_pub_key, V15_BLOCK_SCRIPT_FLAGS, CTransaction(refund), 0));
+    BOOST_CHECK(AreInputsStandard(CTransaction(refund), htlc.m_inputs));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
