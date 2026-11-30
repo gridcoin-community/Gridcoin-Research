@@ -141,6 +141,7 @@ BASE_SCRIPTS = [
     #   - rpc_rawtransaction.py: createrawtransaction/decode/decodescript/sign
     #   - rpc_psgt.py: PSGT create/decode/convert/combine/process/finalize
     #   - rpc_htlc.py: createhtlc + decodescript of the redeem script; claim and refund into a block
+    #   - rpc_htlc_two_party.py: a contract between two wallets; each side claims or refunds its own branch
     #   - rpc_txoutproof.py: gettxoutproof/verifytxoutproof Merkle inclusion proofs
     #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey
     #   - rpc_blockchain.py: getblock*/getblockchaininfo/getdifficulty
@@ -213,6 +214,7 @@ BASE_SCRIPTS = [
     # explicit output list, for the tally's tests.
     'rpc_votewithclaim.py',
     'rpc_htlc.py',
+    'rpc_htlc_two_party.py',
     'rpc_txoutproof.py',
     'rpc_blockchain.py',
     'rpc_audit_snapshot_accrual.py',
