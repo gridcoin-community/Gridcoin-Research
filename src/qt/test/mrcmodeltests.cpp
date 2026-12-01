@@ -168,6 +168,40 @@ void MRCModelTests::mrc_model_shows_out_of_sync_while_absent()
     QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
 }
 
+void MRCModelTests::the_eta_getters_carry_the_pushed_estimates()
+{
+    Fixture f;
+
+    // Figures() carries no estimates, so the DTO defaults stand: no payout
+    // estimate and an empty queue.
+    f.Push(1, Figures(100, 10));
+    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{-1});
+    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{0});
+
+    // The node computed the estimates; the model only carries them along.
+    interfaces::MRCSnapshot with_etas = Figures(100, 10);
+    with_etas.payout_eta_seconds = 3600;
+    with_etas.queue_eta_seconds = 270;
+    f.Push(2, with_etas);
+
+    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{3600});
+    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{270});
+
+    // Neither estimate costs a core read: they are pure pass-throughs of the
+    // pushed snapshot.
+    QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
+
+    // No accrual account entry behind the payout estimate: the node's -1 must
+    // reach the page untouched, so the page can hide the countdown rather
+    // than show a wrong one.
+    interfaces::MRCSnapshot unknown = Figures(100, 10);
+    unknown.payout_eta_seconds = -1;
+    unknown.queue_eta_seconds = 270;
+    f.Push(3, unknown);
+    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{-1});
+    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{270});
+}
+
 void MRCModelTests::fee_boost_quote_latest_answer_wins()
 {
     Fixture f;
