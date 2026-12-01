@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
+from unittest import mock
 
 from .authproxy import JSONRPCException
 from . import coverage
@@ -692,7 +694,7 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
 
     def disconnect_nodes(self, a, b):
         """Disconnect every P2P link between nodes a and b and wait for both
-        sides to drop it.
+        sides of each link the helper disconnected itself to drop it.
 
         Bitcoin Core's helper tags each node with -uacomment=testnode<n> and
         picks peers out of getpeerinfo by subver; this daemon does not take
@@ -712,14 +714,55 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
         Completion is detected by the captured peer ids disappearing from the
         dialing sides' getpeerinfo, plus, for each accepting side, enough of
         the INBOUND peers it had before the disconnect disappearing to account
-        for the links it accepted. An accepted link cannot be identified by
-        address (the acceptor sees an ephemeral port), but it is always
-        inbound on the acceptor and always in that snapshot, while a peer
-        arriving during the wait is not -- so an arrival cannot hold the wait
-        open, and no outbound peer of the acceptor can be counted by leaving.
-        This arm is still a bound, not an identification: a pre-existing
-        inbound peer of the acceptor leaving during the wait satisfies it
-        early, as it did the connection-count bound this replaces.
+        for the links this helper disconnected itself. An accepted link cannot
+        be identified by address (the acceptor sees an ephemeral port), but it
+        is always inbound on the acceptor and in that snapshot unless it
+        dropped before the snapshot was read, while a peer arriving during the
+        wait is not -- so an arrival cannot hold the wait open, and no outbound
+        peer of the acceptor can be counted by leaving. This arm is still a
+        bound, not an identification: a pre-existing inbound peer of the
+        acceptor leaving during the wait satisfies it early, as it did the
+        connection-count bound this replaces.
+
+        A captured link whose disconnectnode answers
+        RPC_CLIENT_NODE_NOT_CONNECTED had already dropped on its dialer, and
+        the wait does not count it: it may have dropped before the acceptor's
+        snapshot was read, and then no departure from that snapshot can ever
+        account for it. When some link answered so, the helper then polls both
+        nodes' getpeerinfo at most int(20 * min(timeout_factor, 10)) times,
+        0.05 s apart (20 polls at the default factor, 80 under --ci, never
+        more than 200), until each acceptor has lost as many snapshot peers as
+        links it accepted, so that an acceptor that still lists such a link
+        gets time to drop it. That loop stops at the first poll that sees the
+        full count. When the link was never in the acceptor's snapshot, the
+        full count is reached only if an inbound peer in that snapshot that is
+        not one of these links has left as well, before the loop or during it;
+        otherwise the loop spends its whole bound. It has no timeout of its
+        own: when its bound runs out it returns without raising (unlike
+        wait_until_helper, which raises AssertionError) and logs nothing. An
+        error from one of its getpeerinfo calls reaches the caller, an RPC
+        timeout (JSONRPCException -344) included.
+
+        Two residuals remain. If the acceptor dropped a link before its
+        snapshot was read while the dialer still listed it at the disconnect,
+        the link is counted, and the wait times out unless an unrelated
+        inbound peer in that snapshot leaves. If the dialer dropped a link
+        while the acceptor still lists it, and the acceptor needs longer than
+        the loop's bound to erase the peer, the helper returns while the
+        acceptor still counts it. That is rare: the dialer's socket thread
+        erases the peer and closes its socket in the same "Disconnect flagged
+        nodes" block, so the acceptor normally reads the close on its next
+        pass and erases the peer on the pass after. A test that reads the
+        acceptor's connection count or peer list straight after this helper
+        would see such a peer.
+
+        Do not use this helper to tear down links that the mock clock has just
+        doomed. Once a node's mock clock runs more than TIMEOUT_INTERVAL (20
+        minutes) past a link's last message sent or received, that node drops
+        the link by itself. One setmocktime jump does this, and so do several
+        shorter ones with nothing crossing the link. If the acceptor drops it
+        first, that is the first residual above. Wait for
+        getconnectioncount() == 0 on both nodes instead.
         """
         def dialed_peer_ids(node, target_num):
             target = "127.0.0.1:" + str(p2p_port(target_num))
@@ -734,42 +777,72 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
             return
 
         # Every INBOUND peer each side has now. A link the other side dialed is
-        # inbound here, so the accepted links are always among these, and an
-        # outbound peer of this side leaving can never stand in for one. Peer
-        # ids come from a per-node counter that is never reused, so an arrival
-        # after this point can never be mistaken for one of these either.
+        # inbound here, so the accepted links are among these unless a link
+        # dropped between the id reads above and this snapshot (see
+        # links_gone), and an outbound peer of this side leaving can never
+        # stand in for one. Peer ids come from a per-node counter that is never
+        # reused, so an arrival after this point can never be mistaken for one
+        # of these either.
         before_in_a = {p['id'] for p in node_a.getpeerinfo() if p['inbound']}
         before_in_b = {p['id'] for p in node_b.getpeerinfo() if p['inbound']}
 
-        for node, ids in ((node_a, ids_a), (node_b, ids_b)):
+        # The links each dialing side disconnected itself. A captured id whose
+        # disconnect answers RPC_CLIENT_NODE_NOT_CONNECTED is no longer in its
+        # dialer's peer list: the link had already dropped, possibly before the
+        # acceptor's snapshot above was read, so it is left out of held_a or
+        # held_b and the wait below does not count it.
+        held_a, held_b = [], []
+        for node, ids, held in ((node_a, ids_a, held_a), (node_b, ids_b, held_b)):
             for peer_id in ids:
                 try:
                     node.disconnectnode("", peer_id)
                 except JSONRPCException as e:
-                    # The peer can vanish between the getpeerinfo above and
-                    # the disconnect; that is the outcome we wanted.
                     if e.error['code'] != -29:  # RPC_CLIENT_NODE_NOT_CONNECTED
                         raise
+                else:
+                    held.append(peer_id)
+
+        def gone_counts():
+            live_a = {p['id'] for p in node_a.getpeerinfo()}
+            live_b = {p['id'] for p in node_b.getpeerinfo()}
+            dialers_clear = not ((set(ids_a) & live_a) or (set(ids_b) & live_b))
+            return dialers_clear, len(before_in_a - live_a), len(before_in_b - live_b)
 
         # Two-part completion check. The dialing side of each link is waited on
         # by peer id. The ACCEPTING side of a dialed link cannot be identified
         # by address (it sees an ephemeral source port), so that side is
         # waited on by elimination: at least as many of its pre-disconnect
-        # INBOUND peers must have gone as links it accepted. A connection-count
-        # bound would be held open by any peer arriving during the wait, and an
-        # all-peers snapshot could be satisfied by an unrelated outbound peer
-        # leaving; an inbound-id snapshot is neither.
+        # INBOUND peers must have gone as links this helper disconnected itself
+        # (a captured link whose disconnectnode answered -29 had already
+        # dropped, and is not counted). A connection-count bound would be held
+        # open by any peer arriving during the wait, and an all-peers snapshot
+        # could be satisfied by an unrelated outbound peer leaving; an
+        # inbound-id snapshot is neither.
         def links_gone():
-            live_a = {p['id'] for p in node_a.getpeerinfo()}
-            live_b = {p['id'] for p in node_b.getpeerinfo()}
-            if (set(ids_a) & live_a) or (set(ids_b) & live_b):
-                return False
-            gone_a = before_in_a - live_a
-            gone_b = before_in_b - live_b
-            return len(gone_a) >= len(ids_b) and len(gone_b) >= len(ids_a)
+            dialers_clear, gone_a, gone_b = gone_counts()
+            return dialers_clear and gone_a >= len(held_b) and gone_b >= len(held_a)
 
         wait_until_helper(links_gone, timeout=5,
                           timeout_factor=self.options.timeout_factor)
+
+        # Settle loop. A link that answered -29 may still be listed by its
+        # acceptor, whose socket thread reads the close on one pass and erases
+        # the peer on the pass after. Give it a bounded number of polls to
+        # reach the full count: at most int(20 * min(timeout_factor, 10)),
+        # 0.05 s apart.
+        # The cap keeps --timeout-factor 0 (taken as 99999) from polling for a
+        # day. When the link was never in the acceptor's snapshot, the full
+        # count holds only if another inbound peer in that snapshot leaves;
+        # otherwise the loop spends its whole bound. When its bound runs out
+        # it returns without raising and logs nothing. There is no try here,
+        # so an error from a getpeerinfo call reaches the caller, an RPC
+        # timeout included.
+        if len(held_a) < len(ids_a) or len(held_b) < len(ids_b):
+            for _ in range(int(20 * min(self.options.timeout_factor, 10))):
+                _, gone_a, gone_b = gone_counts()
+                if gone_a >= len(ids_b) and gone_b >= len(ids_a):
+                    break
+                time.sleep(0.05)
 
     def split_network(self):
         """
@@ -1296,3 +1369,289 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
     def is_zmq_compiled(self):
         """Checks whether the zmq module was compiled."""
         return self.config["components"].getboolean("ENABLE_ZMQ")
+
+
+class TestFrameworkDisconnectNodes(unittest.TestCase):
+    """Which links disconnect_nodes waits for, against two scripted nodes.
+
+    Each case calls GridcoinTestFramework.disconnect_nodes on a stub holding
+    two fake nodes, a logger and a timeout factor. time.sleep and time.time
+    run on a fake clock that only the patched sleep advances, so a wait makes
+    exactly timeout / 0.05 polls and a timeout comes back at once. The helper
+    reads node_a and node_b (the dialed ids), then node_a and node_b again
+    (the inbound snapshots), disconnects, and then polls node_a and node_b in
+    turn: first in links_gone, then in the settle loop.
+    """
+
+    # The address an acceptor reports for an inbound peer: an ephemeral port.
+    EPHEMERAL = "127.0.0.1:54321"
+
+    class FakeNode:
+        """A node whose getpeerinfo follows a script of peer lists.
+
+        Call n returns script[n - 1], and every call after the script ends
+        returns its last entry. disconnectnode raises disconnect_error, when
+        one is given, for every id; otherwise it raises
+        RPC_CLIENT_NODE_NOT_CONNECTED for an id the last response did not
+        list, and after a successful one the id is left out of every later
+        response, unless the node keeps disconnected ids listed: then the id
+        stays listed for keep_listed further getpeerinfo calls, or for every
+        call when keep_listed is FOREVER. A node given raise_on, a pair of a
+        call number and an exception, raises that exception on that
+        getpeerinfo call, which still counts as a call. The node records its
+        call count, each disconnect's outcome, and the ids of its second
+        response (the helper's snapshot read, every peer, inbound or not) and
+        of its last one.
+        """
+
+        FOREVER = float("inf")
+
+        def __init__(self, script, disconnect_error=None, keep_listed=0, raise_on=None):
+            self.script = script
+            self.disconnect_error = disconnect_error
+            self.keep_listed = keep_listed
+            self.raise_on = raise_on
+            self.calls = 0
+            # Each disconnected id, with the call count at its disconnect.
+            self.removed = {}
+            self.disconnects = []
+            self.snapshot = None
+            self.last = None
+
+        def listed(self, peer_id):
+            return peer_id not in self.removed or self.calls - self.removed[peer_id] <= self.keep_listed
+
+        def getpeerinfo(self):
+            self.calls += 1
+            if self.raise_on is not None and self.calls == self.raise_on[0]:
+                raise self.raise_on[1]
+            peers = [p for p in self.script[min(self.calls, len(self.script)) - 1]
+                     if self.listed(p['id'])]
+            self.last = [p['id'] for p in peers]
+            if self.calls == 2:
+                self.snapshot = self.last
+            return peers
+
+        def disconnectnode(self, address, peer_id):
+            if self.disconnect_error is not None:
+                self.disconnects.append((peer_id, self.disconnect_error['code']))
+                raise JSONRPCException(self.disconnect_error)
+            if peer_id not in self.last:
+                self.disconnects.append((peer_id, -29))
+                raise JSONRPCException({'code': -29, 'message': 'Node not found in connected nodes'})
+            self.removed[peer_id] = self.calls
+            self.disconnects.append((peer_id, 'ok'))
+
+    def setUp(self):
+        self.clock_us = 0
+
+        def fake_sleep(seconds):
+            self.clock_us += round(seconds * 1000000)
+
+        def fake_time():
+            return self.clock_us / 1000000
+
+        for name, fake in (("sleep", fake_sleep), ("time", fake_time)):
+            patcher = mock.patch.object(time, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(setattr, PortSeed, "n", PortSeed.n)
+        PortSeed.n = 1
+
+    def dialed(self, peer_id, target_num):
+        """A peer the node dialed: listed under the target's listen address."""
+        return {'id': peer_id, 'addr': "127.0.0.1:" + str(p2p_port(target_num)), 'inbound': False}
+
+    def accepted(self, peer_id):
+        """A peer the node accepted."""
+        return {'id': peer_id, 'addr': self.EPHEMERAL, 'inbound': True}
+
+    def disconnect(self, node_a, node_b, factor):
+        """Run disconnect_nodes(0, 1) on the two fakes at the given timeout
+        factor. Returns the (node_a, node_b) call counts at each return of the
+        helper's wait_until_helper."""
+        self.clock_us = 0
+        stub = argparse.Namespace(nodes=[node_a, node_b],
+                                  log=logging.getLogger("TestFramework.unit"),
+                                  options=argparse.Namespace(timeout_factor=factor))
+        real_wait = wait_until_helper
+        wait_ends = []
+
+        def recorded_wait(*args, **kwargs):
+            real_wait(*args, **kwargs)
+            wait_ends.append((node_a.calls, node_b.calls))
+
+        with mock.patch(__name__ + ".wait_until_helper", side_effect=recorded_wait):
+            GridcoinTestFramework.disconnect_nodes(stub, 0, 1)
+        return wait_ends
+
+    def assert_times_out(self, node_a, node_b):
+        with self.assertLogs("TestFramework.utils", level="ERROR"):
+            with self.assertRaises(AssertionError):
+                self.disconnect(node_a, node_b, 0.02)
+
+    def test_held_link_waits_for_the_acceptor(self):
+        # Node a dials node b (a's peer 7, b's inbound peer 3), and the
+        # disconnect succeeds.
+        with self.subTest("the acceptor drops the link"):
+            node_a = self.FakeNode([[self.dialed(7, 1)]])
+            # Gone on node_b's 5th call, its 3rd inside links_gone.
+            node_b = self.FakeNode([[self.accepted(3)]] * 4 + [[]])
+            wait_ends = self.disconnect(node_a, node_b, 1.0)
+            self.assertGreaterEqual(wait_ends[0][1], 2 + 3)
+            # The id read, the snapshot and three links_gone polls, each: no
+            # disconnect answered -29, so the settle loop makes no poll.
+            self.assertEqual((node_a.calls, node_b.calls), (2 + 3, 2 + 3))
+        with self.subTest("the acceptor never drops the link"):
+            node_a = self.FakeNode([[self.dialed(7, 1)]])
+            node_b = self.FakeNode([[self.accepted(3)]])
+            self.assert_times_out(node_a, node_b)
+            self.assertNotIn(7, node_a.last)
+
+    def test_link_that_dropped_before_its_disconnect_is_not_waited_for(self):
+        # Node a dials node b; the link leaves both nodes after node_a's 1st
+        # call and before node_b's 2nd (its inbound snapshot).
+        node_a = self.FakeNode([[self.dialed(7, 1)], []])
+        node_b = self.FakeNode([[self.accepted(3)], []])
+        # Logger.error itself is patched, so an error() call on any logger is
+        # seen: wait_until_helper's and the helper's own.
+        with mock.patch.object(logging.Logger, "error") as err:
+            self.disconnect(node_a, node_b, 1.0)
+        self.assertNotIn(3, node_b.snapshot)
+        self.assertEqual(node_a.disconnects, [(7, -29)])
+        err.assert_not_called()
+
+    def test_link_the_other_side_dialed_that_dropped_is_not_waited_for(self):
+        # The mirror: node b dials node a (b's peer 8, a's inbound peer 4); the
+        # link leaves both nodes after node_b's 1st call and before node_a's
+        # 2nd (its inbound snapshot).
+        node_a = self.FakeNode([[self.accepted(4)], []])
+        node_b = self.FakeNode([[self.dialed(8, 0)], []])
+        with mock.patch.object(logging.Logger, "error") as err:
+            self.disconnect(node_a, node_b, 1.0)
+        self.assertNotIn(4, node_a.snapshot)
+        self.assertEqual(node_b.disconnects, [(8, -29)])
+        err.assert_not_called()
+        # Node a, the acceptor, never listed the link in its snapshot, so
+        # the settle loop runs out its bound: one links_gone poll, then 20
+        # settle polls at factor 1.
+        self.assertEqual(node_a.calls - 2, 1 + 20)
+
+    def test_one_held_and_one_dropped_link_needs_one_departure(self):
+        # One link each way: a dials b (a's peer 7, b's inbound peer 3) and b
+        # dials a (b's peer 8, a's inbound peer 4). The a -> b link leaves both
+        # nodes after node_a's 1st call and before node_b's 2nd; the b -> a
+        # link is still up when node_b disconnects it.
+        def node_b_fake():
+            return self.FakeNode([[self.accepted(3), self.dialed(8, 0)], [self.dialed(8, 0)]])
+
+        def check_links(node_a, node_b):
+            self.assertNotIn(3, node_b.snapshot)
+            self.assertEqual(node_a.disconnects, [(7, -29)])
+            self.assertEqual(node_b.disconnects, [(8, 'ok')])
+
+        with self.subTest("node a loses its inbound peer"):
+            # Gone on node_a's 5th call, its 3rd inside links_gone; node b
+            # loses no inbound peer.
+            node_a = self.FakeNode([[self.dialed(7, 1), self.accepted(4)]]
+                                   + [[self.accepted(4)]] * 3 + [[]])
+            node_b = node_b_fake()
+            wait_ends = self.disconnect(node_a, node_b, 1.0)
+            check_links(node_a, node_b)
+            self.assertGreaterEqual(wait_ends[0][0], 2 + 3)
+        with self.subTest("node a loses no inbound peer"):
+            node_a = self.FakeNode([[self.dialed(7, 1), self.accepted(4)], [self.accepted(4)]])
+            node_b = node_b_fake()
+            self.assert_times_out(node_a, node_b)
+            check_links(node_a, node_b)
+            self.assertNotIn(7, node_a.last)
+            self.assertNotIn(8, node_b.last)
+
+    def test_other_rpc_errors_propagate(self):
+        node_a = self.FakeNode([[self.dialed(7, 1)]],
+                               disconnect_error={'code': -1, 'message': 'another failure'})
+        node_b = self.FakeNode([[self.accepted(3)]])
+        with self.assertRaises(JSONRPCException) as raised:
+            self.disconnect(node_a, node_b, 1.0)
+        self.assertEqual(raised.exception.error['code'], -1)
+
+    def test_acceptor_of_a_link_the_dialer_dropped_gets_time_to_drop_it(self):
+        # Node a dials node b. The dialer drops the link after its 1st call, so
+        # its disconnect answers -29, while the acceptor still lists the link
+        # in its snapshot and drops it on its 3rd call after the snapshot.
+        node_a = self.FakeNode([[self.dialed(7, 1)], []])
+        node_b = self.FakeNode([[self.accepted(3)]] * 4 + [[]])
+        self.disconnect(node_a, node_b, 1.0)
+        self.assertIn(3, node_b.snapshot)
+        self.assertEqual(node_a.disconnects, [(7, -29)])
+        self.assertEqual(node_b.calls, 2 + 3)
+        self.assertNotIn(3, node_b.last)
+
+    def settle_polls_when_the_acceptor_keeps_the_link(self, factor):
+        """The dialer drops the link after its 1st call, as in the case above,
+        and the acceptor never drops it: the helper returns without raising
+        or logging. Returns the acceptor's calls after its snapshot."""
+        node_a = self.FakeNode([[self.dialed(7, 1)], []])
+        node_b = self.FakeNode([[self.accepted(3)]])
+        with mock.patch.object(logging.Logger, "error") as err:
+            self.disconnect(node_a, node_b, factor)
+        self.assertIn(3, node_b.snapshot)
+        self.assertEqual(node_a.disconnects, [(7, -29)])
+        err.assert_not_called()
+        # Every poll the loop makes waits 0.05 s on the fake clock.
+        self.assertEqual(self.clock_us, (node_b.calls - 3) * 50000)
+        return node_b.calls - 2
+
+    def test_settle_loop_gives_up_after_its_bound(self):
+        self.assertEqual(self.settle_polls_when_the_acceptor_keeps_the_link(1.0), 1 + 20)
+
+    def test_settle_loop_bound_is_capped(self):
+        self.assertEqual(self.settle_polls_when_the_acceptor_keeps_the_link(20), 1 + 200)
+
+    def test_error_on_a_settle_poll_reaches_the_caller(self):
+        # Node a dials node b. The dialer drops the link after its 1st call,
+        # so its disconnect answers -29, and the acceptor keeps listing it but
+        # raises on its 4th getpeerinfo call. Calls 1 to 3 are the id read,
+        # the snapshot and the one links_gone poll, which returns because no
+        # link is held, so call 4 is the settle loop's first poll.
+        errors = (
+            ("a transport error", ConnectionError("rpc transport failed")),
+            ("an RPC timeout", JSONRPCException({'code': -344, 'message': 'RPC took longer than 30.000000 seconds'})),
+        )
+        for name, error in errors:
+            with self.subTest(name):
+                node_a = self.FakeNode([[self.dialed(7, 1)], []])
+                node_b = self.FakeNode([[self.accepted(3)]], raise_on=(4, error))
+                with self.assertRaises(type(error)) as raised:
+                    self.disconnect(node_a, node_b, 1.0)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(node_a.disconnects, [(7, -29)])
+                self.assertEqual(node_b.calls, 4)
+
+    def test_wait_holds_while_the_dialer_still_lists_the_link(self):
+        # The disconnect succeeds and the acceptor drops its inbound peer on
+        # its first call after the snapshot, so only the dialer's peer list
+        # can hold the wait open.
+        with self.subTest("node a dials and lists the link for two more calls"):
+            # Node a dials node b (a's peer 7, b's inbound peer 3).
+            node_a = self.FakeNode([[self.dialed(7, 1)]], keep_listed=2)
+            node_b = self.FakeNode([[self.accepted(3)]] * 2 + [[]])
+            self.disconnect(node_a, node_b, 1.0)
+            self.assertEqual(node_a.disconnects, [(7, 'ok')])
+            # The id read, the snapshot and three links_gone polls, each.
+            self.assertEqual((node_a.calls, node_b.calls), (2 + 3, 2 + 3))
+        with self.subTest("node a dials and lists the link for ever"):
+            node_a = self.FakeNode([[self.dialed(7, 1)]], keep_listed=self.FakeNode.FOREVER)
+            node_b = self.FakeNode([[self.accepted(3)]] * 2 + [[]])
+            self.assert_times_out(node_a, node_b)
+            # The acceptor's count is met and the dialer still lists the id,
+            # so the timeout comes from the dialer arm alone.
+            self.assertNotIn(3, node_b.last)
+            self.assertIn(7, node_a.last)
+        with self.subTest("node b dials and lists the link for two more calls"):
+            # Node b dials node a (b's peer 8, a's inbound peer 4).
+            node_a = self.FakeNode([[self.accepted(4)]] * 2 + [[]])
+            node_b = self.FakeNode([[self.dialed(8, 0)]], keep_listed=2)
+            self.disconnect(node_a, node_b, 1.0)
+            self.assertEqual(node_b.disconnects, [(8, 'ok')])
+            self.assertEqual((node_a.calls, node_b.calls), (2 + 3, 2 + 3))
