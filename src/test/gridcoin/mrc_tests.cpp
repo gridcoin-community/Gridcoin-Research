@@ -1118,4 +1118,45 @@ BOOST_AUTO_TEST_CASE(a_block_that_carries_a_superblock_and_pays_an_mrc_is_refuse
     BOOST_CHECK_EQUAL(JudgeBlockPayingMRCs({mrc}, 15, outputs), "");
 }
 
+BOOST_AUTO_TEST_CASE(payout_eta_counts_down_the_zero_payout_interval)
+{
+    const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
+
+    // Halfway through the interval, half an interval to a positive payout.
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 1000 + zero / 2, zero), zero / 2);
+
+    // At the end of the interval the fee is a fraction of the accrual again,
+    // and past it a new claim pays now.
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 1000 + zero, zero), 0);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 1000 + zero + 12345, zero), 0);
+
+    // A reference time at or before the last reward (block-time skew) counts as
+    // no interval elapsed: the whole wait remains.
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 1000, zero), zero);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 900, zero), zero);
+
+    // No accrual account entry, or no consensus interval, gives no estimate.
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(0, 1000, zero), -1);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayout(1000, 1000, 0), -1);
+}
+
+BOOST_AUTO_TEST_CASE(queue_eta_is_the_position_over_the_per_block_payout_rate)
+{
+    // One MRC paid per block: every entry ahead adds a block.
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(0, 1, 90), 90);
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(2, 1, 90), 270);
+
+    // With output_limit MRCs paid per block, the wait is the entries ahead,
+    // this request among them, rounded up into per-block batches.
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(2, 3, 90), 90);
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(3, 3, 90), 180);
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(5, 3, 90), 180);
+
+    // A negative position counts as the head of the queue; a limit below 1
+    // counts as 1; without a spacing there is no estimate.
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(-7, 1, 90), 90);
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(5, 0, 90), 540);
+    BOOST_CHECK_EQUAL(GRC::MRCQueueEtaSeconds(5, 1, 0), 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

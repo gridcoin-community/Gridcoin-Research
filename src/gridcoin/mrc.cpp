@@ -497,3 +497,37 @@ void GRC::CreateMRC(CBlockIndex* pindex,
                 FormatMoney(mrc.m_research_subsidy),
                 FormatMoney(mrc.m_fee));
 }
+
+int64_t GRC::MRCSecondsUntilPayout(int64_t last_reward_time, int64_t reference_time,
+                                   int64_t zero_payment_interval)
+{
+    if (last_reward_time <= 0 || zero_payment_interval <= 0) {
+        return -1;
+    }
+
+    const int64_t elapsed = reference_time - last_reward_time;
+
+    // A reference time at or before the last reward: no interval elapsed, the
+    // whole wait remains.
+    if (elapsed <= 0) {
+        return zero_payment_interval;
+    }
+
+    // Past the zero-payout interval the fee is a fraction of the accrual again:
+    // a new claim pays now.
+    return elapsed >= zero_payment_interval ? 0 : zero_payment_interval - elapsed;
+}
+
+int64_t GRC::MRCQueueEtaSeconds(int pos, int output_limit, int64_t target_spacing)
+{
+    if (target_spacing <= 0) {
+        return 0;
+    }
+
+    const int64_t ahead = pos < 0 ? 1 : static_cast<int64_t>(pos) + 1;
+    const int64_t per_block = output_limit < 1 ? 1 : output_limit;
+
+    // Round the entries ahead, this request among them, up into per-block
+    // batches of output_limit.
+    return ((ahead + per_block - 1) / per_block) * target_spacing;
+}

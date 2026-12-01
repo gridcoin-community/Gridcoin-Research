@@ -47,6 +47,8 @@ struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {
     queueTailFee @15 :Int64 $Proxy.name("queue_tail_fee");
     queuePayLimitFee @16 :Int64 $Proxy.name("queue_pay_limit_fee");
     matureBalance @17 :Int64 $Proxy.name("mature_balance");
+    payoutEtaSeconds @18 :Int64 $Proxy.name("payout_eta_seconds");
+    queueEtaSeconds @19 :Int64 $Proxy.name("queue_eta_seconds");
 }
 
 struct MRCSubmitResult $Proxy.wrap("interfaces::MRCSubmitResult") {

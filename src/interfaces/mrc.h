@@ -91,6 +91,21 @@ struct MRCSnapshot
     //! of its own. Read only when synced and researcher_eligible, before the
     //! version gate, as that check is; 0 otherwise.
     CAmount mature_balance = 0;
+
+    //! Decision-support estimates for the claim page, computed on the node from
+    //! the fields above so the GUI runs no arithmetic on chain or consensus
+    //! state. Populated wherever the trial and queue fields are; the defaults
+    //! otherwise.
+    //!
+    //! Seconds until a new claim pays a positive amount
+    //! (GRC::MRCSecondsUntilPayout); -1 when no estimate is possible, e.g. a
+    //! researcher with no accrual account entry.
+    int64_t payout_eta_seconds = -1;
+
+    //! Approximate seconds until an MRC at this request's queue position pays
+    //! (GRC::MRCQueueEtaSeconds); always at least one block once populated, so
+    //! 0 means not populated.
+    int64_t queue_eta_seconds = 0;
 };
 
 //! Result of an MRC submission (Phase 1d-i).

@@ -30,6 +30,7 @@
 #include "gridcoin/staking/status.h"
 #include "gridcoin/superblock.h"
 #include "gridcoin/support/xml.h"
+#include "gridcoin/tally.h"
 #include "gridcoin/voting/builders.h"
 #include "gridcoin/voting/filter.h"
 #include "gridcoin/voting/fwd.h"
@@ -125,6 +126,19 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
 
     snap.output_limit = static_cast<int>(GetMRCOutputLimit(pindexBest->nVersion, false));
 
+    // Decision-support estimate (#3614): how long a new claim waits before it
+    // pays a positive amount, measured at the tip time. Independent of the
+    // trial: a researcher whose claim errors for a zero accrual still gets the
+    // countdown. No accrual account entry gives no estimate (-1): the fee
+    // formula falls back to the beacon age there, which this ETA does not model.
+    int64_t payout_last_reward_time = 0;
+    if (const GRC::CpidOption payout_cpid = GRC::Researcher::Get()->Id().TryCpid()) {
+        payout_last_reward_time = GRC::Tally::GetAccount(*payout_cpid).LastRewardTime();
+    }
+    snap.payout_eta_seconds = GRC::MRCSecondsUntilPayout(
+        payout_last_reward_time, pindexBest->GetBlockTime(),
+        Params().GetConsensus().MRCZeroPaymentInterval);
+
     GRC::MRC mrc;
     CAmount reward = 0;
     CAmount min_fee = 0;
@@ -207,6 +221,12 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     snap.queue_head_fee = head;
     snap.queue_tail_fee = tail;
     snap.queue_pay_limit_fee = pay_limit;
+
+    // Decision-support estimate (#3614): the floor on how long an MRC at this
+    // request's queue position takes to pay, at the tip's target spacing. See
+    // GRC::MRCQueueEtaSeconds for what the floor does and does not promise.
+    snap.queue_eta_seconds = GRC::MRCQueueEtaSeconds(snap.pos, snap.output_limit,
+                                                     GetTargetSpacing(pindexBest->nHeight));
 
     return snap;
 }

@@ -100,6 +100,16 @@ public:
     CAmount getMRCReward();
     int getMRCOutputLimit();
     ModelStatus getMRCModelStatus();
+
+    //! Seconds until a new claim pays a positive amount; -1 when no estimate is
+    //! possible. Pass-through of the snapshot's payout_eta_seconds, so it costs
+    //! no core read.
+    int64_t getMRCFeeBreakEvenSeconds() const { return m_snap.payout_eta_seconds; }
+
+    //! Approximate seconds until an MRC at the current queue position pays; 0
+    //! when the snapshot did not populate it. Pass-through of
+    //! queue_eta_seconds, so it costs no core read.
+    int64_t getMRCQueueEtaSeconds() const { return m_snap.queue_eta_seconds; }
     bool isMRCError(MRCRequestStatus& s, QString& e);
     MRCRequestStatus getMRCRequestStatus() const { return m_mrc_status; }
 
