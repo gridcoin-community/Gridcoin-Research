@@ -1588,8 +1588,10 @@ public:
     //! \param txdb Used to fetch vote contracts from disk.
     //! \param poll Poll to count votes for.
     //! \param poll_start_height Block height of the poll's starting block,
-    //! used to anchor consensus-critical PoolRegistry queries (AVW) so
-    //! every node tallying the same poll uses an identical registry view.
+    //! used to anchor the PoolRegistry query that decides which voters count
+    //! as pools, an input to the active vote weight (AVW), so every node
+    //! tallying the same poll uses an identical registry view; also forwarded
+    //! to the vote resolver.
     //! \param v15_rules Whether the poll started at or after the v15 height;
     //! forwarded to the vote resolver.
     //! \param legacy_money_supply Money supply of the poll's last block,
@@ -2235,9 +2237,11 @@ PollResultOption PollResult::BuildFor(const PollSnapshot& snapshot)
     PollResult result(std::move(*poll));
     const CBlockIndex* const pindex_tip = snapshot.m_pindex_tip;
 
-    // Anchor consensus-critical pool queries (AVW) to the poll's start height. A skeleton reference (no block)
-    // shouldn't reach here; if one does, the pinned tip's height keeps VoteCounter working, and the v15 rules,
-    // which apply to polls whose block is at or above the v15 height, do not apply.
+    // Anchor the vote counter's pool query, which decides which voters count as pools for the active vote weight
+    // (AVW), to the poll's start height, the height ActiveVoteWeight queries the pools at, so every node tallying
+    // the same poll uses an identical registry view. A skeleton reference (no block) shouldn't reach here; if one
+    // does, the pinned tip's height keeps VoteCounter working, and the v15 rules, which apply to polls whose block
+    // is at or above the v15 height, do not apply.
     const int poll_start_height = snapshot.m_pindex_start ? snapshot.m_pindex_start->nHeight : pindex_tip->nHeight;
     const bool v15_rules = snapshot.m_v15;
     const CBlockIndex* pindex_end = nullptr;
