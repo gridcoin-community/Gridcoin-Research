@@ -168,38 +168,43 @@ void MRCModelTests::mrc_model_shows_out_of_sync_while_absent()
     QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
 }
 
-void MRCModelTests::the_eta_getters_carry_the_pushed_estimates()
+void MRCModelTests::the_timing_getters_carry_the_pushed_data()
 {
     Fixture f;
 
-    // Figures() carries no estimates, so the DTO defaults stand: no payout
-    // estimate and an empty queue.
+    // Figures() carries no timing data, so the DTO defaults stand: no payout
+    // estimate, unknown zone, and no pay window.
     f.Push(1, Figures(100, 10));
-    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{-1});
-    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{0});
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
 
-    // The node computed the estimates; the model only carries them along.
-    interfaces::MRCSnapshot with_etas = Figures(100, 10);
-    with_etas.payout_eta_seconds = 3600;
-    with_etas.queue_eta_seconds = 270;
-    f.Push(2, with_etas);
+    // The node computed the data; the model only carries it along.
+    interfaces::MRCSnapshot timed = Figures(100, 10);
+    timed.seconds_until_payable = 3600;
+    timed.submit_zone = 2; // Zero-payout zone: accepted, fees eat the accrual.
+    timed.within_pay_window = true;
+    f.Push(2, timed);
 
-    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{3600});
-    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{270});
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{3600});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{2});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), true);
 
-    // Neither estimate costs a core read: they are pure pass-throughs of the
-    // pushed snapshot.
+    // None of it costs a core read: they are pure pass-throughs of the pushed
+    // snapshot.
     QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
 
-    // No accrual account entry behind the payout estimate: the node's -1 must
-    // reach the page untouched, so the page can hide the countdown rather
-    // than show a wrong one.
+    // No accrual account entry behind the payout estimate: the node's -1 and
+    // UNKNOWN zone must reach the page untouched, so the page can hide the
+    // countdown rather than show a wrong one.
     interfaces::MRCSnapshot unknown = Figures(100, 10);
-    unknown.payout_eta_seconds = -1;
-    unknown.queue_eta_seconds = 270;
+    unknown.seconds_until_payable = -1;
+    unknown.submit_zone = 0;
+    unknown.within_pay_window = false;
     f.Push(3, unknown);
-    QCOMPARE(f.model.getMRCFeeBreakEvenSeconds(), int64_t{-1});
-    QCOMPARE(f.model.getMRCQueueEtaSeconds(), int64_t{270});
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
 }
 
 void MRCModelTests::fee_boost_quote_latest_answer_wins()

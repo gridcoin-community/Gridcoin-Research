@@ -498,8 +498,8 @@ void GRC::CreateMRC(CBlockIndex* pindex,
                 FormatMoney(mrc.m_fee));
 }
 
-int64_t GRC::MRCSecondsUntilPayout(int64_t last_reward_time, int64_t reference_time,
-                                   int64_t zero_payment_interval)
+int64_t GRC::MRCSecondsUntilPayable(int64_t last_reward_time, int64_t reference_time,
+                                    int64_t zero_payment_interval)
 {
     if (last_reward_time <= 0 || zero_payment_interval <= 0) {
         return -1;
@@ -518,16 +518,28 @@ int64_t GRC::MRCSecondsUntilPayout(int64_t last_reward_time, int64_t reference_t
     return elapsed >= zero_payment_interval ? 0 : zero_payment_interval - elapsed;
 }
 
-int64_t GRC::MRCQueueEtaSeconds(int pos, int output_limit, int64_t target_spacing)
+GRC::MRCSubmitZone GRC::MRCGetSubmitZone(int64_t last_reward_time, int64_t reference_time,
+                                         int64_t zero_payment_interval)
 {
-    if (target_spacing <= 0) {
-        return 0;
+    if (last_reward_time <= 0 || zero_payment_interval <= 0) {
+        return MRCSubmitZone::UNKNOWN;
     }
 
-    const int64_t ahead = pos < 0 ? 1 : static_cast<int64_t>(pos) + 1;
-    const int64_t per_block = output_limit < 1 ? 1 : output_limit;
+    const int64_t elapsed = reference_time - last_reward_time;
 
-    // Round the entries ahead, this request among them, up into per-block
-    // batches of output_limit.
-    return ((ahead + per_block - 1) / per_block) * target_spacing;
+    // Mempool acceptance rejects a payment interval under half the zero-payout
+    // interval, so a claim submitted now would not even propagate. A reference
+    // before the last reward (block-time skew) is an interval of 0.
+    if (elapsed < zero_payment_interval / 2) {
+        return MRCSubmitZone::REJECTED;
+    }
+
+    // Inside the full zero-payout interval ComputeMRCFee takes the entire
+    // accrual as the fee: the network accepts the claim and pays the claimant
+    // nothing.
+    if (elapsed < zero_payment_interval) {
+        return MRCSubmitZone::ZERO_PAYOUT;
+    }
+
+    return MRCSubmitZone::PAYABLE;
 }

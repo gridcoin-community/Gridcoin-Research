@@ -92,20 +92,33 @@ struct MRCSnapshot
     //! version gate, as that check is; 0 otherwise.
     CAmount mature_balance = 0;
 
-    //! Decision-support estimates for the claim page, computed on the node from
-    //! the fields above so the GUI runs no arithmetic on chain or consensus
-    //! state. Populated wherever the trial and queue fields are; the defaults
+    //! Decision-support data for the claim page, computed on the node from the
+    //! fields above so the GUI runs no arithmetic on chain or consensus state.
+    //! Populated wherever the trial and queue fields are; the defaults
     //! otherwise.
     //!
     //! Seconds until a new claim pays a positive amount
-    //! (GRC::MRCSecondsUntilPayout); -1 when no estimate is possible, e.g. a
-    //! researcher with no accrual account entry.
-    int64_t payout_eta_seconds = -1;
+    //! (GRC::MRCSecondsUntilPayable); -1 when no estimate is possible, e.g. a
+    //! researcher with no accrual account entry. Zero means payable now, not
+    //! fee-free: the fee schedule still applies.
+    int64_t seconds_until_payable = -1;
 
-    //! Approximate seconds until an MRC at this request's queue position pays
-    //! (GRC::MRCQueueEtaSeconds); always at least one block once populated, so
-    //! 0 means not populated.
-    int64_t queue_eta_seconds = 0;
+    //! What submitting now would do, consensus-wise: the GRC::MRCSubmitZone
+    //! value (0 unknown, 1 rejected, 2 accepted-but-zero-payout, 3 payable).
+    //! The boundary is measured at block times, which drift, so near the
+    //! half-interval line the zone can disagree briefly with what the network
+    //! actually accepts.
+    int8_t submit_zone = 0;
+
+    //! True when a claim at this request's fee fits the next paying block's
+    //! fee-ranked slots: the queue holds no more than output_limit entries or
+    //! the request's fee reaches the pay-limit fee. An approximation on three
+    //! counts: this queue ranks by raw fee while stakers select by fee rate,
+    //! a block pays only what its staker elects to include, and a block
+    //! carrying a superblock pays no MRCs at all. There is no multi-block
+    //! queue: an MRC is payable only in the block after its anchor, and an
+    //! unpaid MRC is swept when the next block connects.
+    bool within_pay_window = false;
 };
 
 //! Result of an MRC submission (Phase 1d-i).

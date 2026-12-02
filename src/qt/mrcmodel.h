@@ -101,15 +101,20 @@ public:
     int getMRCOutputLimit();
     ModelStatus getMRCModelStatus();
 
-    //! Seconds until a new claim pays a positive amount; -1 when no estimate is
-    //! possible. Pass-through of the snapshot's payout_eta_seconds, so it costs
-    //! no core read.
-    int64_t getMRCFeeBreakEvenSeconds() const { return m_snap.payout_eta_seconds; }
+    //! Seconds until a new claim pays a positive amount; -1 when no estimate
+    //! is possible. Pass-through of the snapshot's seconds_until_payable, so
+    //! it costs no core read.
+    int64_t getMRCSecondsUntilPayable() const { return m_snap.seconds_until_payable; }
 
-    //! Approximate seconds until an MRC at the current queue position pays; 0
-    //! when the snapshot did not populate it. Pass-through of
-    //! queue_eta_seconds, so it costs no core read.
-    int64_t getMRCQueueEtaSeconds() const { return m_snap.queue_eta_seconds; }
+    //! What submitting now would do, consensus-wise: the snapshot's
+    //! MRCSubmitZone value (0 unknown, 1 rejected, 2 zero-payout, 3 payable).
+    //! Pass-through, so it costs no core read.
+    int8_t getMRCSubmitZone() const { return m_snap.submit_zone; }
+
+    //! Whether the current fee fits the next block's pay slots; a raw-fee
+    //! approximation of what stakers decide by fee rate. Pass-through, so it
+    //! costs no core read.
+    bool isMRCWithinPayWindow() const { return m_snap.within_pay_window; }
     bool isMRCError(MRCRequestStatus& s, QString& e);
     MRCRequestStatus getMRCRequestStatus() const { return m_mrc_status; }
 

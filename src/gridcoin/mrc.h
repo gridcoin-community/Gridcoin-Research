@@ -488,36 +488,46 @@ interfaces::MRCSnapshot BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost, boo
 //! For \c MRCZeroPaymentInterval after the researcher's last reward,
 //! ComputeMRCFee fees the whole accrual and the payout is zero (the zero-payout
 //! interval); the payout starts when that interval passes. With a constant
-//! magnitude the net payout then grows linearly in the elapsed time, so this
-//! ETA is the wait the claim page should show before "submit" can pay.
+//! magnitude the net payout then grows linearly in the elapsed time. Reaching
+//! zero does not mean fee-free: a claim submitted exactly then pays the
+//! post-interval fraction of the accrual as its fee (ComputeMRCFee).
 //!
 //! \param last_reward_time: Time of the researcher's last paid reward, stake or
 //! MRC; 0 or negative (no accrual account entry) gives no estimate: the fee
-//! formula falls back to the beacon age there, which this ETA does not model.
+//! formula falls back to the beacon age there, which this does not model.
 //! \param reference_time: Time to measure the interval against (the snapshot's
 //! tip time). A reference before the last reward (block-time skew) counts as no
 //! interval elapsed.
 //! \param zero_payment_interval: The consensus \c MRCZeroPaymentInterval.
 //!
-int64_t MRCSecondsUntilPayout(int64_t last_reward_time, int64_t reference_time,
-                              int64_t zero_payment_interval);
+int64_t MRCSecondsUntilPayable(int64_t last_reward_time, int64_t reference_time,
+                               int64_t zero_payment_interval);
 
 //!
-//! \brief Approximate seconds until an MRC queued at position \p pos pays,
-//! assuming the queue drains once per block and a block pays up to
-//! \p output_limit MRCs.
+//! \brief What a claim submitted at the reference time would do, consensus-wise.
 //!
-//! A floor, not a promise: a block pays only the MRCs its staker selects by fee
-//! rate that pass its own checks, so a request fee under the queue's pay-limit
-//! fee may wait for the queue to shorten rather than pay in the computed blocks.
+//! Three zones, from the two separate consensus rules: mempool acceptance
+//! rejects a claim whose payment interval is under half the zero-payout
+//! interval; inside the full interval, ComputeMRCFee takes the whole accrual
+//! as the fee, so an accepted claim nets nothing. Only past the full interval
+//! does a claim pay a positive amount.
 //!
-//! \param pos: The request's 0-based queue position (the entries ahead of it);
-//! a negative \p pos counts as 0.
-//! \param output_limit: The most MRC outputs a block may pay; below 1 counts
-//! as 1.
-//! \param target_spacing: Mean seconds per block; 0 or negative gives 0.
+enum class MRCSubmitZone : int8_t {
+    UNKNOWN = 0,      //!< No accrual account entry: no zone derivable here.
+    REJECTED = 1,     //!< Interval under half: the network would not accept.
+    ZERO_PAYOUT = 2,  //!< Accepted, but the fee takes the whole accrual.
+    PAYABLE = 3,      //!< A positive net payout.
+};
+
 //!
-int64_t MRCQueueEtaSeconds(int pos, int output_limit, int64_t target_spacing);
+//! \brief The zone a claim submitted at \p reference_time falls into.
+//!
+//! \param last_reward_time, reference_time, zero_payment_interval: as in
+//! MRCSecondsUntilPayable. A reference before the last reward (block-time
+//! skew) is an interval of 0: rejected.
+//!
+MRCSubmitZone MRCGetSubmitZone(int64_t last_reward_time, int64_t reference_time,
+                               int64_t zero_payment_interval);
 
 } // namespace GRC
 

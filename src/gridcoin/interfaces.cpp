@@ -126,18 +126,22 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
 
     snap.output_limit = static_cast<int>(GetMRCOutputLimit(pindexBest->nVersion, false));
 
-    // Decision-support estimate (#3614): how long a new claim waits before it
-    // pays a positive amount, measured at the tip time. Independent of the
-    // trial: a researcher whose claim errors for a zero accrual still gets the
-    // countdown. No accrual account entry gives no estimate (-1): the fee
-    // formula falls back to the beacon age there, which this ETA does not model.
+    // Decision-support data (#3614): how long before a new claim pays, and
+    // what submitting right now would do, measured at the tip time. A claim
+    // under half the zero-payout interval is rejected by the mempool; inside
+    // the interval the fee takes the whole accrual. No accrual account entry
+    // gives no estimate (-1 / UNKNOWN): the fee formula falls back to the
+    // beacon age there, which this does not model.
     int64_t payout_last_reward_time = 0;
     if (const GRC::CpidOption payout_cpid = GRC::Researcher::Get()->Id().TryCpid()) {
         payout_last_reward_time = GRC::Tally::GetAccount(*payout_cpid).LastRewardTime();
     }
-    snap.payout_eta_seconds = GRC::MRCSecondsUntilPayout(
+    snap.seconds_until_payable = GRC::MRCSecondsUntilPayable(
         payout_last_reward_time, pindexBest->GetBlockTime(),
         Params().GetConsensus().MRCZeroPaymentInterval);
+    snap.submit_zone = static_cast<int8_t>(GRC::MRCGetSubmitZone(
+        payout_last_reward_time, pindexBest->GetBlockTime(),
+        Params().GetConsensus().MRCZeroPaymentInterval));
 
     GRC::MRC mrc;
     CAmount reward = 0;
@@ -222,11 +226,15 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     snap.queue_tail_fee = tail;
     snap.queue_pay_limit_fee = pay_limit;
 
-    // Decision-support estimate (#3614): the floor on how long an MRC at this
-    // request's queue position takes to pay, at the tip's target spacing. See
-    // GRC::MRCQueueEtaSeconds for what the floor does and does not promise.
-    snap.queue_eta_seconds = GRC::MRCQueueEtaSeconds(snap.pos, snap.output_limit,
-                                                     GetTargetSpacing(pindexBest->nHeight));
+    // Decision-support data (#3614): whether this request's fee fits the next
+    // block's pay slots. There is no multi-block queue to time — an MRC is
+    // payable only in the block after its anchor and swept when the following
+    // block connects — so the honest datum is fit, not ETA: everything pays
+    // when the queue is at or under the limit, otherwise the fee must reach
+    // the pay-limit fee. Approximate by raw-fee order; stakers select by fee
+    // rate (miner.cpp) and may include less than the limit.
+    snap.within_pay_window = snap.queue_length <= snap.output_limit
+                          || mrc.m_fee >= pay_limit;
 
     return snap;
 }

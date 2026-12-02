@@ -17,7 +17,7 @@ class MRCModelTests : public QObject
 private slots:
     void mrc_model_takes_no_core_call_on_a_push();
     void mrc_model_shows_out_of_sync_while_absent();
-    void the_eta_getters_carry_the_pushed_estimates();
+    void the_timing_getters_carry_the_pushed_data();
     void fee_boost_quote_latest_answer_wins();
     void a_push_with_an_unchanged_mrc_part_does_not_requote();
     void fresh_terms_survive_an_unchanged_push();
