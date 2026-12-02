@@ -30,6 +30,7 @@ MRCModel::MRCModel(interfaces::MRC& mrc, interfaces::GuiState& gui_state, Wallet
                    ClientModel *client_model, ResearcherModel *researcher_model, QObject *parent)
     : QObject(parent)
     , m_mrc(mrc)
+    , m_foundation_address(mrc.foundationAddress())
     , m_gui_state(gui_state)
     , m_cache(client_model ? client_model->guiState() : nullptr)
     , m_wallet_model(wallet_model)

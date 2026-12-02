@@ -10,6 +10,7 @@
 #include "bitcoinguitests.h"
 #include "clientmodeltests.h"
 #include "mrcmodeltests.h"
+#include "mrctabtests.h"
 #include "pushedstatetests.h"
 #include "overviewtxmodeltests.h"
 #include "escapetests.h"
@@ -298,6 +299,10 @@ int main(int argc, char *argv[])
 
     SplashScreenTests test28;
     if (QTest::qExec(&test28) != 0)
+        fInvalid = true;
+
+    MrcTabTests test29;
+    if (QTest::qExec(&test29) != 0)
         fInvalid = true;
 
     return fInvalid;

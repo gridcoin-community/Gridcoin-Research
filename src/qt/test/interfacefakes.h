@@ -259,6 +259,10 @@ public:
 
     bool isOutOfSync() override { return false; }
 
+    // The Foundation address is a constant a front end may cache; canned so a
+    // test can drive the MRC history component match deterministically.
+    std::string foundationAddress() override { return std::string(); }
+
     std::unique_ptr<interfaces::Handler> handleMRCChanged(interfaces::MRCChangedFn /*fn*/) override
     {
         return interfaces::MakeCleanupHandler([] {});

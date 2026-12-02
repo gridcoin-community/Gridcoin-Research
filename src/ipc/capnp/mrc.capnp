@@ -26,6 +26,7 @@ interface MRC $Proxy.wrap("interfaces::MRC") {
     isOutOfSync @3 (context :Proxy.Context) -> (result :Bool);
     handleMRCChanged @4 (context :Proxy.Context, callback :Node.VoidCallback) -> (result :Handler.Handler);
     submitConfirmed @5 (context :Proxy.Context, feeBoost :Int64, walletLocked :Bool, confirmedFee :Int64, confirmedNet :Int64) -> (result :MRCSubmitResult);
+    foundationAddress @6 (context :Proxy.Context) -> (result :Text);
 }
 
 struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {

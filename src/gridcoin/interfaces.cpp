@@ -330,6 +330,14 @@ public:
         return OutOfSyncByAge();
     }
 
+    std::string foundationAddress() override
+    {
+        // A runtime chain constant chosen by consensus (validation.cpp); the
+        // testnet/regtest branch there returns the test address, so the string
+        // always decodes on the chain this node is on.
+        return EncodeDestination(FoundationSideStakeAddress());
+    }
+
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
     {
         return MakeSignalHandler(uiInterface.MRCChanged_connect(interfaces::ForwardNotify(std::move(fn))));

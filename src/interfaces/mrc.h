@@ -164,6 +164,15 @@ public:
     //! so it never reports VALID while the node has aged out of sync.
     virtual bool isOutOfSync() = 0;
 
+    //! The Foundation side-stake address string (EncodeDestination of
+    //! FoundationSideStakeAddress()) that each block pays the aggregate MRC
+    //! foundation fee to (the mrc_foundation_fees figure of
+    //! src/rpc/blockchain.cpp). A runtime chain constant, so a GUI front end
+    //! can read it once: the MRC tab matches it against the wallet's own stake
+    //! records to disambiguate the foundation output when it derives the
+    //! staker fee share for the history component lines.
+    virtual std::string foundationAddress() = 0;
+
     //! Subscribe to the node's MRCChanged notification (the mempool MRC set
     //! changed) — the GUI re-snapshots on it.
     virtual std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) = 0;
