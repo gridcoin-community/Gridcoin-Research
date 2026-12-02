@@ -412,7 +412,14 @@ bool SameMRCPart(const interfaces::MRCSnapshot& a, const interfaces::MRCSnapshot
         && a.queue_head_fee == b.queue_head_fee
         && a.queue_tail_fee == b.queue_tail_fee
         && a.queue_pay_limit_fee == b.queue_pay_limit_fee
-        && a.mature_balance == b.mature_balance;
+        && a.mature_balance == b.mature_balance
+        // The claim-timing figures are chain facts like the rest: a push that
+        // moves the countdown or crosses a zone boundary is a change, and the
+        // page rows must follow it. Without these the zone text and countdown
+        // would stand frozen while only they moved.
+        && a.seconds_until_payable == b.seconds_until_payable
+        && a.submit_zone == b.submit_zone
+        && a.within_pay_window == b.within_pay_window;
 }
 } // anonymous namespace
 
