@@ -431,6 +431,12 @@ void MRCModel::takePushedState(bool force)
 
     const interfaces::GuiStateSnapshot& pushed = m_cache->snapshot();
 
+    // The stake estimate travels in the same push as the MRC part but is not
+    // part of the MRC-changed gate: refresh it every push so the claim page's
+    // wait comparison stays current.
+    m_has_etts = pushed.has_etts;
+    m_etts_seconds = pushed.etts_seconds;
+
     // The node pushes about every eight seconds whether or not the MRC part
     // changed. When it did not, the figures on the page, a quote in flight and
     // the fresh terms of a refused submit all stand: only the rest of the model

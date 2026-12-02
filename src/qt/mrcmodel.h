@@ -115,6 +115,16 @@ public:
     //! approximation of what stakers decide by fee rate. Pass-through, so it
     //! costs no core read.
     bool isMRCWithinPayWindow() const { return m_snap.within_pay_window; }
+
+    //! The wallet's own estimated time to stake (63.2 % confidence), from the
+    //! pushed GuiStateSnapshot; false with no estimate (miner not staking or
+    //! weight too small). Pairs with the MRC countdown for the claim page's
+    //! wait comparison. Pass-through, so it costs no core read.
+    bool hasEstimatedTimeToStake() const { return m_has_etts; }
+
+    //! \\brief getEstimatedTimeToStakeSeconds: valid only when
+    //! hasEstimatedTimeToStake().
+    double getEstimatedTimeToStakeSeconds() const { return m_etts_seconds; }
     bool isMRCError(MRCRequestStatus& s, QString& e);
     MRCRequestStatus getMRCRequestStatus() const { return m_mrc_status; }
 
@@ -197,6 +207,11 @@ private:
 
     //! The figures being classified: the pushed ones, or the latest quote's.
     interfaces::MRCSnapshot m_snap;
+
+    //! Carried from the pushed GuiStateSnapshot beside the MRC part: the
+    //! wallet's stake estimate for the claim page's wait comparison.
+    bool m_has_etts = false;
+    double m_etts_seconds = 0;
     //! False while the core has pushed no MRC state (out of sync, or not yet).
     bool m_snap_present;
 

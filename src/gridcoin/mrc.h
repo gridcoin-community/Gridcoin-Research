@@ -15,6 +15,7 @@
 #include "sync.h"
 #include "uint256.h"
 
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <stdexcept>
