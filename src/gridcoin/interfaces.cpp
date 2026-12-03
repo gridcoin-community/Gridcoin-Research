@@ -44,6 +44,7 @@
 #include "chain.h"
 #include "net_processing.h"
 #include "node/access_policy.h"
+#include "node/blockstorage.h"
 #include "node/psgt_pool.h"
 #include "node/ui_interface.h"
 #include "psgt.h"
@@ -349,13 +350,14 @@ public:
             return split;
         }
 
-        const CBlockIndex* pindex = LookupBlockIndex(hashBlock);
-        if (!pindex) {
+        const auto it = mapBlockIndex.find(hashBlock);
+        if (it == mapBlockIndex.end()) {
             return split;
         }
+        const CBlockIndex* pindex = it->second;
 
         CBlock block;
-        if (!ReadBlockFromDisk(block, pindex)) {
+        if (!ReadBlockFromDisk(block, pindex, Params().GetConsensus())) {
             return split;
         }
 
