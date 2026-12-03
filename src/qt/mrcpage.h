@@ -104,9 +104,10 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    //! Press positions per watched widget, to tell a click from a selection
-    //! drag; entries live only between press and release.
-    QHash<QWidget*, QPoint> m_press_positions;
+    //! Press positions per watched object (the row entry and its labels), to
+    //! tell a click from a selection drag; entries live only between press
+    //! and release. Keyed as QObject because that is what eventFilter names.
+    QHash<const QObject*, QPoint> m_press_positions;
 
     QString formatDuration(int64_t seconds);
     void clearHistoryRows();
