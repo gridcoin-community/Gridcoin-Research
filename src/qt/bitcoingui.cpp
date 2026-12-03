@@ -265,6 +265,9 @@ BitcoinGUI::BitcoinGUI(QWidget* parent)
     // Clicking on a transaction on the overview page simply sends you to transaction history page
     connect(overviewPage, &OverviewPage::transactionClicked, this, &BitcoinGUI::gotoHistoryPage);
     connect(overviewPage, &OverviewPage::transactionClicked, transactionView, &TransactionView::focusTransaction);
+    // MRC history rows jump to their transaction the same way.
+    connect(mrcPage, &MRCPage::transactionClicked, this, &BitcoinGUI::gotoHistoryPage);
+    connect(mrcPage, &MRCPage::transactionClicked, transactionView, &TransactionView::focusTransaction);
 
     // Clicking on the current poll label on the overview page simply sends you to the voting page
     connect(overviewPage, &OverviewPage::pollLabelClicked, this, &BitcoinGUI::gotoVotingPage);

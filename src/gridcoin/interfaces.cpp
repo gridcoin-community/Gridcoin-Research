@@ -337,7 +337,7 @@ public:
         return OutOfSyncByAge();
     }
 
-    MRCBlockFees getBlockMrcFees(const uint256& txid) override
+    MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout) override
     {
         LOCK(cs_main);
 
@@ -359,12 +359,21 @@ public:
             return split;
         }
 
-        // The same computation getblock performs for its per-block MRC fee
-        // fields (src/rpc/blockchain.cpp): each MRC contract's fee splits into
-        // the foundation share (FoundationSideStakeAllocation = 4/5, integer
-        // floor) and the staker remainder; the net to researchers is each
-        // contract's paid research subsidy less its whole fee.
+        // Each MRC contract's fee splits into the foundation share
+        // (FoundationSideStakeAllocation = 4/5, integer floor) and the staker
+        // remainder; a contract's net to its researcher is the paid research
+        // subsidy less the whole fee. Accumulate the block-wide figures (the
+        // getblock RPC's mrc_foundation_fees / mrc_staker_fees /
+        // mrc_net_paid_to_researchers, src/rpc/blockchain.cpp) while looking
+        // for the contract whose net equals this row's payout: that contract
+        // is what the row's wallet received, so its split — not the aggregate
+        // over every researcher of a multi-claim block — answers for the row.
+        // Two contracts with the same net are the same split, so the first
+        // match is exact either way.
         const Fraction allocation = FoundationSideStakeAllocation();
+
+        MRCBlockFees aggregate;
+        MRCBlockFees claim;
 
         for (const CTransaction& vtx : block.vtx) {
             for (const GRC::Contract& contract : vtx.GetContracts()) {
@@ -377,14 +386,25 @@ public:
                 const CAmount foundation_fee = mrc.m_fee * allocation.GetNumerator()
                                                / allocation.GetDenominator();
 
-                split.foundation_fees += foundation_fee;
-                split.staker_fees += mrc.m_fee - foundation_fee;
-                split.net_paid_to_researchers += mrc.m_research_subsidy - mrc.m_fee;
+                aggregate.foundation_fees += foundation_fee;
+                aggregate.staker_fees += mrc.m_fee - foundation_fee;
+                aggregate.net_paid_to_researchers += mrc.m_research_subsidy - mrc.m_fee;
+
+                if (claim.found) {
+                    continue;
+                }
+
+                if (mrc.m_research_subsidy - mrc.m_fee == payout) {
+                    claim.foundation_fees = foundation_fee;
+                    claim.staker_fees = mrc.m_fee - foundation_fee;
+                    claim.net_paid_to_researchers = payout;
+                    claim.found = true;
+                }
             }
         }
 
-        split.found = true;
-        return split;
+        aggregate.found = true;
+        return claim.found ? claim : aggregate;
     }
 
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
