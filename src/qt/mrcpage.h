@@ -90,8 +90,7 @@ private slots:
 private:
     QString formatDuration(int64_t seconds);
     void clearHistoryRows();
-    void addHistoryRow(const QString& type, const QString& date,
-                       const QString& address, const QString& amount,
+    void addHistoryRow(const QString& header, const QString& address,
                        const QStringList& fee_lines);
 
     MRCModel* m_mrc_model;
