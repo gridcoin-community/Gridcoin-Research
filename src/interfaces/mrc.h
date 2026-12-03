@@ -158,12 +158,16 @@ struct MRCSubmitResult
     CAmount fresh_reward = 0;
 };
 
-//! Block-level MRC fee split of the block that paid the MRCs a transaction
-//! is part of, computed node-side from the block's MRC contracts so the
-//! figures equal the getblock RPC's mrc_foundation_fees / mrc_staker_fees /
-//! mrc_net_paid_to_researchers for that block (src/rpc/blockchain.cpp). The
-//! split exists for every MRC-paying block regardless of which wallet staked
-//! it, so the GUI needs none of the block's outputs in its own records.
+//! The MRC fee split attributed to one payout, computed node-side from the
+//! block's MRC contracts: the contract whose net (research subsidy less fee)
+//! equals the given payout supplies the numbers, so a wallet that received
+//! one claim's payout of a multi-claim block sees that claim's fee split,
+//! not the block's aggregate over every researcher. With no contract matching
+//! the payout the block-wide aggregate is returned — the getblock RPC's
+//! mrc_foundation_fees / mrc_staker_fees / mrc_net_paid_to_researchers for
+//! the block (src/rpc/blockchain.cpp). The split exists for every MRC-paying
+//! block regardless of which wallet staked it, so the GUI needs none of the
+//! block's outputs in its own records.
 struct MRCBlockFees
 {
     //! True when the transaction resolved to a block; the fields below are
@@ -223,10 +227,12 @@ public:
     virtual bool isOutOfSync() = 0;
 
     //! LOCAL ONLY like bindConnectionScope (no capnp ordinal, so no peer can
-    //! call it): resolve \p txid to its block and return that block's
-    //! aggregate MRC fee split. The IPC proxy keeps this default, which
-    //! reports found = false, so a multiprocess GUI shows N/A.
-    virtual MRCBlockFees getBlockMrcFees(const uint256& txid)
+    //! call it): resolve \p txid to its block and return the MRC fee split of
+    //! the contract paying \p payout (net = subsidy - fee) in that block,
+    //! falling back to the block-wide aggregate when no contract matches.
+    //! The IPC proxy keeps this default, which reports found = false, so a
+    //! multiprocess GUI shows N/A.
+    virtual MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout)
     {
         return MRCBlockFees();
     }

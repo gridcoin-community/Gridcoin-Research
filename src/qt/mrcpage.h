@@ -7,8 +7,11 @@
 
 #include "amount.h"
 #include "interfaces/wallet_tx_channel.h"
+#include "uint256.h"
 
+#include <QHash>
 #include <QStringList>
+#include <QPoint>
 #include <QWidget>
 
 #include <vector>
@@ -87,11 +90,28 @@ private slots:
     //! The display unit changed: the money figures render through it.
     void displayUnitChanged(int unit);
 
+signals:
+    //! Mirrors OverviewPage::transactionClicked: clicking a history row (a
+    //! press and release with no drag between) asks the main window to show
+    //! the history tab and focus that transaction's row, exactly as a click
+    //! on the overview's Recent Transactions does.
+    void transactionClicked(const uint256& hash);
+
+protected:
+    //! Watches the history rows' widgets for click-without-drag, which emits
+    //! transactionClicked. Text selection (press-drag-release) is deliberately
+    //! not a click.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
+    //! Press positions per watched widget, to tell a click from a selection
+    //! drag; entries live only between press and release.
+    QHash<QWidget*, QPoint> m_press_positions;
+
     QString formatDuration(int64_t seconds);
     void clearHistoryRows();
     void addHistoryRow(const QString& header, const QString& address,
-                       const QStringList& fee_lines);
+                       const QStringList& fee_lines, const uint256& txid);
 
     MRCModel* m_mrc_model;
 
