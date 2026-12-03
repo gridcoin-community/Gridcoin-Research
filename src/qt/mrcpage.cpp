@@ -733,7 +733,8 @@ void MRCPage::rebuildHistory()
             // Memoized per block AND payout: the figures belong to the
             // contract paying this row's payout, not to the block alone.
             const CAmount row_payout = sent ? record.debit : record.credit;
-            const std::string fee_key = record.hash.GetHex() + ":" + std::to_string(row_payout);
+            const std::string fee_key = record.hash.GetHex() + ":"
+                + QString::number(static_cast<qlonglong>(row_payout)).toStdString();
             auto resolved = fees_by_tx.find(fee_key);
             if (resolved == fees_by_tx.end()) {
                 resolved = fees_by_tx.emplace(fee_key,
