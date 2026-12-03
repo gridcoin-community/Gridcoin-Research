@@ -34,6 +34,7 @@ class ReceiveCoinsPage;
 class SendCoinsDialog;
 class VotingPage;
 class PSGTPoolPage;
+class MRCPage;
 class SignVerifyMessageDialog;
 class MultisignPSGTDialog;
 class Notificator;
@@ -233,6 +234,7 @@ private:
     OverviewPage *overviewPage;
     FavoritesPage *addressBookPage;
     ReceiveCoinsPage *receiveCoinsPage;
+    MRCPage *mrcPage;
     SendCoinsDialog *sendCoinsPage;
     TransactionView *transactionView;
     VotingPage *votingPage;
@@ -290,6 +292,7 @@ private:
     QAction *verifyMessageAction;
     QAction *aboutAction;
     QAction *receiveCoinsAction;
+    QAction *mrcAction;
     QAction *researcherAction;
     QAction *optionsAction;
     QAction *openConfigAction;
@@ -387,6 +390,8 @@ private slots:
     void gotoAddressBookPage();
     /** Switch to receive coins page */
     void gotoReceiveCoinsPage();
+    /** Switch to the MRC page (claim status, pay-vs-stake timing, claim history) */
+    void gotoMRCPage();
     /** Switch to send coins page */
     void gotoSendCoinsPage();
     /** Switch to voting page */
