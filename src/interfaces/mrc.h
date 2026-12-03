@@ -8,6 +8,7 @@
 #include "interfaces/marshal.h"
 
 #include "amount.h"
+#include "uint256.h"
 
 #include <cstdint>
 #include <functional>
@@ -157,6 +158,23 @@ struct MRCSubmitResult
     CAmount fresh_reward = 0;
 };
 
+//! Block-level MRC fee split of the block that paid the MRCs a transaction
+//! is part of, computed node-side from the block's MRC contracts so the
+//! figures equal the getblock RPC's mrc_foundation_fees / mrc_staker_fees /
+//! mrc_net_paid_to_researchers for that block (src/rpc/blockchain.cpp). The
+//! split exists for every MRC-paying block regardless of which wallet staked
+//! it, so the GUI needs none of the block's outputs in its own records.
+struct MRCBlockFees
+{
+    //! True when the transaction resolved to a block; the fields below are
+    //! meaningless when it did not (the caller shows N/A).
+    bool found = false;
+
+    CAmount foundation_fees = 0;
+    CAmount staker_fees = 0;
+    CAmount net_paid_to_researchers = 0;
+};
+
 //! Called when the node's pending-MRC set changes (uiInterface.MRCChanged).
 using MRCChangedFn = std::function<void()>;
 
@@ -203,6 +221,15 @@ public:
     //! block or MRCChanged event: the GUI's status display queries it on demand
     //! so it never reports VALID while the node has aged out of sync.
     virtual bool isOutOfSync() = 0;
+
+    //! LOCAL ONLY like bindConnectionScope (no capnp ordinal, so no peer can
+    //! call it): resolve \p txid to its block and return that block's
+    //! aggregate MRC fee split. The IPC proxy keeps this default, which
+    //! reports found = false, so a multiprocess GUI shows N/A.
+    virtual MRCBlockFees getBlockMrcFees(const uint256& txid)
+    {
+        return MRCBlockFees();
+    }
 
     //! Subscribe to the node's MRCChanged notification (the mempool MRC set
     //! changed) — the GUI re-snapshots on it.
