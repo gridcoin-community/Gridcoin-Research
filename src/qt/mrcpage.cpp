@@ -37,6 +37,21 @@
 
 namespace {
 
+// Every text label on this page is mouse-selectable so values (addresses,
+// fees, durations) can be copied. Captions included: partial selection
+// within one label works, which is the QLabel granularity offered.
+QLabel* selectable_label(const QString& text = QString())
+{
+    QLabel* label = new QLabel(text);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    return label;
+}
+
+} // namespace
+
+
+namespace {
+
 //! Rows read from the VIEW_MRC cursor per getRows call while rebuilding the
 //! history rail. The cursor carries every stake output and claim request, so
 //! MRC rows are sparse in it; the page reads newest-first and stops at the
@@ -82,8 +97,8 @@ MRCPage::MRCPage(QWidget* parent)
 
     int row = 0;
     auto add_row = [&rows, &row](const QString& caption, QLabel*& value_label) {
-        rows->addWidget(new QLabel(caption), row, 0);
-        value_label = new QLabel;
+        rows->addWidget(selectable_label(caption), row, 0);
+        value_label = selectable_label();
         value_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         value_label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         rows->addWidget(value_label, row, 1);
@@ -97,9 +112,9 @@ MRCPage::MRCPage(QWidget* parent)
     add_row(tr("MRC Fee @ Tail of Queue"), m_tail_fee_value);
     // The position row keeps its caption label around (m_position_caption):
     // the caption text itself changes with the request state, as in the dialog.
-    m_position_caption = new QLabel(tr("Your Projected MRC Request Position in Queue"));
+    m_position_caption = selectable_label(tr("Your Projected MRC Request Position in Queue"));
     rows->addWidget(m_position_caption, row, 0);
-    m_position_value = new QLabel;
+    m_position_value = selectable_label();
     m_position_value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     rows->addWidget(m_position_value, row, 1);
     ++row;
@@ -117,8 +132,8 @@ MRCPage::MRCPage(QWidget* parent)
     compare->setContentsMargins(0, 8, 0, 0);
 
     QVBoxLayout* claim_column = new QVBoxLayout();
-    claim_column->addWidget(new QLabel(tr("Time until a claim pays a positive amount")));
-    m_payable_value = new QLabel(tr("N/A"));
+    claim_column->addWidget(selectable_label(tr("Time until a claim pays a positive amount")));
+    m_payable_value = selectable_label(tr("N/A"));
     {
         QFont big = m_payable_value->font();
         big.setPointSizeF(big.pointSizeF() * 1.4);
@@ -134,8 +149,8 @@ MRCPage::MRCPage(QWidget* parent)
     compare->addWidget(divider);
 
     QVBoxLayout* stake_column = new QVBoxLayout();
-    stake_column->addWidget(new QLabel(tr("Estimated time to stake (63% chance)")));
-    m_stake_eta_value = new QLabel(tr("No estimate"));
+    stake_column->addWidget(selectable_label(tr("Estimated time to stake (63% chance)")));
+    m_stake_eta_value = selectable_label(tr("No estimate"));
     {
         QFont big = m_stake_eta_value->font();
         big.setPointSizeF(big.pointSizeF() * 1.4);
@@ -151,7 +166,7 @@ MRCPage::MRCPage(QWidget* parent)
 
     QHBoxLayout* buttons = new QHBoxLayout();
     buttons->setContentsMargins(0, 8, 0, 0);
-    buttons->addWidget(new QLabel(tr("MRC Fee Boost")));
+    buttons->addWidget(selectable_label(tr("MRC Fee Boost")));
 
     m_fee_boost_field = new BitcoinAmountField;
     m_fee_boost_field->setValue(0);
@@ -167,7 +182,7 @@ MRCPage::MRCPage(QWidget* parent)
     // The blocking-condition marker, mirroring the dialog's ErrorIconLabel:
     // visible while the model reports an error or a refused submit left a
     // notice, with the reason as the tooltip.
-    m_warning_icon = new QLabel;
+    m_warning_icon = selectable_label();
     m_warning_icon->setPixmap(GRC::ScaleIcon(this, ":/icons/warning", 16));
     m_warning_icon->hide();
     buttons->addWidget(m_warning_icon);
@@ -568,10 +583,10 @@ void MRCPage::addHistoryRow(const QString& type, const QString& date,
     box->setContentsMargins(6, 4, 6, 4);
 
     QHBoxLayout* line = new QHBoxLayout();
-    QLabel* type_label = new QLabel(type);
+    QLabel* type_label = selectable_label(type);
     line->addWidget(type_label);
     line->addStretch(1);
-    QLabel* amount_label = new QLabel(amount);
+    QLabel* amount_label = selectable_label(amount);
     amount_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     line->addWidget(amount_label);
     box->addLayout(line);
@@ -580,13 +595,13 @@ void MRCPage::addHistoryRow(const QString& type, const QString& date,
     if (!address.isEmpty()) {
         when += QString(" \u00b7 ") + address;
     }
-    QLabel* when_label = new QLabel(when);
+    QLabel* when_label = selectable_label(when);
     when_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     when_label->setWordWrap(true);
     box->addWidget(when_label);
 
     if (!components.isEmpty()) {
-        QLabel* components_label = new QLabel(components);
+        QLabel* components_label = selectable_label(components);
         components_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         components_label->setWordWrap(true);
         box->addWidget(components_label);
