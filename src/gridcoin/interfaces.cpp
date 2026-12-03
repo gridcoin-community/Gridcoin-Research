@@ -337,6 +337,56 @@ public:
         return OutOfSyncByAge();
     }
 
+    MRCBlockFees getBlockMrcFees(const uint256& txid) override
+    {
+        LOCK(cs_main);
+
+        MRCBlockFees split;
+
+        CTransaction tx;
+        uint256 hashBlock;
+        if (!GetTransaction(txid, tx, hashBlock) || hashBlock.IsNull()) {
+            return split;
+        }
+
+        const CBlockIndex* pindex = LookupBlockIndex(hashBlock);
+        if (!pindex) {
+            return split;
+        }
+
+        CBlock block;
+        if (!ReadBlockFromDisk(block, pindex)) {
+            return split;
+        }
+
+        // The same computation getblock performs for its per-block MRC fee
+        // fields (src/rpc/blockchain.cpp): each MRC contract's fee splits into
+        // the foundation share (FoundationSideStakeAllocation = 4/5, integer
+        // floor) and the staker remainder; the net to researchers is each
+        // contract's paid research subsidy less its whole fee.
+        const Fraction allocation = FoundationSideStakeAllocation();
+
+        for (const CTransaction& vtx : block.vtx) {
+            for (const GRC::Contract& contract : vtx.GetContracts()) {
+                if (contract.m_type != GRC::ContractType::MRC) {
+                    continue;
+                }
+
+                const GRC::MRC mrc = contract.CopyPayloadAs<GRC::MRC>();
+
+                const CAmount foundation_fee = mrc.m_fee * allocation.GetNumerator()
+                                               / allocation.GetDenominator();
+
+                split.foundation_fees += foundation_fee;
+                split.staker_fees += mrc.m_fee - foundation_fee;
+                split.net_paid_to_researchers += mrc.m_research_subsidy - mrc.m_fee;
+            }
+        }
+
+        split.found = true;
+        return split;
+    }
+
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
     {
         return MakeSignalHandler(uiInterface.MRCChanged_connect(interfaces::ForwardNotify(std::move(fn))));
