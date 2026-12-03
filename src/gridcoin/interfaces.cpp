@@ -30,6 +30,7 @@
 #include "gridcoin/staking/status.h"
 #include "gridcoin/superblock.h"
 #include "gridcoin/support/xml.h"
+#include "gridcoin/tally.h"
 #include "gridcoin/voting/builders.h"
 #include "gridcoin/voting/filter.h"
 #include "gridcoin/voting/fwd.h"
@@ -82,6 +83,12 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
 {
     interfaces::MRCSnapshot snap;
 
+    // The foundation side-stake address is a network constant: fill it before
+    // any early return, so the GUI's MRC history rail can recognise the
+    // foundation output among the wallet's own records even while the rest of
+    // the snapshot is unpopulated (out of sync, version gate, no beacon).
+    snap.foundation_address = EncodeDestination(FoundationSideStakeAddress());
+
     // Defensive: before the chain tip exists, present as out-of-sync rather
     // than dereferencing a null tip. In practice the GUI models are built
     // well past genesis load, so pindexBest is set.
@@ -123,6 +130,23 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     }
 
     snap.output_limit = static_cast<int>(GetMRCOutputLimit(pindexBest->nVersion, false));
+
+    // Decision-support data (#3614): how long before a new claim pays, and
+    // what submitting right now would do, measured at the tip time. A claim
+    // under half the zero-payout interval is rejected by the mempool; inside
+    // the interval the fee takes the whole accrual. No accrual account entry
+    // gives no estimate (-1 / UNKNOWN): the fee formula falls back to the
+    // beacon age there, which this does not model.
+    int64_t payout_last_reward_time = 0;
+    if (const GRC::CpidOption payout_cpid = GRC::Researcher::Get()->Id().TryCpid()) {
+        payout_last_reward_time = GRC::Tally::GetAccount(*payout_cpid).LastRewardTime();
+    }
+    snap.seconds_until_payable = GRC::MRCSecondsUntilPayable(
+        payout_last_reward_time, pindexBest->GetBlockTime(),
+        Params().GetConsensus().MRCZeroPaymentInterval);
+    snap.submit_zone = static_cast<int8_t>(GRC::MRCGetSubmitZone(
+        payout_last_reward_time, pindexBest->GetBlockTime(),
+        Params().GetConsensus().MRCZeroPaymentInterval));
 
     GRC::MRC mrc;
     CAmount reward = 0;
@@ -182,6 +206,16 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     snap.queue_head_fee = queue_pos.head_fee;
     snap.queue_tail_fee = queue_pos.tail_fee;
     snap.queue_pay_limit_fee = queue_pos.pay_limit_fee;
+
+    // Decision-support data (#3614): whether this request's fee fits the next
+    // block's pay slots. There is no multi-block queue to time — an MRC is
+    // payable only in the block after its anchor and swept when the following
+    // block connects — so the honest datum is fit, not ETA: everything pays
+    // when the queue is at or under the limit, otherwise the fee must reach
+    // the pay-limit fee. Approximate by raw-fee order; stakers select by fee
+    // rate (miner.cpp) and may include less than the limit.
+    snap.within_pay_window = snap.queue_length <= snap.output_limit
+                          || mrc.m_fee >= pay_limit;
 
     return snap;
 }

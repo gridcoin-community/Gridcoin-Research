@@ -100,6 +100,37 @@ public:
     CAmount getMRCReward();
     int getMRCOutputLimit();
     ModelStatus getMRCModelStatus();
+
+    //! Seconds until a new claim pays a positive amount; -1 when no estimate
+    //! is possible. Pass-through of the snapshot's seconds_until_payable, so
+    //! it costs no core read.
+    int64_t getMRCSecondsUntilPayable() const { return m_snap.seconds_until_payable; }
+
+    //! What submitting now would do, consensus-wise: the snapshot's
+    //! MRCSubmitZone value (0 unknown, 1 rejected, 2 zero-payout, 3 payable).
+    //! Pass-through, so it costs no core read.
+    int8_t getMRCSubmitZone() const { return m_snap.submit_zone; }
+
+    //! Whether the current fee fits the next block's pay slots; a raw-fee
+    //! approximation of what stakers decide by fee rate. Pass-through, so it
+    //! costs no core read.
+    bool isMRCWithinPayWindow() const { return m_snap.within_pay_window; }
+
+    //! The wallet's own estimated time to stake (63.2 % confidence), from the
+    //! pushed GuiStateSnapshot; false with no estimate (miner not staking or
+    //! weight too small). Pairs with the MRC countdown for the claim page's
+    //! wait comparison. Pass-through, so it costs no core read.
+    bool hasEstimatedTimeToStake() const { return m_has_etts; }
+
+    //! The network's foundation side-stake address (encoded), from the
+    //! snapshot: the address that receives the foundation share of every MRC
+    //! fee, used by the MRC page's history rail to pick the foundation output
+    //! among the wallet's own records. Pass-through, so it costs no core read.
+    QString getFoundationAddress() const { return QString::fromStdString(m_snap.foundation_address); }
+
+    //! \\brief getEstimatedTimeToStakeSeconds: valid only when
+    //! hasEstimatedTimeToStake().
+    double getEstimatedTimeToStakeSeconds() const { return m_etts_seconds; }
     bool isMRCError(MRCRequestStatus& s, QString& e);
     MRCRequestStatus getMRCRequestStatus() const { return m_mrc_status; }
 
@@ -182,6 +213,11 @@ private:
 
     //! The figures being classified: the pushed ones, or the latest quote's.
     interfaces::MRCSnapshot m_snap;
+
+    //! Carried from the pushed GuiStateSnapshot beside the MRC part: the
+    //! wallet's stake estimate for the claim page's wait comparison.
+    bool m_has_etts = false;
+    double m_etts_seconds = 0;
     //! False while the core has pushed no MRC state (out of sync, or not yet).
     bool m_snap_present;
 

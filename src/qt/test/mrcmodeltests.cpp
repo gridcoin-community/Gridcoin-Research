@@ -168,6 +168,89 @@ void MRCModelTests::mrc_model_shows_out_of_sync_while_absent()
     QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
 }
 
+void MRCModelTests::the_timing_getters_carry_the_pushed_data()
+{
+    Fixture f;
+
+    // Figures() carries no timing data, so the DTO defaults stand: no payout
+    // estimate, unknown zone, and no pay window.
+    f.Push(1, Figures(100, 10));
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
+
+    // The node computed the data; the model only carries it along.
+    interfaces::MRCSnapshot timed = Figures(100, 10);
+    timed.seconds_until_payable = 3600;
+    timed.submit_zone = 2; // Zero-payout zone: accepted, fees eat the accrual.
+    timed.within_pay_window = true;
+    f.Push(2, timed);
+
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{3600});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{2});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), true);
+
+    // None of it costs a core read: they are pure pass-throughs of the pushed
+    // snapshot.
+    QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
+
+    // No accrual account entry behind the payout estimate: the node's -1 and
+    // UNKNOWN zone must reach the page untouched, so the page can hide the
+    // countdown rather than show a wrong one.
+    interfaces::MRCSnapshot unknown = Figures(100, 10);
+    unknown.seconds_until_payable = -1;
+    unknown.submit_zone = 0;
+    unknown.within_pay_window = false;
+    f.Push(3, unknown);
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
+
+    // The wallet's stake estimate rides in the same push (GuiStateSnapshot,
+    // not the MRC part) for the page's wait comparison: absent until the
+    // node sends one, and taken away when a push stops carrying it.
+    QVERIFY(!f.model.hasEstimatedTimeToStake());
+
+    interfaces::GuiStateSnapshot with_stake = Pushed(4, Figures(100, 10));
+    with_stake.has_etts = true;
+    with_stake.etts_seconds = 7200.0;
+    f.gui_state.Push(with_stake);
+    QVERIFY(f.model.hasEstimatedTimeToStake());
+    QCOMPARE(f.model.getEstimatedTimeToStakeSeconds(), 7200.0);
+
+    interfaces::GuiStateSnapshot no_stake = Pushed(5, Figures(100, 10));
+    f.gui_state.Push(no_stake);
+    QVERIFY(!f.model.hasEstimatedTimeToStake());
+}
+
+void MRCModelTests::the_timing_rows_render_on_the_page()
+{
+    Fixture f;
+    f.Push(1, Figures(100, 10));
+
+    MRCRequestPage page(nullptr, &f.model);
+
+    // No timing data in the push: the rows say so rather than guess.
+    QCOMPARE(page.findChild<QLabel*>("mrcSubmitZone")->text(), QString("Unknown"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayableIn")->text(), QString("N/A"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayWindow")->text(), QString("No"));
+    QCOMPARE(page.findChild<QLabel*>("mrcStakeEta")->text(), QString("No estimate"));
+
+    interfaces::GuiStateSnapshot timed = Pushed(2, Figures(100, 10));
+    timed.mrc.seconds_until_payable = 3 * 86400 + 2 * 3600;
+    timed.mrc.submit_zone = 3; // Payable.
+    timed.mrc.within_pay_window = true;
+    timed.has_etts = true;
+    timed.etts_seconds = 5 * 3600.0;
+    f.gui_state.Push(timed);
+    Deliver();
+
+    QCOMPARE(page.findChild<QLabel*>("mrcSubmitZone")->text(), QString("Payable"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayableIn")->text(), QString("3 d 2 h"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayWindow")->text(), QString("Yes"));
+    QCOMPARE(page.findChild<QLabel*>("mrcStakeEta")->text(), QString("5 h 0 m"));
+}
+
 void MRCModelTests::fee_boost_quote_latest_answer_wins()
 {
     Fixture f;
