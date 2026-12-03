@@ -242,8 +242,8 @@ void MRCPage::setMRCModel(MRCModel* mrc_model)
 
     updateStatus();
 
-    // The fee components read the snapshot's foundation address, so take a
-    // fresh look at the rail once the model is in hand.
+    // The fee components resolve node-side per block, but the rows come from
+    // the model, so take a fresh look at the rail once the model is in hand.
     if (m_wallet_model) {
         rebuildHistory();
     }
@@ -576,7 +576,7 @@ void MRCPage::clearHistoryRows()
 
 void MRCPage::addHistoryRow(const QString& type, const QString& date,
                             const QString& address, const QString& amount,
-                            const QString& components)
+                            const QStringList& fee_lines)
 {
     QWidget* entry = new QWidget;
     QVBoxLayout* box = new QVBoxLayout(entry);
@@ -600,11 +600,12 @@ void MRCPage::addHistoryRow(const QString& type, const QString& date,
     when_label->setWordWrap(true);
     box->addWidget(when_label);
 
-    if (!components.isEmpty()) {
-        QLabel* components_label = selectable_label(components);
-        components_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        components_label->setWordWrap(true);
-        box->addWidget(components_label);
+    // One line per fee party (Foundation / Staker / Researcher(s)), each its
+    // own selectable label, instead of one long joined line.
+    for (const QString& line : fee_lines) {
+        QLabel* line_label = selectable_label(line);
+        line_label->setWordWrap(true);
+        box->addWidget(line_label);
     }
 
     // Insert above the trailing stretch so the newest entry stays on top.
@@ -635,21 +636,17 @@ void MRCPage::rebuildHistory()
         ? m_wallet_model->getOptionsModel()->getDisplayUnit()
         : BitcoinUnits::BTC;
 
-    // The foundation address is a snapshot constant; without a model or a
-    // snapshot yet there is nothing to match, and the components show N/A.
-    const QString foundation = m_mrc_model ? m_mrc_model->getFoundationAddress() : QString();
-
-    // Index the rows by tx hash so each payment row can find its siblings:
-    // the foundation side stake and the other MRC payments of the same coin
-    // stake. (The cursor's Generated set carries all of them.)
-    std::map<std::string, std::vector<std::size_t>> by_tx;
-    for (std::size_t i = 0; i < records.size(); ++i) {
-        by_tx[records[i].hash.GetHex()].push_back(i);
-    }
+    // The fee components are block-level figures resolved node-side from the
+    // block's MRC contracts (interfaces::MRC::getBlockMrcFees): they equal the
+    // getblock RPC fields for that block and exist for every MRC-paying block,
+    // whichever wallet staked it and whichever outputs this wallet tracks.
+    // Rows of one stake share a block, so memoize per row tx hash.
+    std::map<std::string, interfaces::MRCBlockFees> fees_by_tx;
 
     for (const auto& record : records) {
         QString type;
         bool payment = false;
+        bool sent = false;
 
         if (record.type == TransactionRecord::Generated) {
             if (record.status.generated_type == GRC::MinedType::MRC_RCV) {
@@ -658,6 +655,7 @@ void MRCPage::rebuildHistory()
             } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
                 type = tr("MRC Payment Sent");
                 payment = true;
+                sent = true;
             } else {
                 continue; // an ordinary stake output: not MRC history
             }
@@ -672,84 +670,56 @@ void MRCPage::rebuildHistory()
             address = tr("(n/a)");
         }
 
-        QString components;
+        QStringList fee_lines;
+        CAmount headline = record.credit + record.debit;
 
         if (payment) {
-            // The fee split of this row's own transaction, from the wallet's
-            // records alone:
-            //   - the foundation component is the sibling output paying the
-            //     foundation address (recorded on a stake of this wallet as a
-            //     PoS/PoR side stake SEND record — the address comparison is
-            //     what separates it from any other side stake);
-            //   - with exactly ONE MRC payment output, the total fee is the
-            //     integer f whose foundation share floors to F (floor(4f/5) == F,
-            //     FoundationSideStakeAllocation() = 4/5); the smallest such f,
-            //     ceil(5F/4), is the fee whenever F is not a multiple of 4, and
-            //     this inverse matches the true fee to the satoshi on the
-            //     mainnet stakes checked (F = 26.11607813 -> f = 32.64509767,
-            //     staker 6.52901954; F = 1354.13096324 -> f = 1692.66370405,
-            //     staker 338.53274081). The staker component is f - F;
-            //   - with more than one payment output the same inverse spans the
-            //     block's total fee, not this row's, so the staker component is
-            //     omitted and the two shown figures are block aggregates (the
-            //     foundation output and every payment of the stake).
-            FeeSplit split;
-            split.net = Magnitude(record.credit + record.debit);
-
-            const auto group = by_tx.find(record.hash.GetHex());
-            if (group != by_tx.end()) {
-                std::map<unsigned int, CAmount> payments_by_vout;
-
-                for (std::size_t index : group->second) {
-                    const TransactionRecord& sibling = records[index];
-                    const GRC::MinedType mined = sibling.status.generated_type;
-
-                    if (mined == GRC::MinedType::MRC_RCV || mined == GRC::MinedType::MRC_SEND) {
-                        // Distinct outputs only: a self-paid claim appears as
-                        // both a send and a receive record of one output.
-                        payments_by_vout.emplace(sibling.vout, Magnitude(sibling.credit + sibling.debit));
-                    } else if (!foundation.isEmpty()
-                               && (mined == GRC::MinedType::POS_SIDE_STAKE_SEND
-                                   || mined == GRC::MinedType::POR_SIDE_STAKE_SEND)
-                               && QString::fromStdString(sibling.address) == foundation) {
-                        split.foundation = Magnitude(sibling.credit + sibling.debit);
-                        split.has_foundation = true;
-                    }
-                }
-
-                if (payments_by_vout.size() >= 2) {
-                    split.aggregated = true;
-                    for (const auto& payment_vout : payments_by_vout) {
-                        split.net += payment_vout.second;
-                    }
-                } else if (payments_by_vout.size() == 1 && split.has_foundation) {
-                    // ceil(5F / 4) in integer arithmetic; the magnitudes here
-                    // are far below any overflow risk (5 * 2^48 satoshis is
-                    // still under 2^63).
-                    const CAmount total_fee = (5 * split.foundation + 3) / 4;
-                    split.has_staker = true;
-                    split.staker = total_fee - split.foundation;
-                }
+            // The fee split of this row's block, resolved node-side from the
+            // block's MRC contracts: mrc_foundation_fees and mrc_staker_fees
+            // are every MRC fee of the block split FoundationSideStakeAllocation
+            // (4/5 foundation, remainder staker), exactly as the getblock RPC
+            // computes them, and the net is the paid research subsidy less the
+            // whole fee. Unlike a derivation from the wallet's own records,
+            // this needs none of the block's outputs to belong to this wallet:
+            // a stake by another wallet that paid OUR claim shows the same
+            // figures as getblock, and multi-claim blocks are exact rather
+            // than aggregates.
+            const std::string row_hash = record.hash.GetHex();
+            auto resolved = fees_by_tx.find(row_hash);
+            if (resolved == fees_by_tx.end()) {
+                resolved = fees_by_tx.emplace(row_hash,
+                    m_mrc_model ? m_mrc_model->getBlockMrcFees(record.hash)
+                                : interfaces::MRCBlockFees()).first;
             }
 
-            // The labels are the RPC field names from getblock's MRC output
-            // (src/rpc/blockchain.cpp), as mandated, joined by " · ".
-            QStringList parts;
-            if (!split.aggregated) {
-                parts << QString("mrc_staker_fees %1").arg(
-                    split.has_staker ? BitcoinUnits::format(display_unit, split.staker) : tr("N/A"));
-            }
-            parts << QString("mrc_foundation_fees %1").arg(
-                split.has_foundation ? BitcoinUnits::format(display_unit, split.foundation) : tr("N/A"));
-            parts << QString("mrc_net_paid_to_researchers %1").arg(
-                BitcoinUnits::format(display_unit, split.net));
-            components = parts.join(QString(" \u00b7 "));
+            const interfaces::MRCBlockFees& fees = resolved->second;
+
+            // One line per party the block's MRC money divides between:
+            // Foundation, Staker, and the net paid to researchers — the
+            // getblock-side mrc_foundation_fees, mrc_staker_fees and
+            // mrc_net_paid_to_researchers for the block.
+            const auto figure = [display_unit, &fees](CAmount value) {
+                return fees.found ? BitcoinUnits::format(display_unit, value) : tr("N/A");
+            };
+
+            fee_lines << tr("Foundation %1").arg(figure(fees.foundation_fees))
+                      << tr("Staker %1").arg(figure(fees.staker_fees))
+                      << tr("Researcher(s) %1").arg(figure(fees.net_paid_to_researchers));
+
+            // The headline figure is the MRC money this wallet RECEIVED in
+            // this transaction — never a stake or reward value. A received
+            // row shows the payout credited to the wallet; a row of a stake
+            // this wallet mined shows the staker share of the block's MRC
+            // fees (the payout left the wallet; the fee stayed with it).
+            headline = sent
+                ? (fees.found ? fees.staker_fees : 0)
+                : (record.credit != 0 ? record.credit : record.debit);
         }
 
         addHistoryRow(type,
                       GUIUtil::dateTimeStr(record.time),
                       address,
-                      BitcoinUnits::format(display_unit, record.credit + record.debit),
-                      components);
+                      BitcoinUnits::format(display_unit, headline),
+                      fee_lines);
     }
 }

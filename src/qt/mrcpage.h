@@ -8,6 +8,7 @@
 #include "amount.h"
 #include "interfaces/wallet_tx_channel.h"
 
+#include <QStringList>
 #include <QWidget>
 
 #include <vector>
@@ -34,12 +35,12 @@ namespace interfaces { class WalletTxSource; }
 //! or Close control because this is a tab, not a dialog.
 //!
 //! The right rail registers its own GRC::VIEW_MRC cursor on the wallet
-//! transaction source (stake outputs and claim requests only, newest first),
-//! re-reads it on the cursor's drained events, and derives per-claim fee
-//! components from the payment's sibling records in the same transaction: the
-//! foundation output (recognised by the snapshot's foundation_address), and —
-//! only when the transaction carries exactly one MRC payment output — the
-//! staker share of the total fee. See rebuildHistory() for the arithmetic.
+//! transaction source (stake outputs and claim requests only, newest first)
+//! and re-reads it on the cursor's drained events. Payment rows carry the
+//! block's MRC fee split — Foundation, Staker, and Researcher(s), one line
+//! each — resolved node-side from the block's MRC contracts
+//! (interfaces::MRC::getBlockMrcFees), so the figures match getblock for any
+//! MRC-paying block, not only stakes whose outputs this wallet tracks.
 //!
 class MRCPage : public QWidget
 {
@@ -87,26 +88,11 @@ private slots:
     void displayUnitChanged(int unit);
 
 private:
-    //! The per-payment fee components, in satoshis, as derived from the
-    //! record's own transaction.
-    struct FeeSplit
-    {
-        bool has_foundation = false;
-        CAmount foundation = 0;
-        bool has_staker = false;
-        CAmount staker = 0;
-        CAmount net = 0;
-        //! True when the transaction pays more than one MRC: the fee
-        //! components are then block aggregates and the staker share is not
-        //! attributable to this row, so it is omitted.
-        bool aggregated = false;
-    };
-
     QString formatDuration(int64_t seconds);
     void clearHistoryRows();
     void addHistoryRow(const QString& type, const QString& date,
                        const QString& address, const QString& amount,
-                       const QString& components);
+                       const QStringList& fee_lines);
 
     MRCModel* m_mrc_model;
 

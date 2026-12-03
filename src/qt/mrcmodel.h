@@ -128,6 +128,14 @@ public:
     //! among the wallet's own records. Pass-through, so it costs no core read.
     QString getFoundationAddress() const { return QString::fromStdString(m_snap.foundation_address); }
 
+    //! Block-level MRC fee split of the block containing \p txid, resolved
+    //! node-side (interfaces::MRC::getBlockMrcFees): one tx lookup plus one
+    //! block read from disk, cheap enough for the history rebuild.
+    interfaces::MRCBlockFees getBlockMrcFees(const uint256& txid) const
+    {
+        return m_mrc.getBlockMrcFees(txid);
+    }
+
     //! \\brief getEstimatedTimeToStakeSeconds: valid only when
     //! hasEstimatedTimeToStake().
     double getEstimatedTimeToStakeSeconds() const { return m_etts_seconds; }
