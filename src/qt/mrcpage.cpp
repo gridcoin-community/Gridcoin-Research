@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <variant>
@@ -574,36 +575,27 @@ void MRCPage::clearHistoryRows()
     }
 }
 
-void MRCPage::addHistoryRow(const QString& type, const QString& date,
-                            const QString& address, const QString& amount,
+void MRCPage::addHistoryRow(const QString& header, const QString& address,
                             const QStringList& fee_lines)
 {
     QWidget* entry = new QWidget;
     QVBoxLayout* box = new QVBoxLayout(entry);
     box->setContentsMargins(6, 4, 6, 4);
 
-    QHBoxLayout* line = new QHBoxLayout();
-    QLabel* type_label = selectable_label(type);
-    line->addWidget(type_label);
-    line->addStretch(1);
-    QLabel* amount_label = selectable_label(amount);
-    amount_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    line->addWidget(amount_label);
-    box->addLayout(line);
+    // Header: "MRC Received <date>: <amount>" (or the Sent / Request
+    // variants), one flow, then the address, then one line per fee party.
+    QLabel* header_label = selectable_label(header);
+    header_label->setWordWrap(true);
+    box->addWidget(header_label);
 
-    QString when = date;
     if (!address.isEmpty()) {
-        when += QString(" \u00b7 ") + address;
+        QLabel* address_label = selectable_label(address);
+        address_label->setWordWrap(true);
+        box->addWidget(address_label);
     }
-    QLabel* when_label = selectable_label(when);
-    when_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    when_label->setWordWrap(true);
-    box->addWidget(when_label);
 
-    // One line per fee party (Foundation / Staker / Researcher(s)), each its
-    // own selectable label, instead of one long joined line.
-    for (const QString& line : fee_lines) {
-        QLabel* line_label = selectable_label(line);
+    for (const QString& fee_line : fee_lines) {
+        QLabel* line_label = selectable_label(fee_line);
         line_label->setWordWrap(true);
         box->addWidget(line_label);
     }
@@ -643,6 +635,17 @@ void MRCPage::rebuildHistory()
     // Rows of one stake share a block, so memoize per row tx hash.
     std::map<std::string, interfaces::MRCBlockFees> fees_by_tx;
 
+    // A claim paid by this wallet's own stake lands as both a send record
+    // and a receive record of the one output. The receive record is the
+    // truth of what the wallet kept, so the send twin is dropped.
+    std::set<std::string> selfpaid;
+    for (const auto& r : records) {
+        if (r.type == TransactionRecord::Generated
+            && r.status.generated_type == GRC::MinedType::MRC_RCV) {
+            selfpaid.insert(r.hash.GetHex() + r.address);
+        }
+    }
+
     for (const auto& record : records) {
         QString type;
         bool payment = false;
@@ -650,12 +653,16 @@ void MRCPage::rebuildHistory()
 
         if (record.type == TransactionRecord::Generated) {
             if (record.status.generated_type == GRC::MinedType::MRC_RCV) {
-                type = tr("MRC Payment Received");
+                type = tr("MRC Received");
                 payment = true;
             } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
-                type = tr("MRC Payment Sent");
+                type = tr("MRC Sent");
                 payment = true;
                 sent = true;
+
+                if (selfpaid.count(record.hash.GetHex() + record.address)) {
+                    continue; // self-paid claim: the receive row covers it
+                }
             } else {
                 continue; // an ordinary stake output: not MRC history
             }
@@ -716,10 +723,9 @@ void MRCPage::rebuildHistory()
                 : (record.credit != 0 ? record.credit : record.debit);
         }
 
-        addHistoryRow(type,
-                      GUIUtil::dateTimeStr(record.time),
-                      address,
-                      BitcoinUnits::format(display_unit, headline),
-                      fee_lines);
+        const QString header = type + QString(" ") + GUIUtil::dateTimeStr(record.time)
+                             + QString(": ") + BitcoinUnits::format(display_unit, headline);
+
+        addHistoryRow(header, address, fee_lines);
     }
 }
