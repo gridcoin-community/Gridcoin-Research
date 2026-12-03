@@ -278,6 +278,32 @@ void MRCRequestPage::updateMRCStatus()
         ui->mrcNetPayout->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCNetPayout()));
     }
 
+    // Claim and stake timing (#3614): consensus facts side by side, no
+    // verdicts. The zone encodings mirror GRC::MRCSubmitZone across the
+    // interfaces seam; src/test/gridcoin/mrc_tests.cpp pins the core side and
+    // src/qt/test/mrcmodeltests.cpp pins the pass-through.
+    static constexpr int8_t kZoneRejected = 1;
+    static constexpr int8_t kZoneZeroPayout = 2;
+    static constexpr int8_t kZonePayable = 3;
+
+    QString zone_text = tr("Unknown");
+    switch (m_mrc_model->getMRCSubmitZone()) {
+    case kZoneRejected:   zone_text = tr("Rejected: inside half the cooldown"); break;
+    case kZoneZeroPayout: zone_text = tr("Accepted, but the fee takes the whole accrual"); break;
+    case kZonePayable:    zone_text = tr("Payable"); break;
+    default: break;
+    }
+    ui->mrcSubmitZone->setText(zone_text);
+
+    const int64_t payable_in = m_mrc_model->getMRCSecondsUntilPayable();
+    ui->mrcPayableIn->setText(payable_in >= 0 ? formatDuration(payable_in) : tr("N/A"));
+
+    ui->mrcPayWindow->setText(m_mrc_model->isMRCWithinPayWindow() ? tr("Yes") : tr("No"));
+
+    ui->mrcStakeEta->setText(m_mrc_model->hasEstimatedTimeToStake()
+                                 ? formatDuration(static_cast<int64_t>(m_mrc_model->getEstimatedTimeToStakeSeconds()))
+                                 : tr("No estimate"));
+
     const QString notice = m_mrc_model->getSubmitNotice();
 
     if (!notice.isEmpty()) {
@@ -339,6 +365,17 @@ void MRCRequestPage::showMRCStatus(const MRCModel::ModelStatus& status) {
         return;
     }
     assert(false);
+}
+
+QString MRCRequestPage::formatDuration(int64_t seconds)
+{
+    const int64_t days = seconds / 86400;
+    const int64_t hours = (seconds % 86400) / 3600;
+    const int64_t minutes = (seconds % 3600) / 60;
+
+    if (days > 0) return tr("%1 d %2 h").arg(days).arg(hours);
+    if (hours > 0) return tr("%1 h %2 m").arg(hours).arg(minutes);
+    return tr("%1 m").arg(minutes);
 }
 
 void MRCRequestPage::submitMRC()
