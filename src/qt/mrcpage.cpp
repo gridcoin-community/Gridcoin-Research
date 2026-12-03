@@ -22,8 +22,11 @@
 #include <QLabel>
 #include <QLayout>
 #include <QPushButton>
+#include <QEvent>
+#include <QMouseEvent>
 #include <QScrollArea>
 #include <QStringList>
+#include <QVariant>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -576,32 +579,68 @@ void MRCPage::clearHistoryRows()
 }
 
 void MRCPage::addHistoryRow(const QString& header, const QString& address,
-                            const QStringList& fee_lines)
+                            const QStringList& fee_lines, const uint256& txid)
 {
     QWidget* entry = new QWidget;
     QVBoxLayout* box = new QVBoxLayout(entry);
     box->setContentsMargins(6, 4, 6, 4);
+
+    // The row carries its txid; a click anywhere on the row (the entry or one
+    // of its labels — labels with TextSelectableByMouse do not propagate
+    // mouse events, so each gets its own filter) jumps the history tab to it.
+    entry->setProperty("mrc_txid", QString::fromStdString(txid.GetHex()));
+    entry->installEventFilter(this);
+    const auto watch = [this](QWidget* w) { w->installEventFilter(this); };
 
     // Header: "MRC Received <date>: <amount>" (or the Sent / Request
     // variants), one flow, then the address, then one line per fee party.
     QLabel* header_label = selectable_label(header);
     header_label->setWordWrap(true);
     box->addWidget(header_label);
+    watch(header_label);
 
     if (!address.isEmpty()) {
         QLabel* address_label = selectable_label(address);
         address_label->setWordWrap(true);
         box->addWidget(address_label);
+        watch(address_label);
     }
 
     for (const QString& fee_line : fee_lines) {
         QLabel* line_label = selectable_label(fee_line);
         line_label->setWordWrap(true);
         box->addWidget(line_label);
+        watch(line_label);
     }
 
     // Insert above the trailing stretch so the newest entry stays on top.
     m_history_layout->insertWidget(m_history_layout->count() - 1, entry);
+}
+
+bool MRCPage::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::MouseButtonPress) {
+        if (auto* mouse = dynamic_cast<QMouseEvent*>(event)) {
+            m_press_positions[watched] = mouse->pos();
+        }
+    } else if (event->type() == QEvent::MouseButtonRelease) {
+        auto* mouse = dynamic_cast<QMouseEvent*>(event);
+        const bool was_pressed = m_press_positions.contains(watched);
+        const QPoint press = m_press_positions.take(watched);
+
+        if (mouse && was_pressed && (mouse->pos() - press).manhattanLength() <= 4) {
+            // Climb to the row widget carrying the txid.
+            for (QWidget* w = qobject_cast<QWidget*>(watched); w; w = w->parentWidget()) {
+                const QVariant txid = w->property("mrc_txid");
+                if (txid.isValid()) {
+                    emit transactionClicked(uint256S(txid.toString().toStdString()));
+                    break;
+                }
+            }
+        }
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 void MRCPage::rebuildHistory()
@@ -681,21 +720,24 @@ void MRCPage::rebuildHistory()
         CAmount headline = record.credit + record.debit;
 
         if (payment) {
-            // The fee split of this row's block, resolved node-side from the
-            // block's MRC contracts: mrc_foundation_fees and mrc_staker_fees
-            // are every MRC fee of the block split FoundationSideStakeAllocation
-            // (4/5 foundation, remainder staker), exactly as the getblock RPC
-            // computes them, and the net is the paid research subsidy less the
-            // whole fee. Unlike a derivation from the wallet's own records,
-            // this needs none of the block's outputs to belong to this wallet:
-            // a stake by another wallet that paid OUR claim shows the same
-            // figures as getblock, and multi-claim blocks are exact rather
-            // than aggregates.
-            const std::string row_hash = record.hash.GetHex();
-            auto resolved = fees_by_tx.find(row_hash);
+            // The fee split of THIS row's claim, resolved node-side from the
+            // block's MRC contract whose net equals the payout this wallet
+            // saw (credit on a received row, debit on a sent one): that
+            // claim's fee split FoundationSideStakeAllocation (4/5
+            // foundation, remainder staker), so a multi-claim block — up to
+            // nine claim slots on mainnet, GetMRCOutputLimit — shows each
+            // wallet only its own claim's figures, never another
+            // researcher's. Only when no contract matches the payout does the
+            // node hand back the block-wide aggregate (the getblock RPC
+            // fields), which on a single-claim block is the same thing.
+            // Memoized per block AND payout: the figures belong to the
+            // contract paying this row's payout, not to the block alone.
+            const CAmount row_payout = sent ? record.debit : record.credit;
+            const std::string fee_key = record.hash.GetHex() + ":" + std::to_string(row_payout);
+            auto resolved = fees_by_tx.find(fee_key);
             if (resolved == fees_by_tx.end()) {
-                resolved = fees_by_tx.emplace(row_hash,
-                    m_mrc_model ? m_mrc_model->getBlockMrcFees(record.hash)
+                resolved = fees_by_tx.emplace(fee_key,
+                    m_mrc_model ? m_mrc_model->getBlockMrcFees(record.hash, row_payout)
                                 : interfaces::MRCBlockFees()).first;
             }
 
@@ -726,6 +768,6 @@ void MRCPage::rebuildHistory()
         const QString header = type + QString(" ") + GUIUtil::dateTimeStr(record.time)
                              + QString(": ") + BitcoinUnits::format(display_unit, headline);
 
-        addHistoryRow(header, address, fee_lines);
+        addHistoryRow(header, address, fee_lines, record.hash);
     }
 }
