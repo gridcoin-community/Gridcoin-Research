@@ -131,9 +131,9 @@ public:
     //! Block-level MRC fee split of the block containing \p txid, resolved
     //! node-side (interfaces::MRC::getBlockMrcFees): one tx lookup plus one
     //! block read from disk, cheap enough for the history rebuild.
-    interfaces::MRCBlockFees getBlockMrcFees(const uint256& txid) const
+    interfaces::MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout) const
     {
-        return m_mrc.getBlockMrcFees(txid);
+        return m_mrc.getBlockMrcFees(txid, payout);
     }
 
     //! \\brief getEstimatedTimeToStakeSeconds: valid only when
