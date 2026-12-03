@@ -197,6 +197,10 @@
       "class": "read_only",
       "effect": "read_only"
     },
+    "MRC.foundationAddress": {
+      "class": "read_only",
+      "effect": "read_only"
+    },
     "MRC.handleMRCChanged": {
       "class": "read_only",
       "effect": "read_only"
