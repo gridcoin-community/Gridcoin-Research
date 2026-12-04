@@ -103,6 +103,10 @@ jobs:
       # empty container, dereferencing an empty optional), which abort on failure.
       # Distribution packaging flags, the Flatpak SDK's among them, commonly set
       # it, so the functional tests run the daemon with it on.
+      #
+      # FUNCTIONAL_TEST_ATTEMPTS=1: no retries. A node an assertion aborts can
+      # fail its test with one of the timeouts test_runner.py retries, and a
+      # retry that passes would hide the abort.
       - name: Configure CMake
         run: |
           cmake -B build \
@@ -111,6 +115,7 @@ jobs:
             -DENABLE_DAEMON=ON \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DCMAKE_CXX_FLAGS="-D_GLIBCXX_ASSERTIONS" \
+            -DFUNCTIONAL_TEST_ATTEMPTS=1 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
