@@ -83,7 +83,7 @@ MRCPage::MRCPage(QWidget* parent)
     // Section headers follow the overview's Recent Transactions treatment
     // (overviewpage.ui / overviewpage.cpp): a plain label scaled to 11 points
     // ruled off by a horizontal line, not a group-box notch title.
-    const auto section_title = [this](const QString& text) {
+    const auto section_title = [](const QString& text) {
         QLabel* title = new QLabel(text);
         GRC::ScaleFontPointSize(title, 11);
         return title;
