@@ -17,7 +17,6 @@
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
@@ -81,13 +80,31 @@ MRCPage::MRCPage(QWidget* parent)
 {
     QHBoxLayout* root = new QHBoxLayout(this);
 
+    // Section headers follow the overview's Recent Transactions treatment
+    // (overviewpage.ui / overviewpage.cpp): a plain label scaled to 11 points
+    // ruled off by a horizontal line, not a group-box notch title.
+    const auto section_title = [this](const QString& text) {
+        QLabel* title = new QLabel(text);
+        GRC::ScaleFontPointSize(title, 11);
+        return title;
+    };
+    const auto header_line = [] {
+        QFrame* line = new QFrame;
+        line->setFrameShape(QFrame::HLine);
+        line->setFrameShadow(QFrame::Sunken);
+        return line;
+    };
+
     // ---- Left panel: Queue & fees ----------------------------------------
 
     QVBoxLayout* left = new QVBoxLayout();
     root->addLayout(left, 3);
 
-    QGroupBox* queue_box = new QGroupBox(tr("Queue & fees"));
-    QVBoxLayout* queue_outer = new QVBoxLayout(queue_box);
+    QWidget* queue_panel = new QWidget;
+    QVBoxLayout* queue_outer = new QVBoxLayout(queue_panel);
+    queue_outer->setContentsMargins(0, 0, 0, 0);
+    queue_outer->addWidget(section_title(tr("Queue & fees")));
+    queue_outer->addWidget(header_line());
 
     QGridLayout* rows = new QGridLayout();
     queue_outer->addLayout(rows);
@@ -187,13 +204,16 @@ MRCPage::MRCPage(QWidget* parent)
     buttons->addStretch(1);
     queue_outer->addLayout(buttons);
 
-    left->addWidget(queue_box);
+    left->addWidget(queue_panel);
     left->addStretch(1);
 
     // ---- Right rail: MRC History ------------------------------------------
 
-    QGroupBox* history_box = new QGroupBox(tr("MRC History"));
-    QVBoxLayout* history_outer = new QVBoxLayout(history_box);
+    QWidget* history_panel = new QWidget;
+    QVBoxLayout* history_outer = new QVBoxLayout(history_panel);
+    history_outer->setContentsMargins(0, 0, 0, 0);
+    history_outer->addWidget(section_title(tr("MRC History")));
+    history_outer->addWidget(header_line());
 
     m_history_scroll = new QScrollArea;
     m_history_scroll->setWidgetResizable(true);
@@ -205,7 +225,7 @@ MRCPage::MRCPage(QWidget* parent)
     m_history_scroll->setWidget(m_history_container);
 
     history_outer->addWidget(m_history_scroll);
-    root->addWidget(history_box, 2);
+    root->addWidget(history_panel, 2);
 
     // ---- Connections -------------------------------------------------------
 
@@ -403,8 +423,14 @@ void MRCPage::updateStatus()
 
     m_pay_window_value->setText(m_mrc_model->isMRCWithinPayWindow() ? tr("Yes") : tr("No"));
 
-    m_stake_eta_value->setText(m_mrc_model->hasEstimatedTimeToStake()
-                                   ? formatDuration(static_cast<int64_t>(m_mrc_model->getEstimatedTimeToStakeSeconds()))
+    // Not actively staking, GetEstimatedTimetoStake returns 0 by design; a
+    // literal "0 m" would read as "about to stake now". Say what it means,
+    // as the tray's "not available" does.
+    const double etts_seconds = m_mrc_model->hasEstimatedTimeToStake()
+                                    ? m_mrc_model->getEstimatedTimeToStakeSeconds()
+                                    : 0.0;
+    m_stake_eta_value->setText(etts_seconds > 0
+                                   ? formatDuration(static_cast<int64_t>(etts_seconds))
                                    : tr("No estimate"));
 
     // The warning icon marks a blocking condition: the classification above,
@@ -585,7 +611,7 @@ void MRCPage::addHistoryRow(const QString& header, const QString& address,
     entry->installEventFilter(this);
     const auto watch = [this](QWidget* w) { w->installEventFilter(this); };
 
-    // Header: "MRC Received <date>: <amount>" (or the Sent / Request
+    // Header: "MRC Received <date>: <amount>" (or the Paid / Request
     // variants), one flow, then the address, then one line per fee party.
     QLabel* header_label = selectable_label(header);
     header_label->setWordWrap(true);
@@ -688,7 +714,7 @@ void MRCPage::rebuildHistory()
                 type = tr("MRC Received");
                 payment = true;
             } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
-                type = tr("MRC Sent");
+                type = tr("MRC Paid");
                 payment = true;
                 sent = true;
 
