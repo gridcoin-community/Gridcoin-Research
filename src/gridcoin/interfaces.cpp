@@ -216,7 +216,7 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     // the pay-limit fee. Approximate by raw-fee order; stakers select by fee
     // rate (miner.cpp) and may include less than the limit.
     snap.within_pay_window = snap.queue_length <= snap.output_limit
-                          || mrc.m_fee >= pay_limit;
+                          || mrc.m_fee >= queue_pos.pay_limit_fee;
 
     return snap;
 }
