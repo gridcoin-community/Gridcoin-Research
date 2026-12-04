@@ -73,9 +73,9 @@ enum class MrcControl
 
 //! The kind of an MRC history row. One row per claim: a payment output of a
 //! stake event (received or sent) or one of the wallet's own claim requests.
-//! The front end renders the type string through MrcTypeTextFn so it stays
-//! verbatim to the wallet's existing strings ("MRC Payment Received", "MRC
-//! Payment Sent", "Manual Rewards Claim Request").
+//! The front end renders the type string through MrcTypeTextFn; the approved
+//! MRC-tab wording is "MRC Received", "MRC Paid" and "Manual Rewards Claim
+//! Request" (the transaction table's own strings stay as they are).
 enum class MrcHistoryRowKind
 {
     PaymentReceived,

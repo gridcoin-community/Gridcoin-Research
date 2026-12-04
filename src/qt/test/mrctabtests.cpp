@@ -44,8 +44,8 @@ QString TestTypeText(const TransactionRecord& rec)
         return QStringLiteral("Manual Rewards Claim Request");
     case TransactionRecord::Generated:
         return rec.status.generated_type == GRC::MinedType::MRC_RCV
-            ? QStringLiteral("MRC Payment Received")
-            : QStringLiteral("MRC Payment Sent");
+            ? QStringLiteral("MRC Received")
+            : QStringLiteral("MRC Paid");
     default:
         return QStringLiteral("Other");
     }
@@ -111,7 +111,7 @@ void MrcTabTests::historySingleClaimDerivesStakerShare()
     // One row per claim, not per record: the foundation record is bookkeeping.
     QCOMPARE(rows.size(), size_t{1});
     QCOMPARE(static_cast<int>(rows[0].kind), static_cast<int>(MrcHistoryRowKind::PaymentSent));
-    QCOMPARE(rows[0].type_text, QStringLiteral("MRC Payment Sent"));
+    QCOMPARE(rows[0].type_text, QStringLiteral("MRC Paid"));
     QCOMPARE(rows[0].amount_satoshis, -payment);
     QCOMPARE(rows[0].amount_text,
              BitcoinUnits::formatWithUnit(BitcoinUnits::BTC, -payment, true));

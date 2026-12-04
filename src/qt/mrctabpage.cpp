@@ -13,7 +13,6 @@
 #include "qt/decoration.h"
 #include "qt/guiutil.h"
 #include "qt/guilog.h"
-#include "qt/transactiontablemodel.h"
 #include "walletmodel.h"
 
 #include <QFont>
@@ -307,12 +306,17 @@ void MrcTabPage::refreshHistory()
         display_unit = m_wallet_model->getOptionsModel()->getDisplayUnit();
     }
 
-    // The verbatim type strings, rendered by the transaction table's own
-    // stateless formatter ("MRC Payment Received" / "MRC Payment Sent" /
-    // "Manual Rewards Claim Request").
-    TransactionTableModel* ttm = m_wallet_model->getTransactionTableModel();
-    const MrcTypeTextFn type_text = [ttm](const TransactionRecord& rec) {
-        return ttm->formatRole(&rec, TransactionTableModel::Type, Qt::DisplayRole).toString();
+    // Row wording as approved for the MRC tab (same mapping as the widgets
+    // tab in PR #3618): the stake paid a researcher's claim, so the send row
+    // reads "MRC Paid" rather than the transaction table's "MRC Payment
+    // Sent"; the transaction table itself keeps its existing strings.
+    const MrcTypeTextFn type_text = [](const TransactionRecord& rec) {
+        if (rec.type == TransactionRecord::Generated) {
+            return rec.status.generated_type == GRC::MinedType::MRC_RCV
+                ? tr("MRC Received")
+                : tr("MRC Paid");
+        }
+        return tr("Manual Rewards Claim Request");
     };
 
     const std::vector<MrcHistoryRow> rows =
