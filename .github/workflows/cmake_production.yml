@@ -157,6 +157,7 @@ jobs:
       # 1. Install Host Tools
       - name: Install System Dependencies
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           source ./install_dependencies.sh
           install_deps all false false
 
@@ -312,7 +313,7 @@ jobs:
         # Removed -j flag; CTest reads env var
         # See the arm64 job: bounded twice so a hang is reported rather than
         # running to the six-hour job default.
-        timeout-minutes: 45
+        timeout-minutes: 75
         run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure --timeout 1800
 
       # 8b. Test (Windows)
@@ -637,7 +638,10 @@ jobs:
         # backstop for a hang outside ctest itself. Without either, a stuck test
         # ran to the six-hour job default on a runner billed at ten times the
         # Linux rate, and produced no usable log when it was finally cancelled.
-        timeout-minutes: 45
+        # 75 minutes leaves room for the unit suites and the functional_tests
+        # case's own ctest timeout (FUNCTIONAL_TEST_CTEST_TIMEOUT, 3600 s), so
+        # ctest reports a functional test that overran before the step ends.
+        timeout-minutes: 75
         # Boost.Test catches a crash's signal and reports only the case it was
         # in. With the signal left to the system, macOS writes the symbolicated
         # report the next step prints.
@@ -1118,7 +1122,7 @@ jobs:
       - name: Test
         # See the arm64 job: bounded twice so a hang is reported rather than
         # running to the six-hour job default. Crashes reach the system, as there.
-        timeout-minutes: 45
+        timeout-minutes: 75
         env:
           BOOST_TEST_CATCH_SYSTEM_ERRORS: "no"
         run: ctest --test-dir build --output-on-failure --timeout 1800
@@ -1463,6 +1467,7 @@ jobs:
 
       - name: Install Dependencies
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           source ./install_dependencies.sh
           # 4th arg: system Cap'n Proto, for the multiprocess build below.
           install_deps native true true true
@@ -1675,6 +1680,7 @@ jobs:
 
       - name: Install Flatpak and flatpak-builder
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder
 
@@ -1682,9 +1688,9 @@ jobs:
         run: |
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-      - name: Install KDE 6.9 SDK and Runtime
+      - name: Install KDE 6.11 SDK and Runtime
         run: |
-          sudo flatpak install -y --noninteractive flathub org.kde.Platform//6.9 org.kde.Sdk//6.9
+          sudo flatpak install -y --noninteractive flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
 
       - name: Cache flatpak-builder
         uses: actions/cache@v5
@@ -1723,6 +1729,7 @@ jobs:
             exit 1
           fi
           flatpak build-bundle \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
             flatpak-repo \
             "gridcoin-${VERSION}-x86_64.flatpak" \
             us.gridcoin.GridcoinResearch
@@ -1803,6 +1810,34 @@ jobs:
           VERSION="${TAG#v}"
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
 
+      # Only a mainnet release, a tag that is a bare version such as 5.5.3.0,
+      # moves latest. A testnet tag (5.5.2.3-testnet) or any other tag with a
+      # suffix is pushed under its version tag alone, so latest never points to
+      # a testnet build. docker_republish.yml can move latest by hand.
+      - name: Choose the Image Tags
+        id: tags
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+        run: |
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            move_latest=true
+          else
+            move_latest=false
+          fi
+          echo "Version $VERSION, latest moves: $move_latest"
+
+          for name in gridcoinresearchd gridcoinresearch; do
+            {
+              echo "$name<<END_OF_TAGS"
+              echo "$IMAGE_PREFIX/$name:$VERSION"
+              if [ "$move_latest" = "true" ]; then
+                echo "$IMAGE_PREFIX/$name:latest"
+              fi
+              echo "END_OF_TAGS"
+            } >> "$GITHUB_OUTPUT"
+          done
+
       - name: Build and Push Headless Image
         uses: docker/build-push-action@v6
         with:
@@ -1810,9 +1845,7 @@ jobs:
           file: contrib/docker/Dockerfile.headless
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/gridcoinresearchd:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/gridcoinresearchd:latest
+          tags: ${{ steps.tags.outputs.gridcoinresearchd }}
 
       - name: Build and Push GUI Image
         uses: docker/build-push-action@v6
@@ -1821,9 +1854,7 @@ jobs:
           file: contrib/docker/Dockerfile.gui
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/gridcoinresearch:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/gridcoinresearch:latest
+          tags: ${{ steps.tags.outputs.gridcoinresearch }}
 
   # ----------------------------------------------------------------------
   # There is no separate notarization job. Each macOS build notarizes and

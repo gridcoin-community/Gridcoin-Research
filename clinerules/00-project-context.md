@@ -110,7 +110,7 @@ This is the Gridcoin-Research cryptocurrency project - an open-source blockchain
 
 ### GUI Dependencies (Optional - Qt-based GUI only)
 
-- **Qt 6.7.3** (Qt6 minimum 6.2.0, Qt5 minimum 5.15.0) - Cross-platform GUI framework
+- **Qt 6.8.5** in depends (Qt6 minimum 6.2.0, Qt5 minimum 5.15.0) - Cross-platform GUI framework
   - Location: External via depends/ or system
   - Components: qtbase, qttools, qttranslations, qtsvg, qt5compat
   - Required modules: Core, Concurrent, Gui, LinguistTools, Network, Widgets, Svg

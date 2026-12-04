@@ -201,6 +201,14 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
     uint256 best_on_disk;
     BOOST_CHECK(txdb.ReadHashBestChain(best_on_disk));
     BOOST_CHECK(best_on_disk == hashBestChain);
+
+    // The suite's cases share one chain and may run in any order. Park the
+    // chain at genesis again, where a case that runs after this one expects it.
+    // SetBestChain put B1 and B2 back without telling the wallet, so the wallet
+    // still offers the outputs they staked, and only disconnecting them makes
+    // those outputs unspent again.
+    BOOST_CHECK(ForceReorganizeToHash(genesis_hash));
+    BOOST_CHECK_EQUAL(nBestHeight, 0);
 }
 
 // A node's block data files can hold two blocks with the same stake proof on

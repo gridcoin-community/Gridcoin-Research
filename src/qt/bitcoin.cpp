@@ -984,10 +984,6 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
     // thread: the timeout applies only to threads started after it is set.
     QThreadPool::globalInstance()->setExpiryTimeout(-1);
 
-#if defined(WIN32) && defined(QT_GUI)
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
-
     // We notify the user here and exit the application from the command line parse failure above. This is the earliest
     // a dialog can be raised, and is the latest that is safe if the command line is not parseable.
     if (command_line_parse_failure) {
@@ -1961,7 +1957,16 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // unwind destroys these locals before any catch clause runs, so
                 // a join in the catch would come too late.
                 RunGuiEventLoop([&] {
-                    app.exec();
+                    // A stop asked for after the check above (an RPC stop, the end of a Windows
+                    // session) posted its quit, and a message or dialog shown since then may have
+                    // run it before exec(). In no Qt version does such a quit end the exec() that
+                    // follows. StartShutdown() also sets the request flag, so look at it once more.
+                    // A quit posted after this point waits in the queue for exec(), which handles it.
+                    if (ShutdownRequested()) {
+                        GUILogPrintf("A shutdown was requested while the GUI started; closing it.");
+                    } else {
+                        app.exec();
+                    }
 
                     // Give SIGTERM/SIGINT their teeth back immediately. The notifier
                     // that consumed the self-pipe only runs inside the event loop, so
@@ -2019,6 +2024,11 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
             // call).
             if (!multiprocess)
             {
+                // Messages from here on go to the log only. A worker that showed a modal box
+                // would wait on this thread while Shutdown() waits for that worker. The window
+                // path above has cleared guiref already; a stop during startup skips that path.
+                guiref = nullptr;
+
                 GUILogPrintf("Main calling Shutdown...");
                 Shutdown(nullptr);
             }

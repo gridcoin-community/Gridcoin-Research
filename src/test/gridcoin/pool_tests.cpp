@@ -645,10 +645,17 @@ BOOST_AUTO_TEST_CASE(builtin_pools_match_g_mining_pools_pre_v15)
 {
     // Q3 shadow check: pre-V15, ActivePoolsAtHeight must yield the same SET of
     // (CPID, name, URL) as the legacy g_mining_pools list. Order is incidental —
-    // membership is what AVW consumes (the consumer drops the result into an
-    // unordered_set), so this compares as a set, not a sequence. If this
-    // assertion fires, grandfathering has diverged from the hardcoded list and
-    // AVW will fork the chain on the next pre-V15 poll.
+    // membership is what AVW consumes (the vote counter drops the result into
+    // an unordered_set), so this compares as a set, not a sequence. If this
+    // assertion fires, the builtin seeds have diverged from the hardcoded
+    // list. A differing CPID changes which CPIDs IsPoolCpid treats as pools
+    // and, because the seeds sit at height 0, the pools subtracted from the
+    // displayed active vote weight of balance-and-magnitude polls of any era
+    // (no block validation reads that weight); once V15 is active it also
+    // changes which CPIDs POOL_REGISTER validation treats as builtin, which is
+    // a block-validation rule. That rule is consensus-relevant from a network's
+    // V15 height on and inert on a network that has none. A differing name
+    // changes which BOINC usernames IsPoolUsername treats as pools.
     GRC::PoolRegistry& registry = GRC::GetPoolRegistry();
 
     // height 0 is sufficient: the seeds are all at m_height == 0, so the
@@ -662,8 +669,8 @@ BOOST_AUTO_TEST_CASE(builtin_pools_match_g_mining_pools_pre_v15)
     // ActivePoolsAtHeight returns entries in std::map<Cpid, ...> iteration
     // order (lexicographic by CPID bytes), which is NOT the same as the
     // legacy push-order. So compare as sets rather than as sequences —
-    // matching CPID set with matching names/URLs is the consensus-relevant
-    // invariant; ordering is incidental.
+    // matching CPID set with matching names/URLs is the invariant this case
+    // pins; ordering is incidental.
     std::map<GRC::Cpid, std::pair<std::string, std::string>> legacy_map;
     for (const GRC::MiningPool& p : legacy_pools) {
         legacy_map[p.m_cpid] = {p.m_name, p.m_url};
@@ -1566,6 +1573,83 @@ BOOST_FIXTURE_TEST_CASE(expired_pending_nonbuiltin_superseded_by_fresh_key, Pool
 
         int dos = 0;
         BOOST_CHECK(GRC::BlockValidateContracts(&expired, tx, dos)); // expired PENDING superseded
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Contract replay floor: the POOL bookmark clamp
+// -----------------------------------------------------------------------------
+
+namespace {
+//!
+//! \brief Sets registry db heights for one case and puts back the heights it found.
+//!
+//! The poll registry keeps one height for its poll and vote dbs, so it gets back the higher of the two, which is the
+//! height it reports.
+//!
+class RegistryDBHeights
+{
+public:
+    RegistryDBHeights()
+    {
+        for (const auto type : GRC::RegistryBookmarks::CONTRACT_TYPES_WITH_REG_DB) {
+            m_saved.emplace(type, GRC::RegistryBookmarks::GetRegistryWithDB(type).GetDBHeight());
+        }
+    }
+
+    ~RegistryDBHeights()
+    {
+        for (auto [type, height] : m_saved) {
+            GRC::RegistryBookmarks::GetRegistryWithDB(type).SetDBHeight(height);
+        }
+    }
+
+    RegistryDBHeights(const RegistryDBHeights&) = delete;
+    RegistryDBHeights& operator=(const RegistryDBHeights&) = delete;
+
+    void Set(const GRC::ContractType type, int height)
+    {
+        GRC::RegistryBookmarks::GetRegistryWithDB(type).SetDBHeight(height);
+    }
+
+private:
+    std::map<GRC::ContractType, int> m_saved;
+};
+} // anonymous namespace
+
+//! The contract replay starts at the lowest registry bookmark. Below v15 the POOL registries stay out of it, so their
+//! bookmark of 0 cannot drag the replay down. From v15 a POOL bookmark below the v15 height is raised to that height,
+//! and one past it is kept: the floor is not pinned at the v15 height once the bookmark has moved on.
+BOOST_AUTO_TEST_CASE(replay_floor_clamps_the_pool_bookmark_from_v15)
+{
+    LOCK(cs_main);
+    RegistryDBHeights heights;
+
+    // Above the mainnet v13 height, so the SIDESTAKE clamp leaves these alone.
+    const int others = 5'000'000;
+    const int v15 = 4'500'000;
+
+    for (const auto type : GRC::RegistryBookmarks::CONTRACT_TYPES_WITH_REG_DB) {
+        heights.Set(type, others);
+    }
+
+    // One PoolRegistry backs both POOL contract types.
+    heights.Set(GRC::ContractType::POOL_REGISTER, 0);
+
+    grc_test::RequireV15Unscheduled();
+    BOOST_CHECK_EQUAL(GRC::RegistryBookmarks().GetLowestRegistryBlockHeight(), others);
+
+    {
+        grc_test::V15HeightGuard guard(v15);
+        BOOST_CHECK_EQUAL(GRC::RegistryBookmarks().GetLowestRegistryBlockHeight(), v15);
+    }
+
+    const int pool_near_tip = 4'800'000;
+    heights.Set(GRC::ContractType::POOL_REGISTER, pool_near_tip);
+
+    {
+        grc_test::V15HeightGuard guard(v15);
+        BOOST_CHECK_EQUAL(GRC::RegistryBookmarks().GetLowestRegistryBlockHeight(), pool_near_tip);
     }
 }
 

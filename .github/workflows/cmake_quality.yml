@@ -75,6 +75,7 @@ jobs:
 
       - name: Install System Deps
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y clang cmake build-essential libboost-all-dev \
             libssl-dev libdb++-dev libminiupnpc-dev libqrencode-dev \
@@ -127,6 +128,10 @@ jobs:
           # On a slow runner this build's node has taken longer than 120 s
           # over a single consolidateunspent of 600 inputs.
           #
+          # FUNCTIONAL_TEST_CTEST_TIMEOUT=7200: the functional_tests case lasts
+          # as long as the whole suite, which takes this build's node about two
+          # and a half times as long as the ThreadSanitizer job's.
+          #
           # The Debug build type defines DEBUG_LOCKORDER (and
           # ABORT_ON_FAILED_ASSUME); ENABLE_DEBUG_LOCKORDER is spelled out
           # because this is the only job whose tests run with it. It turns on
@@ -161,6 +166,7 @@ jobs:
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,float-divide-by-zero,integer,undefined" \
             -DFUNCTIONAL_TEST_ATTEMPTS=1 \
             -DFUNCTIONAL_TEST_TIMEOUT_FACTOR=8 \
+            -DFUNCTIONAL_TEST_CTEST_TIMEOUT=7200 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -260,6 +266,7 @@ jobs:
 
       - name: Install System Deps
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y clang cmake build-essential libboost-all-dev \
             libssl-dev libdb++-dev libminiupnpc-dev libqrencode-dev \
@@ -342,6 +349,7 @@ jobs:
 
       - name: Install System Deps
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y clang cmake build-essential libboost-all-dev \
             libssl-dev libdb++-dev libminiupnpc-dev libqrencode-dev \
@@ -421,6 +429,7 @@ jobs:
 
       - name: Install Lint Dependencies
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           # Install ClangFormat and Shellcheck
           # Ubuntu 24.04 has sufficiently new versions, removing need for manual download
@@ -501,6 +510,7 @@ jobs:
 
       - name: Install System Deps
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y clang cmake build-essential libboost-all-dev \
             libssl-dev libdb++-dev libminiupnpc-dev libqrencode-dev \
@@ -568,6 +578,7 @@ jobs:
 
       - name: Install System Deps
         run: |
+          ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo apt-get update
           sudo apt-get install -y clang cmake build-essential libboost-all-dev \
             libssl-dev libdb++-dev libminiupnpc-dev libqrencode-dev \
@@ -623,11 +634,14 @@ jobs:
         if: steps.shuffled.outcome == 'failure'
         run: |
           seed="${{ steps.shuffled.outputs.seed }}"
-          echo "::warning title=Unit suite failed in shuffled order::test_gridcoin --random=$seed failed on this commit; the log is in the shuffled-order artifact. This does not fail the job."
+          # test_gridcoin prints the seed of its InsecureRand draws when the
+          # tests start; a log without that line leaves ctx empty.
+          ctx=$(grep -o -m1 'RANDOM_CTX_SEED=[0-9a-f]*' shuffled.log || true)
+          echo "::warning title=Unit suite failed in shuffled order::$ctx test_gridcoin --random=$seed failed on this commit; the log is in the shuffled-order artifact. This does not fail the job."
           {
             echo "### Unit suite failed in shuffled order"
             echo
-            echo "Reproduce with \`test_gridcoin --random=$seed\` (or \`contrib/devtools/run-unit-suites-isolated.sh --random $seed <binary>\`)."
+            echo "Reproduce with \`$ctx test_gridcoin --random=$seed\` (or \`$ctx contrib/devtools/run-unit-suites-isolated.sh --random $seed <binary>\`)."
             echo
             echo '```'
             # Best effort: a crash may leave a log that matches nothing, and

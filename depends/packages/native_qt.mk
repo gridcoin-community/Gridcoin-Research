@@ -96,6 +96,7 @@ $(package)_cmake_opts += --log-level=STATUS
 endif
 
 $(package)_cmake_opts += -DCMAKE_DISABLE_FIND_PACKAGE_WrapLibClang=ON
+$(package)_cmake_opts += -DQT_GENERATE_SBOM=OFF
 endef
 
 define $(package)_fetch_cmds

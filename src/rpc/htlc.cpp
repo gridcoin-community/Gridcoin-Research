@@ -17,6 +17,7 @@
 #include "validation.h"
 #include "wallet/wallet.h"
 
+#include <limits>
 #include <univalue.h>
 
 using namespace std;
@@ -30,21 +31,66 @@ static const RPCHelpMan createhtlc_help{
     "Returns a JSON object with the P2SH address and redeem script. "
     "If amount is provided, funds the HTLC with a transaction.\n"
     "\n"
+    "The receiver and the sender are each given as an address whose key is in this wallet, or as a public key in hex. "
+    "Give a public key in the form validateaddress shows in the wallet that holds the key, because claimhtlc and "
+    "refundhtlc find a key by that form. To fund the contract, the wallet must hold the sender's key.\n"
+    "\n"
+    "Before relying on a contract another wallet made or funded, make it in this wallet with the same receiver, "
+    "sender, hash and timeout, and compare the address. Keep the redeem script with the wallet's backups. claimhtlc "
+    "and refundhtlc need it in the wallet, and addredeemscript loads it.\n"
+    "\n"
     "If the wallet is encrypted, it must be unlocked with walletpassphrase first (not for staking only), or the request must carry the passphrase (the client's -stdinelevate option).",
     {
-        {"receiver_addr", RPCArg::Type::STR, RPCArg::Optional::NO, "Address of the receiver (claim path)."},
-        {"sender_addr", RPCArg::Type::STR, RPCArg::Optional::NO, "Address of the sender (refund path)."},
+        {"receiver", RPCArg::Type::STR, RPCArg::Optional::NO, "Address or public key in hex of the receiver (claim path)."},
+        {"sender", RPCArg::Type::STR, RPCArg::Optional::NO, "Address or public key in hex of the sender (refund path)."},
         {"hash_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256 hash of the preimage (64 hex chars)."},
-        {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Absolute locktime for the refund path."},
+        {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Absolute locktime for the refund path, from 17 to 4294967295."},
         {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::OMITTED, "Amount in GRC to fund the HTLC."},
     },
     RPCResult{RPCResult::Type::OBJ, "", "",
         {{RPCResult::Type::ELISION, "", "HTLC detail object including p2sh address, redeem_script, and optional fund tx."}}},
     RPCExamples{
-        HelpExampleCli("createhtlc", "\"recv_addr\" \"send_addr\" \"<64-hex-hash>\" 500000 100") +
-        HelpExampleRpc("createhtlc", "\"recv_addr\", \"send_addr\", \"<64-hex-hash>\", 500000, 100")},
+        HelpExampleCli("createhtlc", "\"<receiver_pubkey_hex>\" \"send_addr\" \"<64-hex-hash>\" 500000 100") +
+        HelpExampleRpc("createhtlc", "\"<receiver_pubkey_hex>\", \"send_addr\", \"<64-hex-hash>\", 500000, 100")},
 };
 const RPCHelpMan& createhtlc_helpman() { return createhtlc_help; }
+
+//!
+//! \brief The public key of a party to a contract, given as an address whose key is in the wallet or as a public key
+//! in hex.
+//!
+//! \param arg   The address or the public key in hex.
+//! \param party "Receiver" or "Sender", for the error messages.
+//!
+static CPubKey HTLCPartyKey(const std::string& arg, const std::string& party)
+{
+    const CTxDestination dest = DecodeDestination(arg);
+
+    if (IsValidDestination(dest)) {
+        const CKeyID* keyid = std::get_if<CKeyID>(&dest);
+        if (!keyid)
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, party + " must be a pubkey hash address");
+
+        CPubKey pubkey;
+        if (!pwalletMain->GetPubKey(*keyid, pubkey))
+            throw JSONRPCError(RPC_WALLET_ERROR, party + " public key not found in wallet. "
+                               "Give the public key in hex for an address of another wallet.");
+
+        return pubkey;
+    }
+
+    if (!IsHex(arg))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid " + ToLower(party) + " address or public key");
+
+    const CPubKey pubkey(ParseHex(arg));
+
+    // The script rules of block version 15 take a public key of 33 bytes, or of 65 bytes that start with 04. A key
+    // that is not a point on the curve verifies no signature.
+    if (!pubkey.IsFullyValid() || !(pubkey.IsCompressed() || pubkey[0] == 0x04))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, party + " public key is not valid");
+
+    return pubkey;
+}
 
 UniValue createhtlc(const UniValue& params)
 {
@@ -55,31 +101,12 @@ UniValue createhtlc(const UniValue& params)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
-    // Parse receiver address
-    CTxDestination receiver_dest = DecodeDestination(params[0].get_str());
-    if (!IsValidDestination(receiver_dest))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid receiver address");
+    const CPubKey receiver_pubkey = HTLCPartyKey(params[0].get_str(), "Receiver");
+    const CPubKey sender_pubkey = HTLCPartyKey(params[1].get_str(), "Sender");
 
-    const CKeyID* receiver_keyid = std::get_if<CKeyID>(&receiver_dest);
-    if (!receiver_keyid)
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Receiver must be a pubkey hash address");
-
-    CPubKey receiver_pubkey;
-    if (!pwalletMain->GetPubKey(*receiver_keyid, receiver_pubkey))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Receiver public key not found in wallet");
-
-    // Parse sender address
-    CTxDestination sender_dest = DecodeDestination(params[1].get_str());
-    if (!IsValidDestination(sender_dest))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid sender address");
-
-    const CKeyID* sender_keyid = std::get_if<CKeyID>(&sender_dest);
-    if (!sender_keyid)
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sender must be a pubkey hash address");
-
-    CPubKey sender_pubkey;
-    if (!pwalletMain->GetPubKey(*sender_keyid, sender_pubkey))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Sender public key not found in wallet");
+    // The sender's key signs the refund.
+    if (params.size() > 4 && !pwalletMain->HaveKey(sender_pubkey.GetID()))
+        throw JSONRPCError(RPC_WALLET_ERROR, "The wallet must hold the sender's key to fund the contract");
 
     // Parse hash
     string strHash = params[2].get_str();
@@ -91,8 +118,15 @@ UniValue createhtlc(const UniValue& params)
 
     // Parse timeout
     int64_t timeout = params[3].get_int64();
-    if (timeout <= 0)
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be positive");
+
+    // CreateHTLCScript() pushes a timeout of 1 to 16 as one byte of data. The script rules of block version 15 take
+    // a number of 1 to 16 only as OP_1 to OP_16.
+    if (timeout < 17)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be at least 17");
+
+    // A refund carries the timeout as its lock time, which has 32 bits.
+    if (timeout > std::numeric_limits<uint32_t>::max())
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be at most 4294967295");
 
     // Create the HTLC redeem script
     CScript redeemScript = CreateHTLCScript(hash, receiver_pubkey, sender_pubkey, timeout);

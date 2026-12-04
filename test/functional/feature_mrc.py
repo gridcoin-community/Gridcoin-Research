@@ -18,12 +18,25 @@ node1's beacon address, node1's wallet sees that output, and the block minted
 block subsidy plus the whole research subsidy (payout plus the fee split between
 staker and foundation). Before the request the same node's block carried no
 such output, which is what the comparison is against.
+
+With --v15 both nodes run the block version 15 rules from block 1. From block
+version 15 block validation also requires that a block's MRCs not include its
+claim's CPID; node0's investor claim names no CPID, so both nodes accept the
+block that pays node1's request.
+
+With --v15-at-payment the block that pays the request is the first of block
+version 15: the request is made on the last block below it.
+
+A block pays MRCs of one version, 2 from block version 15 and 1 below it, and a
+wallet makes a request of the version of the block that would pay it. So the
+request is of version 2 in both of those runs, and of version 1 in the plain
+run.
 """
 
 from decimal import Decimal
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
 CPID = "00010203040506070809101112131415"
 
@@ -37,13 +50,28 @@ SUPERBLOCK_SPACING = 43200
 # off testnet).
 ACCRUAL_SPAN = 86400
 
+# The height of the block that pays the request: five blocks to node0, the
+# block with the advertisement, two superblock blocks and the control block
+# come before it.
+PAYMENT_HEIGHT = 10
+
 
 class MrcTest(GridcoinTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--v15", dest="v15", default=False, action="store_true",
+                            help="run the block version 15 rules from block 1")
+        parser.add_argument("--v15-at-payment", dest="v15_at_payment", default=False, action="store_true",
+                            help="run the block version 15 rules from the block that pays the request")
+
     def set_test_params(self):
         self.num_nodes = 2
         self.chain = "regtest"
         self.setup_clean_chain = True
         common = ["-staking=0"]
+        if self.options.v15:
+            common.append("-blockv15height=1")
+        elif self.options.v15_at_payment:
+            common.append(f"-blockv15height={PAYMENT_HEIGHT}")
         self.extra_args = [common[:], common + [f"-forcecpid={CPID}"]]
 
     def setup_network(self):
@@ -117,11 +145,31 @@ class MrcTest(GridcoinTestFramework):
         block_subsidy = Decimal(control["claim"]["block_subsidy"])
         assert_equal(Decimal(str(control["mint"])), block_subsidy)
 
+        # The control block is the last below the block that pays the request.
+        assert_equal(node0.getblockcount(), PAYMENT_HEIGHT - 1)
+        v15_payment = self.options.v15 or self.options.v15_at_payment
+        assert_equal(control["version"], 15 if self.options.v15 else 14)
+
         self.log.info("node1 requests an MRC for its accrued reward")
         self.advance_to_slot()
+        # A dry run on the empty queue: nothing pending, the request would be
+        # first, and the queue is short of the block's MRC limit. assert_equal
+        # takes 0 for False and 1 for True, so outstanding_request and
+        # mrcs_in_queue are also checked for their JSON type.
+        r0 = node1.createmrcrequest(True)
+        assert_equal(r0["outstanding_request"], False)
+        assert r0["outstanding_request"] is False, r0["outstanding_request"]
+        assert_equal(r0["mrcs_in_queue"], 0)
+        assert type(r0["mrcs_in_queue"]) is int, r0["mrcs_in_queue"]
+        assert_equal(r0["pos"], 1)
+        assert_equal(r0["head_fee"], 0)
+        assert_equal(r0["tail_fee"], 0)
+        assert_equal(r0["pay_limit_position_fee"], "N/A")
         request = node1.createmrcrequest()
         mrc = request["mrc"]
         assert_equal(mrc["cpid"], CPID)
+        # The request is of the version of the block that pays it.
+        assert_equal(mrc["version"], 2 if v15_payment else 1)
         research_subsidy = Decimal(mrc["research_subsidy"])
         fee = Decimal(mrc["fee"])
         assert_greater_than(research_subsidy, 0)
@@ -132,8 +180,30 @@ class MrcTest(GridcoinTestFramework):
         self.sync_mempools(flush_scheduler=False)
         assert txid in node0.getrawmempool()
 
+        # A dry run with the request pending: it is the queue's only entry, so
+        # it is first, head and tail are its fee, and the queue is short of the
+        # block's MRC limit (9 on regtest).
+        r1 = node1.createmrcrequest(True)
+        assert_equal(r1["outstanding_request"], True)
+        assert r1["outstanding_request"] is True, r1["outstanding_request"]
+        assert_equal(r1["mrcs_in_queue"], 1)
+        assert type(r1["mrcs_in_queue"]) is int, r1["mrcs_in_queue"]
+        assert_equal(r1["pos"], 1)
+        assert_equal(r1["limit"], 9)
+        assert_equal(r1["pay_limit_position_fee"], "N/A")
+        assert_equal(r1["head_fee"], fee)
+        assert_equal(r1["tail_fee"], fee)
+
+        # A second, non-dry request is refused while the first is pending.
+        assert_raises_rpc_error(-1, "Outstanding MRC request already present in the mempool for CPID.",
+                                node1.createmrcrequest)
+
         self.log.info("node0's next coinstake pays the request to node1's beacon address")
         paid = self.stake_and_sync()
+        # stake_and_sync returns once node1 holds the block too, so both nodes
+        # accepted it, under the version 15 rules with --v15.
+        assert_equal(paid["version"], 15 if v15_payment else 14)
+        assert_equal(node0.getblockcount(), PAYMENT_HEIGHT)
         claim = paid["claim"]
         assert_equal(claim["m_mrc_tx_map_size"], 1)
         # The bound MRC must be node1's, not merely counted: the claim decodes

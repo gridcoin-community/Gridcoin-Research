@@ -10,12 +10,16 @@
 #include "gridcoin/contract/handler.h"
 #include "gridcoin/cpid.h"
 #include "gridcoin/superblock.h"
+#include "script/standard.h"
 #include "serialize.h"
 #include "sync.h"
 #include "uint256.h"
 
 #include <optional>
+#include <set>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 class CPubKey;
 class CWallet;
@@ -55,7 +59,19 @@ public:
     //! ensure that the serialization/deserialization routines also handle all
     //! of the previous versions.
     //!
-    static constexpr uint32_t CURRENT_VERSION = 1;
+    //! Version 2 is signed over every field but the signature. A block pays MRCs of one version: version 2 from
+    //! block version 15, version 1 below it (VersionForBlock).
+    //!
+    static constexpr uint32_t CURRENT_VERSION = 2;
+
+    //!
+    //! \brief Get the version of the MRCs that a block at a height pays.
+    //!
+    //! \param height The height of the block that pays the MRC, which is the block after the MRC's last block.
+    //!
+    //! \return 2 from the height of block version 15, 1 below it.
+    //!
+    static uint32_t VersionForBlock(int height);
 
     //!
     //! \brief The maximum length of a serialized client version in a claim.
@@ -362,6 +378,60 @@ public:
 };
 
 //!
+//! \brief Determine whether an MRC's fee leaves the foundation a share.
+//!
+//! The foundation's share of an MRC's fee is the fee times the foundation's allocation of MRC fees, in whole
+//! Halfords, as the miner adds the shares up (CreateMRCRewards).
+//!
+//! \param mrc The MRC to check.
+//!
+//! \return \c true if the share is more than zero, or if the foundation has no allocation of MRC fees.
+//!
+bool MRCLeavesFoundationShare(const MRC& mrc);
+
+//!
+//! \brief Determine whether an MRC is eligible beside a block's claim.
+//!
+//! A block's MRCs may not include its claim's CPID, and each must leave the foundation a share of its fee
+//! (MRCLeavesFoundationShare). The rule lives here alone: the miner selects the MRCs it binds by it, and from block
+//! version 15 block validation (BlockRewardRules::CheckMRCRewards) refuses a block whose MRCs break it.
+//!
+//! \param claim_cpid The CPID of the block's claim, or none for a non-cruncher claim.
+//! \param mrc        The MRC to check.
+//!
+//! \return \c true if the MRC names a CPID, that CPID is not the claim's, and the MRC's fee leaves the foundation a
+//! share.
+//!
+bool MRCEligibleForClaim(const CpidOption& claim_cpid, const MRC& mrc);
+
+//!
+//! \brief Record the address an MRC of a block is paid at, unless another MRC of the block is paid at it.
+//!
+//! A block's MRCs are paid at different addresses. An MRC is paid at the address of its CPID's beacon. The rule lives
+//! here alone: the miner selects the MRCs it binds by it, and from block version 15 block validation
+//! (BlockRewardRules::CheckMRCRewards) refuses a block whose MRCs break it.
+//!
+//! \param paid_addresses The addresses the block's MRCs so far are paid at. The address is added if it is new.
+//! \param address        The address the MRC to check is paid at.
+//!
+//! \return \c true if no other MRC of the block is paid at the address.
+//!
+bool MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDestination& address);
+
+//!
+//! \brief Determine whether a block may pay MRCs.
+//!
+//! A block that carries a superblock pays no MRC. The rule lives here alone: the miner, which decides whether its
+//! block carries a superblock before it chooses the block's transactions, binds no MRC to one that does, and from
+//! block version 15 block validation (BlockRewardRules::CheckMRCRewards) refuses a block that breaks it.
+//!
+//! \param carries_superblock Whether the block carries a superblock.
+//!
+//! \return \c true if the block may pay MRCs.
+//!
+bool BlockMayPayMRCs(bool carries_superblock);
+
+//!
 //! \brief
 //!
 //! The nTime of the pindex (head of the chain) is used as the time for the accrual calculations.
@@ -386,13 +456,51 @@ public:
 //! \return
 //!
 void CreateMRC(CBlockIndex* pindex, MRC& mrc, CAmount &nReward, CAmount &fee, CWallet* pwallet, bool no_sign = false,
-               bool quiet = false);
+               bool quiet = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //!
 //! \brief Whether the claim as rebuilt now still meets the terms the user confirmed: the user pays no more than
 //! confirmed_fee and receives no less than confirmed_net (the reward less the fee).
 //!
 bool MRCTermsHold(CAmount fee_now, CAmount reward_now, CAmount confirmed_fee, CAmount confirmed_net);
+
+//!
+//! \brief Where a new MRC request stands in the mempool's MRC queue.
+//!
+//! \p pos is zero-based: the entries ahead of \p cpid's own entry (all of them
+//! when it has none) whose fee is at least \p request_fee. \p pay_limit_fee is
+//! the MRC fee at index min(queue size, \p output_limit) - 1 of the queue as
+//! passed (descending MRC fee), capped at the head fee; with no such index it
+//! is the head fee. It only estimates the last paid slot: the staker orders
+//! MRCs by fee rate (network fee plus its share of the MRC fee, per byte) and
+//! pays only those that pass its own checks (among them MRCEligibleForClaim,
+//! ValidateMRC and MRCPaidAtNewAddress), and none in a block BlockMayPayMRCs
+//! refuses, so the paid set can differ from the queue's order. \p tail_fee is
+//! the lowest fee, capped at the head fee, so an empty queue gives 0 for all
+//! three fees.
+//!
+struct MRCQueuePosition
+{
+    int queue_length = 0;
+    int pos = 0;
+    bool found = false;
+    CAmount head_fee = 0;
+    CAmount tail_fee = 0;
+    CAmount pay_limit_fee = 0;
+};
+
+//!
+//! \brief Measure a request against the MRC queue.
+//!
+//! \param queue: The mempool's MRC queue in descending fee order
+//! (CTxMemPool::GetMRCQueue()).
+//! \param cpid: The requester's CPID.
+//! \param request_fee: The fee the request carries.
+//! \param output_limit: The most MRC outputs a block may pay
+//! (GetMRCOutputLimit()).
+//!
+MRCQueuePosition MeasureMRCQueue(const std::vector<std::pair<CAmount, Cpid>>& queue, const Cpid& cpid,
+                                 CAmount request_fee, int output_limit);
 
 //!
 //! \brief The MRC request page's state at the chain tip, read in one cs_main hold:
