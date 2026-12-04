@@ -70,13 +70,6 @@ constexpr int kHistoryMaxScan = 5000;
 //! rebuild, so a burst of events (a catch-up) costs one rebuild.
 constexpr int kHistoryDebounceMs = 1000;
 
-//! Absolute value of a signed record amount, written to avoid the llabs
-//! portability dance (std::abs on int64_t via <cstdlib> would do too).
-CAmount Magnitude(CAmount amount)
-{
-    return amount < 0 ? -amount : amount;
-}
-
 } // anonymous namespace
 
 MRCPage::MRCPage(QWidget* parent)
