@@ -31,6 +31,7 @@ class TransactionView;
 class OverviewPage;
 class FavoritesPage;
 class ReceiveCoinsPage;
+class MrcTabPage;
 class SendCoinsDialog;
 class VotingPage;
 class PSGTPoolPage;
@@ -233,6 +234,7 @@ private:
     OverviewPage *overviewPage;
     FavoritesPage *addressBookPage;
     ReceiveCoinsPage *receiveCoinsPage;
+    MrcTabPage *mrcTabPage;
     SendCoinsDialog *sendCoinsPage;
     TransactionView *transactionView;
     VotingPage *votingPage;
@@ -290,6 +292,7 @@ private:
     QAction *verifyMessageAction;
     QAction *aboutAction;
     QAction *receiveCoinsAction;
+    QAction *mrcAction;
     QAction *researcherAction;
     QAction *optionsAction;
     QAction *openConfigAction;
@@ -387,6 +390,8 @@ private slots:
     void gotoAddressBookPage();
     /** Switch to receive coins page */
     void gotoReceiveCoinsPage();
+    /** Switch to MRC page */
+    void gotoMrcPage();
     /** Switch to send coins page */
     void gotoSendCoinsPage();
     /** Switch to voting page */

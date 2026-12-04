@@ -88,6 +88,11 @@ public:
 
     WalletModel* getWalletModel();
 
+    //! The Foundation side-stake address string (interfaces::MRC::foundationAddress),
+    //! read once at construction: the MRC tab uses it to disambiguate the
+    //! foundation fee output in the wallet's own stake records.
+    const std::string& foundationAddress() const { return m_foundation_address; }
+
     void showMRCDialog();
     void setMRCFeeBoost(CAmount& fee);
     int getMRCFeeBoost();
@@ -162,6 +167,10 @@ private:
     //! The node-side MRC boundary, used only for submitConfirmed on a worker
     //! thread. Owned by bitcoin.cpp and outlives this model.
     interfaces::MRC& m_mrc;
+
+    //! The Foundation side-stake address, read once from m_mrc at
+    //! construction (a runtime chain constant).
+    std::string m_foundation_address;
     interfaces::GuiState& m_gui_state;
 
     //! The pushed state (ClientModel::guiState()). Null only without a client

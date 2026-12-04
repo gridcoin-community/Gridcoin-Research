@@ -4,7 +4,7 @@ export LC_ALL=C
 # Build a Gridcoin Flatpak bundle locally.
 #
 # Prerequisites:
-#   flatpak install flathub org.kde.Platform//6.9 org.kde.Sdk//6.9
+#   flatpak install flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
 #   sudo apt install flatpak-builder   # or equivalent
 #
 # Usage:
@@ -50,6 +50,7 @@ flatpak-builder \
 # Bundle
 echo "Creating bundle: ${BUNDLE_NAME}"
 flatpak build-bundle \
+    --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
     "${REPO_DIR}" \
     "${REPO_ROOT}/${BUNDLE_NAME}" \
     "${APP_ID}"

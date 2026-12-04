@@ -74,4 +74,20 @@ bool ParseHTLCScript(
     CPubKey& sender_out,
     int64_t& timeout_out);
 
+/**
+ * Get the number of items that the scriptSig of a spend of an HTLC output carries besides the redeem script.
+ *
+ * A claim carries a signature, the preimage and the selector of the claim branch (OP_TRUE). A refund carries a
+ * signature and the selector of the refund branch (OP_FALSE). The memory pool takes a spend of an HTLC output as
+ * standard in these two forms and no other (AreInputsStandard).
+ *
+ * @param redeem_script  The redeem script of the output the input spends.
+ * @param stack          The items the scriptSig pushes, in order, the redeem script last.
+ * @return 3 for a claim and 2 for a refund; -1 if the redeem script is not the script CreateHTLCScript() writes for
+ * the fields ParseHTLCScript() reads from it, or the item before the redeem script is neither selector.
+ */
+int HTLCScriptSigArgsExpected(
+    const CScript& redeem_script,
+    const std::vector<std::vector<unsigned char>>& stack);
+
 #endif // GRIDCOIN_HTLC_H
