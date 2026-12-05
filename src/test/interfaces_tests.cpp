@@ -1302,9 +1302,9 @@ BOOST_FIXTURE_TEST_CASE(wallet_coin_control_summary_counts_every_recipient_entry
     const int64_t input = 1 * COIN;
 
     // The byte estimate counts every entry in recipient_amounts, while
-    // pay_amount, low_output and the dust-check outputs only consider entries
-    // above zero. A zero-amount row therefore adds 34 bytes for an output that
-    // would never be created: 148 + (2 + 1) * 34 + 10 = 260.
+    // low_output only considers entries above zero, and a zero entry adds
+    // nothing to pay_amount. A zero-amount row therefore adds 34 bytes for an
+    // output that would never be created: 148 + (2 + 1) * 34 + 10 = 260.
     interfaces::CoinControlSummary summary = Compute(selection, {2 * CENT, 0}, false);
     BOOST_CHECK_EQUAL(summary.bytes, 260u);
     BOOST_CHECK(!summary.low_output);
