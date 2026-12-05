@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_QT_TEST_MRCISTORYROWS_TESTS_H
-#define BITCOIN_QT_TEST_MRCISTORYROWS_TESTS_H
+#ifndef BITCOIN_QT_TEST_MRCHISTORYROWSTESTS_H
+#define BITCOIN_QT_TEST_MRCHISTORYROWSTESTS_H
 
 #include <QObject>
 #include <QTest>
@@ -26,4 +26,4 @@ private slots:
     void claim_request_row_carries_the_records_net();
 };
 
-#endif // BITCOIN_QT_TEST_MRCISTORYROWS_TESTS_H
+#endif // BITCOIN_QT_TEST_MRCHISTORYROWSTESTS_H

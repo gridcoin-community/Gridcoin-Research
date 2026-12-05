@@ -1327,6 +1327,7 @@ BOOST_AUTO_TEST_CASE(a_block_that_carries_a_superblock_and_pays_an_mrc_is_refuse
 
 BOOST_AUTO_TEST_CASE(payout_seconds_count_down_the_zero_payout_interval)
 {
+    LOCK(cs_main);
     const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
 
     // Halfway through the interval, half an interval to a positive payout.
@@ -1353,6 +1354,7 @@ BOOST_AUTO_TEST_CASE(payout_seconds_count_down_the_zero_payout_interval)
 
 BOOST_AUTO_TEST_CASE(submit_zone_splits_rejected_zero_payout_and_payable)
 {
+    LOCK(cs_main);
     const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
 
     // Under half the interval the mempool rejects the claim outright.

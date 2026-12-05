@@ -7,6 +7,8 @@
 
 #include "interfaces/mrc.h"
 
+#include <QString>
+
 class QLabel;
 class MRCModel;
 
