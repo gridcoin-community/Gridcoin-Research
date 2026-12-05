@@ -560,7 +560,8 @@ interfaces::MRCSnapshot BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost, boo
 int64_t MRCSecondsUntilPayable(const GRC::CpidOption& cpid,
                                int64_t last_reward_time,
                                int64_t reference_time,
-                               int64_t zero_payment_interval);
+                               int64_t zero_payment_interval)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //!
 //! \brief The payment interval the MRC fee rules measure, in seconds: the one
