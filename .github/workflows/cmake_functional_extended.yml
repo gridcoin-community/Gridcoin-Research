@@ -128,6 +128,7 @@ jobs:
       # Gating. --attempts only retries the known transient daemon RPC-startup
       # signature. The GRIDCOIND / GRIDCOINCLI overrides are the ones the
       # `functional_tests` CTest case supplies; the daemon doubles as the CLI.
+      # --jobs: one script per vCPU, at most 4.
       - name: Run the extended scripts
         env:
           GRIDCOIND: ${{ github.workspace }}/build/bin/gridcoinresearchd
@@ -137,6 +138,7 @@ jobs:
           "--configfile=${{ github.workspace }}/build/test/config.ini"
           ${{ steps.extended.outputs.scripts }}
           --ci --quiet --combinedlogslen=4000 --attempts=3
+          --jobs=$(( $(nproc) < 4 ? $(nproc) : 4 ))
 
       # On failure, keep the per-node datadirs (each holds <chain>/debug.log) so an
       # intermittent flake -- which often vanishes on the next run -- leaves a

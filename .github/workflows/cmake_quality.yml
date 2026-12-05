@@ -128,9 +128,14 @@ jobs:
           # On a slow runner this build's node has taken longer than 120 s
           # over a single consolidateunspent of 600 inputs.
           #
+          # FUNCTIONAL_TEST_JOBS=2: two test scripts at a time rather than one
+          # per vCPU, because each node of this build does several times the
+          # work of a plain one.
+          #
           # FUNCTIONAL_TEST_CTEST_TIMEOUT=7200: the functional_tests case lasts
-          # as long as the whole suite, which takes this build's node about two
-          # and a half times as long as the ThreadSanitizer job's.
+          # as long as the whole suite. One script at a time, this build's node
+          # took about two and a half times as long over it as the
+          # ThreadSanitizer job's.
           #
           # The Debug build type defines DEBUG_LOCKORDER (and
           # ABORT_ON_FAILED_ASSUME); ENABLE_DEBUG_LOCKORDER is spelled out
@@ -166,6 +171,7 @@ jobs:
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,float-divide-by-zero,integer,undefined" \
             -DFUNCTIONAL_TEST_ATTEMPTS=1 \
             -DFUNCTIONAL_TEST_TIMEOUT_FACTOR=8 \
+            -DFUNCTIONAL_TEST_JOBS=2 \
             -DFUNCTIONAL_TEST_CTEST_TIMEOUT=7200 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -294,6 +300,9 @@ jobs:
         run: |
           # FUNCTIONAL_TEST_ATTEMPTS=1: no retries, so a race that halts a node
           # and fails its test with a timeout is not hidden by a passing retry.
+          # FUNCTIONAL_TEST_JOBS=2: two test scripts at a time, as in the
+          # sanitizer job, because a ThreadSanitizer node runs several times
+          # slower.
           SAN="-fsanitize=thread -fno-omit-frame-pointer"
           cmake -B build_tsan \
             -DENABLE_GUI=OFF \
@@ -305,6 +314,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
             -DFUNCTIONAL_TEST_ATTEMPTS=1 \
+            -DFUNCTIONAL_TEST_JOBS=2 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -401,11 +411,12 @@ jobs:
         run: |
           # --timeout-factor because a node under memcheck runs several times
           # slower; --valgrind makes each node exit on its first error, which
-          # fails the test that started it.
+          # fails the test that started it. --jobs=2 for the same reason as the
+          # sanitizer jobs: two scripts at a time rather than one per vCPU.
           python3 test/functional/test_runner.py \
             --configfile=${{ github.workspace }}/build_valgrind/test/config.ini \
             --ci --quiet --combinedlogslen=4000 \
-            --valgrind --timeout-factor=10
+            --valgrind --timeout-factor=10 --jobs=2
 
   # ----------------------------------------------------------------------
   # JOB 2: Linter
