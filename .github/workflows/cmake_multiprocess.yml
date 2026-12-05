@@ -302,6 +302,8 @@ jobs:
           test -x "$MPGEN_BIN" || { echo "native mpgen not found"; exit 1; }
           echo "MPGEN_BIN=$MPGEN_BIN" >> $GITHUB_ENV
 
+      # FUNCTIONAL_TEST_JOBS: one functional test script per vCPU, at most 4. The
+      # nodes run under QEMU, but scripts running together barely slow each other.
       - name: Configure CMake (Cross, multiprocess)
         env:
           PKG_CONFIG_PATH: /usr/lib/arm-linux-gnueabihf/pkgconfig
@@ -322,6 +324,7 @@ jobs:
             -DENABLE_MULTIPROCESS=ON \
             -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/qemu-arm-static \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(nproc) < 4 ? $(nproc) : 4 )) \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 

@@ -442,11 +442,22 @@ else
     fi
 fi
 
+# Functional test scripts run at a time (FUNCTIONAL_TEST_JOBS): one per core, at
+# most 4, as in the CI jobs. At 4 the suite already ends with its longest script,
+# so more buys nothing. EXTRA_CMAKE_ARGS can override it.
+if [ "$CORES" -gt 4 ]; then
+    FUNCTIONAL_JOBS=4
+else
+    FUNCTIONAL_JOBS="$CORES"
+fi
+FUNCTIONAL_JOBS_CMAKE_FLAG="-DFUNCTIONAL_TEST_JOBS=$FUNCTIONAL_JOBS"
+
 echo "================================================================"
 echo "CONFIGURATION"
 echo "================================================================"
 echo "Target:       $TARGET"
 echo "CPU Cores:    $CORES"
+echo "Func. Jobs:   $FUNCTIONAL_JOBS"
 echo "Build Type:   $BUILD_TYPE"
 echo "Clean Build:  $CLEAN_BUILD"
 echo "Skip Deps:    $SKIP_DEPS"
@@ -514,6 +525,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "native" ]] && [[ "$(uname -s)" == "Lin
             $GUI_CMAKE_FLAG \
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
+            $FUNCTIONAL_JOBS_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
             -DENABLE_QRENCODE=ON \
             -DUSE_DBUS=ON \
@@ -608,6 +620,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "depends" ]] && [[ "$(uname -s)" == "Li
             $GUI_CMAKE_FLAG \
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
+            $FUNCTIONAL_JOBS_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
             -DUSE_QT6=ON \
             -DSTATIC_LIBS=ON \
@@ -706,6 +719,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "win64" ]] && [[ "$(uname -s)" == "Linu
             $GUI_CMAKE_FLAG \
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
+            $FUNCTIONAL_JOBS_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
             -DUSE_QT6=ON \
             -DENABLE_UPNP=ON \
@@ -836,6 +850,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "macos" ]] && [[ "$(uname -s)" == "Darw
             $GUI_CMAKE_FLAG \
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
+            $FUNCTIONAL_JOBS_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
             -DENABLE_QRENCODE=ON \
             -DENABLE_UPNP=ON \

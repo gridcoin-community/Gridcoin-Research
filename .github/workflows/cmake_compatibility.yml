@@ -92,6 +92,7 @@ jobs:
           key: ccache-compat-native-${{ github.sha }}
           restore-keys: ccache-compat-native-
 
+      # FUNCTIONAL_TEST_JOBS: one functional test script per vCPU, at most 4.
       - name: Configure CMake
         run: |
           cmake -B build_native \
@@ -104,6 +105,7 @@ jobs:
             -DENABLE_TESTS=ON \
             -DUSE_QT6=ON \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(nproc) < 4 ? $(nproc) : 4 )) \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 

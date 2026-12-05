@@ -1045,6 +1045,14 @@ if(ENABLE_TESTS AND ENABLE_DAEMON)
     # one of those signatures, and a retry that passes would hide it.
     set(FUNCTIONAL_TEST_ATTEMPTS 3 CACHE STRING "test_runner.py --attempts for the functional_tests ctest case")
 
+    # How many scripts the functional_tests case and the check-functional
+    # target run at a time (test_runner.py --jobs). The default of 1 runs them
+    # one after another. At 4, on a machine with the cores for it, the suite
+    # takes about a quarter of the time and ends with its longest script, so
+    # more buys nothing. build_targets.sh and the CI jobs set one per core, at
+    # most 4, and the sanitizer and Valgrind jobs set 2.
+    set(FUNCTIONAL_TEST_JOBS 1 CACHE STRING "test_runner.py --jobs for the functional_tests ctest case and the check-functional target")
+
     # The --timeout-factor the functional_tests case passes to test_runner.py.
     # Empty leaves it to --ci, whose factor of 4 gives a node 120 s to answer
     # one RPC call. The CI sanitizer job sets a larger factor, because a node
@@ -1055,10 +1063,10 @@ if(ENABLE_TESTS AND ENABLE_DAEMON)
         set(_functional_timeout_factor "--timeout-factor=${FUNCTIONAL_TEST_TIMEOUT_FACTOR}")
     endif()
 
-    # The ctest timeout of the functional_tests case, in seconds. While
-    # create_cache.py is not ported, test_runner.py runs the scripts one at a
-    # time, so the case lasts as long as the whole suite. The CI sanitizer job
-    # sets a longer one, because its node runs the suite several times slower.
+    # The ctest timeout of the functional_tests case, in seconds. With the
+    # default FUNCTIONAL_TEST_JOBS of 1 the case lasts as long as the whole
+    # suite run one script at a time. The CI sanitizer job sets a longer one,
+    # because its node runs the suite several times slower.
     set(FUNCTIONAL_TEST_CTEST_TIMEOUT 3600 CACHE STRING "ctest TIMEOUT of the functional_tests case, in seconds")
 
     find_package(Python3 COMPONENTS Interpreter)
@@ -1099,6 +1107,7 @@ if(ENABLE_TESTS AND ENABLE_DAEMON)
                         "${CMAKE_SOURCE_DIR}/test/functional/test_runner.py"
                         "--configfile=${CMAKE_BINARY_DIR}/test/config.ini"
                         --ci --quiet --combinedlogslen=4000 --attempts=${FUNCTIONAL_TEST_ATTEMPTS}
+                        --jobs=${FUNCTIONAL_TEST_JOBS}
                         ${_functional_timeout_factor}
             )
             set_tests_properties(functional_tests PROPERTIES
@@ -1121,6 +1130,7 @@ if(ENABLE_TESTS AND ENABLE_DAEMON)
                     ${Python3_EXECUTABLE}
                     "${CMAKE_SOURCE_DIR}/test/functional/test_runner.py"
                     "--configfile=${CMAKE_BINARY_DIR}/test/config.ini"
+                    --jobs=${FUNCTIONAL_TEST_JOBS}
             USES_TERMINAL
             VERBATIM
             COMMENT "Running Gridcoin functional test suite"

@@ -153,6 +153,38 @@ BASE_SCRIPTS = [
     #   - interface_cli.py: drives gridcoinresearchd in client mode and asserts
     #     string->JSON arg conversion (RPCConvertValues) round-trips for int/
     #     bool/array/object args plus the dual-mode `logging <category>` form
+    # The longest scripts go first, so that a run of several scripts at a
+    # time starts them before the short ones and does not end waiting on one
+    # of them. These take from about 40 seconds to about 5 minutes each.
+    # feature_vote_origin_claims.py: for polls that start at or after v15 the
+    # wallet claims its own recirculated change by the mature input it came
+    # from, so immediate re-votes, votes on two polls and a vote after a stake
+    # carry the coin; the trace stops at its limit, multisig outputs are never
+    # claimed, and older polls keep the confirmation rule.
+    'feature_vote_origin_claims.py',
+    # feature_vote_tally_oracle.py: seeded random voting, spending, staking,
+    # reorgs and restarts, with every poll's result compared to an independent
+    # Python tally. About 1-2 minutes per seed at the default steps. The second
+    # seed drives more re-votes than the default one. Longer local runs:
+    # --seed=N --steps=M.
+    'feature_vote_tally_oracle.py',
+    'feature_vote_tally_oracle.py --seed=5',
+    # feature_vote_balance_weight.py: from v15 a vote whose own transaction
+    # spends a claimed coin keeps that coin's weight in the change it returns,
+    # and a re-vote replaces the earlier vote and takes the coin's weight.
+    'feature_vote_balance_weight.py',
+    'feature_vote_results.py',
+    # feature_v15_spacing.py: crosses v15 on regtest and checks both retarget rules, kernel easing,
+    # the miner's stamp guard and the penalty-free future band.
+    'feature_v15_spacing.py',
+    # feature_no_mainnet_seeds_on_regtest.py: neither compiled-in mainnet seed
+    # list -- the DNS seed hostnames resolved at startup, nor the pnSeed
+    # addresses injected after 60 seconds with an empty addrman -- may reach a
+    # regtest node. The pnSeed arm spends ten seconds watching a connection loop
+    # that must stay quiet. Like feature_mrc.py and wallet_splitunspent.py it
+    # stays in BASE_SCRIPTS rather than EXTENDED_SCRIPTS: it is deterministic and
+    # drives no staking, so duration is its only cost.
+    'feature_no_mainnet_seeds_on_regtest.py',
     'feature_hello.py',
     'feature_stop_node_without_rpc.py',
     # feature_stop_node_twice.py: a second stop of a node that exited non-zero
@@ -264,7 +296,6 @@ BASE_SCRIPTS = [
     # string that reads as true.
     'rpc_changesettings.py',
     'feature_sidestake.py',
-    'feature_vote_results.py',
     # feature_poll_registry.py: the poll registry keeps polls and votes across a reorg and a restart.
     'feature_poll_registry.py',
     # feature_poll_finish_by_block.py: a poll finishes at its first block past the end, not by the wall clock.
@@ -295,9 +326,6 @@ BASE_SCRIPTS = [
     # can collide, reconnect, and assert the shorter node reorganizes. It was
     # in EXTENDED_SCRIPTS while it raced two stakers on the shared premine.
     'feature_reorg.py',
-    # feature_v15_spacing.py: crosses v15 on regtest and checks both retarget rules, kernel easing,
-    # the miner's stamp guard and the penalty-free future band.
-    'feature_v15_spacing.py',
     # feature_v15_six_heights.py: all six v15 heights at one block, the first superblocks past it, and a reorg back.
     'feature_v15_six_heights.py',
     # feature_reorg_conflicted.py: a wallet transaction conflicted by a block
@@ -325,23 +353,6 @@ BASE_SCRIPTS = [
     # framework gave it, not the host's, and a -boincdatadir on the command
     # line still decides the directory.
     'feature_own_boinc_dir.py',
-    # feature_vote_balance_weight.py: from v15 a vote whose own transaction
-    # spends a claimed coin keeps that coin's weight in the change it returns,
-    # and a re-vote replaces the earlier vote and takes the coin's weight.
-    'feature_vote_balance_weight.py',
-    # feature_vote_origin_claims.py: for polls that start at or after v15 the
-    # wallet claims its own recirculated change by the mature input it came
-    # from, so immediate re-votes, votes on two polls and a vote after a stake
-    # carry the coin; the trace stops at its limit, multisig outputs are never
-    # claimed, and older polls keep the confirmation rule.
-    'feature_vote_origin_claims.py',
-    # feature_vote_tally_oracle.py: seeded random voting, spending, staking,
-    # reorgs and restarts, with every poll's result compared to an independent
-    # Python tally. About 1-2 minutes per seed at the default steps. The second
-    # seed drives more re-votes than the default one. Longer local runs:
-    # --seed=N --steps=M.
-    'feature_vote_tally_oracle.py',
-    'feature_vote_tally_oracle.py --seed=5',
     # feature_blockindex_verification.py: LoadBlockIndex's startup
     # verification pass over a block whose payload was corrupted without
     # disturbing its header, the one corruption class that arms its
@@ -354,14 +365,6 @@ BASE_SCRIPTS = [
     # feature_reindex_loadblock.py: -reindex together with -loadblock is
     # refused at startup, before any block data file is renamed.
     'feature_reindex_loadblock.py',
-    # feature_no_mainnet_seeds_on_regtest.py: neither compiled-in mainnet seed
-    # list -- the DNS seed hostnames resolved at startup, nor the pnSeed
-    # addresses injected after 60 seconds with an empty addrman -- may reach a
-    # regtest node. The pnSeed arm spends ten seconds watching a connection loop
-    # that must stay quiet, which puts it alongside feature_mrc.py and
-    # wallet_splitunspent.py rather than in EXTENDED_SCRIPTS: it is deterministic
-    # and drives no staking, so duration is its only cost.
-    'feature_no_mainnet_seeds_on_regtest.py',
     # feature_no_update_check_on_regtest.py: the GitHub release check must not be
     # armed on regtest. Pins the decision rather than the request, because
     # CScheduler runs on the real clock and setmocktime cannot reach the
@@ -592,6 +595,13 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
         coverage = None
 
     if len(test_list) > 1 and jobs > 1:
+        # create_cache.py is not ported. Every script sets
+        # setup_clean_chain = True and starts from its own clean regtest
+        # chain, so none reads the shared cache and the scripts run in
+        # parallel without one. The framework's cache builder does not run on
+        # Gridcoin (it starts its node with -disablewallet, which
+        # gridcoinresearchd rejects), so a script that left setup_clean_chain
+        # unset would fail on its first run, one at a time or in parallel.
         create_cache_path = tests_dir + 'create_cache.py'
         if os.path.isfile(create_cache_path):
             # Populate cache
@@ -600,12 +610,6 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
             except subprocess.CalledProcessError as e:
                 sys.stdout.buffer.write(e.output)
                 raise
-        else:
-            # create_cache.py hasn't been ported to this PR. Force
-            # sequential execution so tests don't race on a missing
-            # shared cache.
-            logging.warning("create_cache.py not present; forcing jobs=1 (no shared cache available).")
-            jobs = 1
 
     #Run Tests
     job_queue = TestHandler(

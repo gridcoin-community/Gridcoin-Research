@@ -224,6 +224,7 @@ jobs:
              EXTRA_CMAKE_ARGS=""
           fi
 
+          # FUNCTIONAL_TEST_JOBS: one functional test script per vCPU, at most 4.
           cmake -B ${{ matrix.build_dir }} \
             --toolchain "$TOOLCHAIN_PATH" \
             -DENABLE_GUI=ON \
@@ -233,6 +234,7 @@ jobs:
             -DENABLE_TESTS=ON \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DDEP_LIB="${DEP_LIB_PATH}" \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(nproc) < 4 ? $(nproc) : 4 )) \
             $EXTRA_CMAKE_ARGS \
             $CC_LAUNCHER \
             $CXX_LAUNCHER \
@@ -612,6 +614,7 @@ jobs:
           QT6_PATH=$(brew --prefix)
           OPENSSL_ROOT=$(brew --prefix openssl@3)
 
+          # FUNCTIONAL_TEST_JOBS: one functional test script per vCPU, at most 4.
           cmake -B build \
             -DCMAKE_PREFIX_PATH="$QT6_PATH" \
             -DENABLE_GUI=ON \
@@ -626,6 +629,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ env.MACOS_DEPLOYMENT_TARGET }} \
             -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" \
             -DPython3_EXECUTABLE="${RUNNER_TEMP}/venv/bin/python3" \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(sysctl -n hw.logicalcpu) < 4 ? $(sysctl -n hw.logicalcpu) : 4 )) \
             $CC_LAUNCHER \
             $CXX_LAUNCHER
 
@@ -1098,6 +1102,7 @@ jobs:
           QT6_PATH=$(brew --prefix)
           OPENSSL_ROOT=$(brew --prefix openssl@3)
 
+          # FUNCTIONAL_TEST_JOBS: one functional test script per vCPU, at most 4.
           cmake -B build \
             -DCMAKE_PREFIX_PATH="$QT6_PATH" \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
@@ -1113,6 +1118,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ env.MACOS_DEPLOYMENT_TARGET }} \
             -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT" \
             -DPython3_EXECUTABLE="${RUNNER_TEMP}/venv/bin/python3" \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(sysctl -n hw.logicalcpu) < 4 ? $(sysctl -n hw.logicalcpu) : 4 )) \
             $CC_LAUNCHER \
             $CXX_LAUNCHER
 

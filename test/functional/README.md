@@ -79,9 +79,15 @@ Useful flags: `--jobs=N`, `--tmpdirprefix=DIR`, `--nocleanup`, `--tracerpc`,
   pass RPC amounts as Python floats (a `Decimal` serializes to a JSON string).
 - **`getblock` has no raw-hex mode** — it always returns JSON. To get block
   bytes, fetch them over P2P (`getdata`); see `p2p_block_tx_relay.py`.
-- **Serial execution.** `create_cache.py` is not ported (Bitcoin's cache builder
-  is proof-of-work; the premine makes it unnecessary), so `test_runner.py` runs
-  with `--jobs=1`. Fine for the current suite size.
+- **Parallel execution.** `create_cache.py` is not ported (Bitcoin's cache builder
+  is proof-of-work; the premine makes it unnecessary). Every script sets
+  `setup_clean_chain = True` and starts from its own clean chain, so
+  `test_runner.py` runs `--jobs` scripts at a time (default 4) without a shared
+  cache. A new script must set it too. The `functional_tests` CTest case and the
+  `check-functional` target pass `--jobs` from the CMake cache variable
+  `FUNCTIONAL_TEST_JOBS` (default 1); `build_targets.sh` sets it to one per core,
+  at most 4. `BASE_SCRIPTS` lists the longest scripts first, so a parallel run
+  starts them early.
 
 ## Test inventory
 

@@ -107,6 +107,8 @@ jobs:
       # FUNCTIONAL_TEST_ATTEMPTS=1: no retries. A node an assertion aborts can
       # fail its test with one of the timeouts test_runner.py retries, and a
       # retry that passes would hide the abort.
+      #
+      # FUNCTIONAL_TEST_JOBS: one test script per vCPU, at most 4.
       - name: Configure CMake
         run: |
           cmake -B build \
@@ -116,6 +118,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DCMAKE_CXX_FLAGS="-D_GLIBCXX_ASSERTIONS" \
             -DFUNCTIONAL_TEST_ATTEMPTS=1 \
+            -DFUNCTIONAL_TEST_JOBS=$(( $(nproc) < 4 ? $(nproc) : 4 )) \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
