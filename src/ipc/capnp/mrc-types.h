@@ -7,6 +7,9 @@
 
 #include <interfaces/mrc.h>
 
+// uint256 <-> Data marshalling (getBlockMrcFees txid).
+#include <ipc/capnp/common-types.h>
+
 // The MRC schema imports handler.capnp (handleMRCChanged returns Handler) and
 // node.capnp (the callback reuses Node.VoidCallback); their proxy types must be
 // in scope to marshal those.
@@ -18,6 +21,7 @@
 #include <mp/proxy-types.h>
 
 #include <mp/type-context.h>
+#include <mp/type-data.h>
 #include <mp/type-decay.h>
 #include <mp/type-function.h>
 #include <mp/type-interface.h>

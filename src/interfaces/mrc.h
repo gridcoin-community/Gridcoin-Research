@@ -23,6 +23,21 @@ class ConnectionScope;
 
 class Handler;
 
+//! What submitting a claim now would do, consensus-wise: the three zones from
+//! the two separate consensus rules (mempool acceptance and the fee formula).
+//! Declared here at the seam so the node side and every front end share one
+//! enumeration instead of restating the numeric values; GRC::MRCSubmitZone is
+//! an alias of it. The boundary is measured at block times, which drift, so
+//! near a boundary the zone can disagree briefly with what the network
+//! actually accepts.
+enum class MRCSubmitZone : int8_t
+{
+    UNKNOWN = 0,      //!< No interval derivable: no reward time and no beacon.
+    REJECTED = 1,     //!< Interval under half: the network would not accept.
+    ZERO_PAYOUT = 2,  //!< Accepted, but the fee takes the whole accrual.
+    PAYABLE = 3,      //!< A positive net payout.
+};
+
 //! One atomic, node-side read of everything the MRC request page needs
 //! (Phase 1d-i). Produced under a single cs_main hold so every field is
 //! consistent with one chain tip — replacing MRCModel's former GUI-thread
@@ -109,12 +124,8 @@ struct MRCSnapshot
     //! fee-free: the fee schedule still applies.
     int64_t seconds_until_payable = -1;
 
-    //! What submitting now would do, consensus-wise: the GRC::MRCSubmitZone
-    //! value (0 unknown, 1 rejected, 2 accepted-but-zero-payout, 3 payable).
-    //! The boundary is measured at block times, which drift, so near the
-    //! half-interval line the zone can disagree briefly with what the network
-    //! actually accepts.
-    int8_t submit_zone = 0;
+    //! What submitting now would do, consensus-wise: see MRCSubmitZone.
+    MRCSubmitZone submit_zone = MRCSubmitZone::UNKNOWN;
 
     //! True when a claim at this request's fee fits the next paying block's
     //! fee-ranked slots: the queue holds no more than output_limit entries or
@@ -158,20 +169,15 @@ struct MRCSubmitResult
     CAmount fresh_reward = 0;
 };
 
-//! The MRC fee split attributed to one payout, computed node-side from the
-//! block's MRC contracts: the contract whose net (research subsidy less fee)
-//! equals the given payout supplies the numbers, so a wallet that received
-//! one claim's payout of a multi-claim block sees that claim's fee split,
-//! not the block's aggregate over every researcher. With no contract matching
-//! the payout the block-wide aggregate is returned — the getblock RPC's
-//! mrc_foundation_fees / mrc_staker_fees / mrc_net_paid_to_researchers for
-//! the block (src/rpc/blockchain.cpp). The split exists for every MRC-paying
-//! block regardless of which wallet staked it, so the GUI needs none of the
-//! block's outputs in its own records.
+//! The MRC fee split of ONE claim of a block, computed node-side from the
+//! block's MRC contracts. The claim is identified exactly - never by amount,
+//! which is not unique when a block pays several claims - so a wallet that
+//! received or paid one claim of a multi-claim block sees that claim's fee
+//! split, not the block's aggregate over every researcher.
 struct MRCBlockFees
 {
-    //! True when the transaction resolved to a block; the fields below are
-    //! meaningless when it did not (the caller shows N/A).
+    //! True when the transaction and the claim's contract both resolved; the
+    //! fields below are meaningless when they did not (the caller shows N/A).
     bool found = false;
 
     CAmount foundation_fees = 0;
@@ -226,16 +232,16 @@ public:
     //! so it never reports VALID while the node has aged out of sync.
     virtual bool isOutOfSync() = 0;
 
-    //! LOCAL ONLY like bindConnectionScope (no capnp ordinal, so no peer can
-    //! call it): resolve \p txid to its block and return the MRC fee split of
-    //! the contract paying \p payout (net = subsidy - fee) in that block,
-    //! falling back to the block-wide aggregate when no contract matches.
-    //! The IPC proxy keeps this default, which reports found = false, so a
-    //! multiprocess GUI shows N/A.
-    virtual MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout)
-    {
-        return MRCBlockFees();
-    }
+    //! Resolve a payment row of the MRC history to its claim's fee split.
+    //! \p txid is the staking transaction and \p vout the output index the
+    //! row's record carries: the block pays its claims from the outputs that
+    //! follow the sidestakes, in contract order, so the pair identifies the
+    //! claim exactly - the node takes the claim's CPID from the block index
+    //! context and answers with that contract's split. Found = false when the
+    //! transaction, its block, or the contract does not resolve (the caller
+    //! shows N/A); the split exists for every MRC-paying block regardless of
+    //! which wallet staked it.
+    virtual MRCBlockFees getBlockMrcFees(const uint256& txid, unsigned int vout) = 0;
 
     //! Subscribe to the node's MRCChanged notification (the mempool MRC set
     //! changed) — the GUI re-snapshots on it.
@@ -259,6 +265,7 @@ std::unique_ptr<MRC> MakeMRC(CWallet* wallet);
 // copyable value type the node side can fill and ship across the boundary.
 INTERFACES_ASSERT_MARSHALABLE(MRCSnapshot);
 INTERFACES_ASSERT_MARSHALABLE(MRCSubmitResult);
+INTERFACES_ASSERT_MARSHALABLE(MRCBlockFees);
 } // namespace interfaces
 
 #endif // GRIDCOIN_INTERFACES_MRC_H

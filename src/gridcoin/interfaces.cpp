@@ -53,6 +53,7 @@
 #include "streams.h"
 #include "sync.h"
 #include "txmempool.h"
+#include "util/fraction.h"
 #include "util/strencodings.h"
 #include "util/string.h"
 #include "validation.h"
@@ -135,19 +136,23 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     // Decision-support data (#3614): how long before a new claim pays, and
     // what submitting right now would do, measured at the tip time. A claim
     // under half the zero-payout interval is rejected by the mempool; inside
-    // the interval the fee takes the whole accrual. No accrual account entry
-    // gives no estimate (-1 / UNKNOWN): the fee formula falls back to the
-    // beacon age there, which this does not model.
+    // the interval the fee takes the whole accrual. The elapsed figure is the
+    // one the fee rule itself uses (GRC::MRCPaymentInterval): a researcher
+    // with no paid reward is measured from the beacon's age, so these rows
+    // answer wherever ComputeMRCFee can. No reward time and no beacon gives
+    // no estimate (-1 / UNKNOWN).
+    GRC::CpidOption payout_cpid;
     int64_t payout_last_reward_time = 0;
-    if (const GRC::CpidOption payout_cpid = GRC::Researcher::Get()->Id().TryCpid()) {
-        payout_last_reward_time = GRC::Tally::GetAccount(*payout_cpid).LastRewardTime();
+    if (const GRC::CpidOption id = GRC::Researcher::Get()->Id().TryCpid()) {
+        payout_cpid = id;
+        payout_last_reward_time = GRC::Tally::GetAccount(*id).LastRewardTime();
     }
     snap.seconds_until_payable = GRC::MRCSecondsUntilPayable(
-        payout_last_reward_time, pindexBest->GetBlockTime(),
+        payout_cpid, payout_last_reward_time, pindexBest->GetBlockTime(),
         Params().GetConsensus().MRCZeroPaymentInterval);
-    snap.submit_zone = static_cast<int8_t>(GRC::MRCGetSubmitZone(
-        payout_last_reward_time, pindexBest->GetBlockTime(),
-        Params().GetConsensus().MRCZeroPaymentInterval));
+    snap.submit_zone = GRC::MRCGetSubmitZone(
+        payout_cpid, payout_last_reward_time, pindexBest->GetBlockTime(),
+        Params().GetConsensus().MRCZeroPaymentInterval);
 
     GRC::MRC mrc;
     CAmount reward = 0;
@@ -338,7 +343,7 @@ public:
         return OutOfSyncByAge();
     }
 
-    MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout) override
+    MRCBlockFees getBlockMrcFees(const uint256& txid, unsigned int vout) override
     {
         LOCK(cs_main);
 
@@ -361,21 +366,33 @@ public:
             return split;
         }
 
-        // Each MRC contract's fee splits into the foundation share
-        // (FoundationSideStakeAllocation = 4/5, integer floor) and the staker
-        // remainder; a contract's net to its researcher is the paid research
-        // subsidy less the whole fee. Accumulate the block-wide figures (the
-        // getblock RPC's mrc_foundation_fees / mrc_staker_fees /
-        // mrc_net_paid_to_researchers, src/rpc/blockchain.cpp) while looking
-        // for the contract whose net equals this row's payout: that contract
-        // is what the row's wallet received, so its split — not the aggregate
-        // over every researcher of a multi-claim block — answers for the row.
-        // Two contracts with the same net are the same split, so the first
-        // match is exact either way.
-        const Fraction allocation = FoundationSideStakeAllocation();
+        // The block pays its claims from the outputs that follow the
+        // sidestakes, one per contract, in contract order: exactly the
+        // position mapping the wallet uses to classify an output as an MRC
+        // payment (CWallet's generated-type classification). So the row's
+        // output index identifies the claim, and the block index carries that
+        // position's CPID - the lookup never touches amounts, which are not
+        // unique when a block pays several claims.
+        const auto& contexts = pindex->m_mrc_researchers;
 
-        MRCBlockFees aggregate;
-        MRCBlockFees claim;
+        if (contexts.empty() || vout < tx.vout.size() - contexts.size()) {
+            return split; // not an MRC payment output
+        }
+
+        const size_t position = vout - (tx.vout.size() - contexts.size());
+
+        if (position >= contexts.size()) {
+            return split; // defensive: the index is inside the outputs above
+        }
+
+        const GRC::Cpid& claim_cpid = contexts[position]->m_cpid;
+
+        // The claim's fee splits into the foundation share
+        // (FoundationSideStakeAllocation = 4/5, integer floor) and the staker
+        // remainder; the net to its researcher is the paid research subsidy
+        // less the whole fee - the same arithmetic the miner and the getblock
+        // RPC use (src/rpc/blockchain.cpp), applied to this one contract.
+        const Fraction allocation = FoundationSideStakeAllocation();
 
         for (const CTransaction& vtx : block.vtx) {
             for (const GRC::Contract& contract : vtx.GetContracts()) {
@@ -385,28 +402,22 @@ public:
 
                 const GRC::MRC mrc = contract.CopyPayloadAs<GRC::MRC>();
 
-                const CAmount foundation_fee = mrc.m_fee * allocation.GetNumerator()
-                                               / allocation.GetDenominator();
+                const GRC::CpidOption cpid = mrc.m_mining_id.TryCpid();
 
-                aggregate.foundation_fees += foundation_fee;
-                aggregate.staker_fees += mrc.m_fee - foundation_fee;
-                aggregate.net_paid_to_researchers += mrc.m_research_subsidy - mrc.m_fee;
-
-                if (claim.found) {
+                if (!cpid || *cpid != claim_cpid) {
                     continue;
                 }
 
-                if (mrc.m_research_subsidy - mrc.m_fee == payout) {
-                    claim.foundation_fees = foundation_fee;
-                    claim.staker_fees = mrc.m_fee - foundation_fee;
-                    claim.net_paid_to_researchers = payout;
-                    claim.found = true;
-                }
+                split.foundation_fees = mrc.m_fee * allocation.GetNumerator()
+                                        / allocation.GetDenominator();
+                split.staker_fees = mrc.m_fee - split.foundation_fees;
+                split.net_paid_to_researchers = mrc.m_research_subsidy - mrc.m_fee;
+                split.found = true;
+                return split; // one MRC per CPID per block by construction
             }
         }
 
-        aggregate.found = true;
-        return claim.found ? claim : aggregate;
+        return split; // the contract did not resolve: the caller shows N/A
     }
 
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
