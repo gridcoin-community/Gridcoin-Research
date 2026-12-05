@@ -141,11 +141,12 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
     // with no paid reward is measured from the beacon's age, so these rows
     // answer wherever ComputeMRCFee can. No reward time and no beacon gives
     // no estimate (-1 / UNKNOWN).
-    GRC::CpidOption payout_cpid;
+    // CpidOption is optional<const Cpid>: construct it once, never assign.
+    const GRC::CpidOption payout_cpid = GRC::Researcher::Get()->Id().TryCpid();
     int64_t payout_last_reward_time = 0;
-    if (const GRC::CpidOption id = GRC::Researcher::Get()->Id().TryCpid()) {
-        payout_cpid = id;
-        payout_last_reward_time = GRC::Tally::GetAccount(*id).LastRewardTime();
+
+    if (payout_cpid) {
+        payout_last_reward_time = GRC::Tally::GetAccount(*payout_cpid).LastRewardTime();
     }
     snap.seconds_until_payable = GRC::MRCSecondsUntilPayable(
         payout_cpid, payout_last_reward_time, pindexBest->GetBlockTime(),
