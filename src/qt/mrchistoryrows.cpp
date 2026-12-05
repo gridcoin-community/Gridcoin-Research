@@ -4,7 +4,7 @@
 
 #include "mrchistoryrows.h"
 
-#include "util/strencodings.h"
+#include <tinyformat.h>
 
 #include <map>
 #include <set>
