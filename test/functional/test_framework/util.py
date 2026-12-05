@@ -301,7 +301,11 @@ MAX_NODES = 12
 # possible there. If it recurs, set TEST_RUNNER_PORT_MIN to a range outside the local
 # sysctl (OpenBSD net.inet.ip.portfirst/portlast, FreeBSD
 # net.inet.ip.portrange.first/last).
-PORT_MIN = int(os.getenv('TEST_RUNNER_PORT_MIN', default=16000))
+#
+# test_runner.py reserves a window before it starts any script, and passes it to
+# every script in TEST_RUNNER_PORT_MIN (see port_window.py).
+PORT_MIN_DEFAULT = 16000
+PORT_MIN = int(os.getenv('TEST_RUNNER_PORT_MIN', default=PORT_MIN_DEFAULT))
 # The number of ports to "reserve" for p2p and rpc, each. Each portseed takes
 # MAX_NODES ports, and test_runner hands out one portseed per test attempt, so 2000
 # covers ~165 attempts before the modulo wraps.
