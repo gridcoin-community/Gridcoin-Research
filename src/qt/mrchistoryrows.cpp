@@ -13,7 +13,7 @@
 
 std::string MrcFeesCacheKey(const uint256& txid, unsigned int vout)
 {
-    return txid.GetHex() + ":" + std::to_string(vout);
+    return txid.GetHex() + ":" + strprintf("%u", vout);
 }
 
 std::vector<MrcHistoryRow> BuildMrcHistoryRows(
