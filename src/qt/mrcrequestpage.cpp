@@ -4,6 +4,7 @@
 
 #include "qspinbox.h"
 #include "mrcrequestpage.h"
+#include "mrcstatus.h"
 #include "forms/ui_mrcrequestpage.h"
 #include "walletmodel.h"
 #include "optionsmodel.h"
@@ -112,26 +113,24 @@ void MRCRequestPage::updateMRCStatus()
         display_unit = m_wallet_model->getOptionsModel()->getDisplayUnit();
     }
 
-    ui->mrcQueueLimit->setText(QString::number(m_mrc_model->getMRCOutputLimit()));
-    ui->numMRCInQueue->setText(QString::number(m_mrc_model->getMRCQueueLength()));
+    // The labeled queue, fee and timing figures, filled by the shared
+    // helper the MRC tab uses too, so the two surfaces cannot drift. The
+    // position, minimum-fee and per-status button and icon logic below
+    // stays the dialog's own.
+    GRC::MRCStatusDisplay status_display;
+    status_display.output_limit = ui->mrcQueueLimit;
+    status_display.queue_count = ui->numMRCInQueue;
+    status_display.head_fee = ui->mrcQueueHeadFee;
+    status_display.tail_fee = ui->mrcQueueTailFee;
+    status_display.pay_limit_fee = ui->mrcQueuePayLimitFee;
+    status_display.total_fee = ui->mrcTotalFee;
+    status_display.net_payout = ui->mrcNetPayout;
+    status_display.zone = ui->mrcSubmitZone;
+    status_display.payable_in = ui->mrcPayableIn;
+    status_display.pay_window = ui->mrcPayWindow;
+    status_display.stake_eta = ui->mrcStakeEta;
 
-    if (m_mrc_model->getMRCQueueLength() > 0) {
-        ui->mrcQueueHeadFee->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueueHeadFee()));
-    } else {
-        ui->mrcQueueHeadFee->setText(tr("N/A"));
-    }
-
-    if (m_mrc_model->getMRCQueueLength() >= m_mrc_model->getMRCOutputLimit()) {
-        ui->mrcQueuePayLimitFee->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueuePayLimitFee()));
-    } else {
-        ui->mrcQueuePayLimitFee->setText(tr("N/A"));
-    }
-
-    if (m_mrc_model->getMRCQueueLength() > 0) {
-        ui->mrcQueueTailFee->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueueTailFee()));
-    } else {
-        ui->mrcQueueTailFee->setText(tr("N/A"));
-    }
+    GRC::UpdateMRCStatus(*m_mrc_model, status_display, display_unit);
 
     MRCRequestStatus s;
     QString e;
@@ -144,7 +143,7 @@ void MRCRequestPage::updateMRCStatus()
 
         switch (s) {
         case MRCRequestStatus::PENDING:
-            message = e + " MRC request cannot be submitted.";
+            message = e + " " + tr("MRC request cannot be submitted.");
 
             ui->mrcQueuePosition->setText(QString::number(m_mrc_model->getMRCPos() + 1));
             ui->mrcQueuePositionLabel->setText(tr("Your Submitted MRC Request Position in Queue"));
@@ -201,7 +200,7 @@ void MRCRequestPage::updateMRCStatus()
 
             break;
         case MRCRequestStatus::QUEUE_FULL:
-            message = e + " MRC request cannot be submitted.";
+            message = e + " " + tr("MRC request cannot be submitted.");
 
             ui->mrcQueuePosition->setText(tr("N/A"));
             ui->mrcQueuePositionLabel->setText(tr("Your Projected MRC Request Position in Queue"));
@@ -228,7 +227,7 @@ void MRCRequestPage::updateMRCStatus()
 
             break;
         default:
-            message = e + " MRC request cannot be submitted.";
+            message = e + " " + tr("MRC request cannot be submitted.");
 
             ui->mrcQueuePosition->setText(tr("N/A"));
             ui->mrcQueuePositionLabel->setText(tr("Your Projected MRC Request Position in Queue"));
@@ -248,7 +247,7 @@ void MRCRequestPage::updateMRCStatus()
 
         ui->mrcSubmitButton->setToolTip(message);
     } else {
-        message = "Submits the MRC request.";
+        message = tr("Submits the MRC request.");
 
         ui->mrcQueuePosition->setText(QString::number(m_mrc_model->getMRCPos() + 1));
         ui->mrcQueuePositionLabel->setText(tr("Your Projected MRC Request Position in Queue"));
@@ -267,42 +266,6 @@ void MRCRequestPage::updateMRCStatus()
         ui->ErrorIconLabel->hide();
         ui->ErrorIconLabel->setToolTip("");
     }
-
-    // The fee and net payout the request would carry: the quote while one is
-    // outstanding is not yet those of the boost shown.
-    if (m_mrc_model->isQuoteUpdating()) {
-        ui->mrcTotalFee->setText(tr("Updating..."));
-        ui->mrcNetPayout->setText(tr("Updating..."));
-    } else {
-        ui->mrcTotalFee->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCTotalFee()));
-        ui->mrcNetPayout->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCNetPayout()));
-    }
-
-    // Claim and stake timing (#3614): consensus facts side by side, no
-    // verdicts. The zone encodings mirror GRC::MRCSubmitZone across the
-    // interfaces seam; src/test/gridcoin/mrc_tests.cpp pins the core side and
-    // src/qt/test/mrcmodeltests.cpp pins the pass-through.
-    static constexpr int8_t kZoneRejected = 1;
-    static constexpr int8_t kZoneZeroPayout = 2;
-    static constexpr int8_t kZonePayable = 3;
-
-    QString zone_text = tr("Unknown");
-    switch (m_mrc_model->getMRCSubmitZone()) {
-    case kZoneRejected:   zone_text = tr("Rejected: inside half the cooldown"); break;
-    case kZoneZeroPayout: zone_text = tr("Accepted, but the fee takes the whole accrual"); break;
-    case kZonePayable:    zone_text = tr("Payable"); break;
-    default: break;
-    }
-    ui->mrcSubmitZone->setText(zone_text);
-
-    const int64_t payable_in = m_mrc_model->getMRCSecondsUntilPayable();
-    ui->mrcPayableIn->setText(payable_in >= 0 ? formatDuration(payable_in) : tr("N/A"));
-
-    ui->mrcPayWindow->setText(m_mrc_model->isMRCWithinPayWindow() ? tr("Yes") : tr("No"));
-
-    ui->mrcStakeEta->setText(m_mrc_model->hasEstimatedTimeToStake()
-                                 ? formatDuration(static_cast<int64_t>(m_mrc_model->getEstimatedTimeToStakeSeconds()))
-                                 : tr("No estimate"));
 
     const QString notice = m_mrc_model->getSubmitNotice();
 
@@ -367,17 +330,6 @@ void MRCRequestPage::showMRCStatus(const MRCModel::ModelStatus& status) {
     assert(false);
 }
 
-QString MRCRequestPage::formatDuration(int64_t seconds)
-{
-    const int64_t days = seconds / 86400;
-    const int64_t hours = (seconds % 86400) / 3600;
-    const int64_t minutes = (seconds % 3600) / 60;
-
-    if (days > 0) return tr("%1 d %2 h").arg(days).arg(hours);
-    if (hours > 0) return tr("%1 h %2 m").arg(hours).arg(minutes);
-    return tr("%1 m").arg(minutes);
-}
-
 void MRCRequestPage::submitMRC()
 {
     MRCRequestStatus s;
@@ -432,7 +384,7 @@ void MRCRequestPage::submitMRC()
     m_mrc_model->walletStatusChanged(static_cast<int>(m_wallet_model->getEncryptionStatus()));
 
     if (!m_mrc_model->submitMRC(s, e, confirmed_fee, confirmed_net, std::move(unlock))) {
-        message = e + " MRC request cannot be submitted.";
+        message = e + " " + tr("MRC request cannot be submitted.");
 
         ui->mrcSubmitButton->setToolTip(message);
     }

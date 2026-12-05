@@ -45,12 +45,6 @@ private:
     //! In any other state, a customized blank form with a specialized message is shown based on the status value.
     void showMRCStatus(const MRCModel::ModelStatus& status);
 
-    //!
-    //! \brief formatDuration renders a span in the coarsest two units (d/h,
-    //! h/m, or m) for the timing rows of the claim page.
-    //!
-    static QString formatDuration(int64_t seconds);
-
 private slots:
     void buttonBoxClicked(QAbstractButton* button);
     void updateMRCStatus();

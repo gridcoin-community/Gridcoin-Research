@@ -1330,21 +1330,25 @@ BOOST_AUTO_TEST_CASE(payout_seconds_count_down_the_zero_payout_interval)
     const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
 
     // Halfway through the interval, half an interval to a positive payout.
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 1000 + zero / 2, zero), zero / 2);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 1000 + zero / 2, zero), zero / 2);
 
     // At the end of the interval the fee is a fraction of the accrual again,
     // and past it a new claim pays now.
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 1000 + zero, zero), 0);
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 1000 + zero + 12345, zero), 0);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 1000 + zero, zero), 0);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 1000 + zero + 12345, zero), 0);
 
     // A reference time at or before the last reward (block-time skew) counts as
     // no interval elapsed: the whole wait remains.
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 1000, zero), zero);
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 900, zero), zero);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 1000, zero), zero);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 900, zero), zero);
 
-    // No accrual account entry, or no consensus interval, gives no estimate.
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(0, 1000, zero), -1);
-    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(1000, 1000, 0), -1);
+    // No reward time and no CPID to fall back to a beacon with, or no
+    // consensus interval, gives no estimate. (With a CPID the same fallback
+    // ComputeMRCFee uses - the active beacon's age - is what these helpers
+    // measure through the shared MRCPaymentInterval; the empty CPID keeps
+    // these cases on the reward-time term alone.)
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 0, 1000, zero), -1);
+    BOOST_CHECK_EQUAL(GRC::MRCSecondsUntilPayable(GRC::CpidOption(), 1000, 1000, 0), -1);
 }
 
 BOOST_AUTO_TEST_CASE(submit_zone_splits_rejected_zero_payout_and_payable)
@@ -1352,26 +1356,27 @@ BOOST_AUTO_TEST_CASE(submit_zone_splits_rejected_zero_payout_and_payable)
     const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
 
     // Under half the interval the mempool rejects the claim outright.
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000, zero) == GRC::MRCSubmitZone::REJECTED);
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 900, zero) == GRC::MRCSubmitZone::REJECTED);
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000 + zero / 2 - 1, zero)
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000, zero) == GRC::MRCSubmitZone::REJECTED);
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 900, zero) == GRC::MRCSubmitZone::REJECTED);
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000 + zero / 2 - 1, zero)
                 == GRC::MRCSubmitZone::REJECTED);
 
     // From exactly half the interval the network accepts the claim, but inside
     // the full interval ComputeMRCFee fees the whole accrual: zero net payout.
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000 + zero / 2, zero)
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000 + zero / 2, zero)
                 == GRC::MRCSubmitZone::ZERO_PAYOUT);
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000 + zero - 1, zero)
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000 + zero - 1, zero)
                 == GRC::MRCSubmitZone::ZERO_PAYOUT);
 
     // At and past the full interval a claim pays a positive amount.
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000 + zero, zero) == GRC::MRCSubmitZone::PAYABLE);
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000 + zero + 1, zero) == GRC::MRCSubmitZone::PAYABLE);
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000 + zero, zero) == GRC::MRCSubmitZone::PAYABLE);
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000 + zero + 1, zero) == GRC::MRCSubmitZone::PAYABLE);
 
-    // No accrual account entry or no interval: no zone is derivable here (the
-    // fee formula falls back to the beacon age, which this does not model).
-    BOOST_CHECK(GRC::MRCGetSubmitZone(0, 1000, zero) == GRC::MRCSubmitZone::UNKNOWN);
-    BOOST_CHECK(GRC::MRCGetSubmitZone(1000, 1000, 0) == GRC::MRCSubmitZone::UNKNOWN);
+    // No reward time with no CPID to fall back to a beacon with (the
+    // MRCPaymentInterval rule shared with ComputeMRCFee), or no interval:
+    // no zone is derivable here.
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 0, 1000, zero) == GRC::MRCSubmitZone::UNKNOWN);
+    BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000, 0) == GRC::MRCSubmitZone::UNKNOWN);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
