@@ -7,6 +7,7 @@
 #include "qt/guilog.h"
 #include "interfaces/mrc.h"
 #include "mrcmodel.h"
+#include "mrchistoryrows.h"
 #include "walletmodel.h"
 #include "clientmodel.h"
 #include "guistatecache.h"
@@ -20,6 +21,11 @@
 
 #include <exception>
 #include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 //! The wait after the last fee boost edit before the core is asked for a quote.
@@ -69,6 +75,9 @@ MRCModel::MRCModel(interfaces::MRC& mrc, interfaces::GuiState& gui_state, Wallet
     connect(&m_quote_timer, &QTimer::timeout, this, &MRCModel::issueQuote);
 
     connect(&m_submit_watcher, &QFutureWatcher<interfaces::MRCSubmitResult>::finished, this, &MRCModel::finishSubmit);
+    connect(&m_fees_watcher,
+            &QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>::finished,
+            this, &MRCModel::collectFees);
 
     // The pushed state drives the model: the cache emits when the core pushes a
     // new one. One already computed when the cache was built emits nothing, so
@@ -95,6 +104,12 @@ MRCModel::~MRCModel()
 
     unsubscribeFromQuotes();
     waitForSubmit();
+
+    // The fee worker holds this pointer through the seam call; join it or the
+    // future can outlive the model.
+    if (m_fees_watcher.isRunning()) {
+        m_fees_watcher.waitForFinished();
+    }
 
     // The submit's finished signal may never be delivered now, so release the
     // unlock here, or a wallet unlocked or elevated for it stays so (the node
@@ -288,6 +303,99 @@ bool MRCModel::submitMRC(MRCRequestStatus& s, QString& e, CAmount confirmed_fee,
     return true;
 }
 
+std::optional<interfaces::MRCBlockFees> MRCModel::cachedBlockFees(const uint256& txid,
+                                                                  unsigned int vout) const
+{
+    const auto found = m_fees_cache.find(MrcFeesCacheKey(txid, vout));
+
+    if (found == m_fees_cache.end()) {
+        return std::nullopt;
+    }
+
+    return found->second;
+}
+
+void MRCModel::requestBlockFees(const std::vector<std::pair<uint256, unsigned int>>& keys)
+{
+    bool added = false;
+
+    for (const auto& [txid, vout] : keys) {
+        const std::string key = MrcFeesCacheKey(txid, vout);
+
+        if (m_fees_cache.count(key) || m_fees_queued.count(key)) {
+            continue;
+        }
+
+        m_fees_queued.insert(key);
+        m_fees_keys.emplace_back(txid, vout);
+        added = true;
+    }
+
+    if (!added || m_fees_running) {
+        return;
+    }
+
+    startFeesBatch();
+}
+
+void MRCModel::startFeesBatch()
+{
+    m_fees_running = true;
+
+    std::vector<std::pair<uint256, unsigned int>> batch;
+    batch.swap(m_fees_keys);
+
+    // getBlockMrcFees takes cs_main and reads a block from disk in the core,
+    // so the lookups run off the GUI thread - the same reason submitConfirmed
+    // does. An exception (a lost connection to a separate node process) must
+    // not escape into the future, where the join would rethrow it; that key
+    // simply stays unresolved (the page shows N/A).
+    m_fees_watcher.setFuture(QtConcurrent::run([this, batch]() {
+        std::vector<std::pair<std::string, interfaces::MRCBlockFees>> answers;
+        answers.reserve(batch.size());
+
+        for (const auto& [txid, vout] : batch) {
+            interfaces::MRCBlockFees fees;
+
+            try {
+                fees = m_mrc.getBlockMrcFees(txid, vout);
+            } catch (...) {
+                fees.found = false;
+            }
+
+            answers.emplace_back(MrcFeesCacheKey(txid, vout), fees);
+        }
+
+        return answers;
+    }));
+}
+
+void MRCModel::collectFees()
+{
+    bool any_found = false;
+
+    for (const auto& [key, fees] : m_fees_watcher.result()) {
+        m_fees_queued.erase(key);
+
+        // Only resolutions are cached: a miss may resolve after a reorg or a
+        // rescan, and the next rebuild may ask again.
+        if (fees.found) {
+            m_fees_cache.emplace(key, fees);
+            any_found = true;
+        }
+    }
+
+    m_fees_running = false;
+
+    if (any_found) {
+        emit blockFeesResolved();
+    }
+
+    if (!m_fees_keys.empty()) {
+        startFeesBatch();
+    }
+}
+
 void MRCModel::finishSubmit()
 {
     const interfaces::MRCSubmitResult result = m_submit_watcher.result();
@@ -412,7 +520,19 @@ bool SameMRCPart(const interfaces::MRCSnapshot& a, const interfaces::MRCSnapshot
         && a.queue_head_fee == b.queue_head_fee
         && a.queue_tail_fee == b.queue_tail_fee
         && a.queue_pay_limit_fee == b.queue_pay_limit_fee
-        && a.mature_balance == b.mature_balance;
+        && a.mature_balance == b.mature_balance
+        // The claim-timing figures are chain facts like the rest: a push that
+        // moves the countdown or crosses a zone boundary is a change, and the
+        // page rows must follow it. Without these the zone text and countdown
+        // would stand frozen while only they moved.
+        && a.seconds_until_payable == b.seconds_until_payable
+        && a.submit_zone == b.submit_zone
+        && a.within_pay_window == b.within_pay_window
+        // Network constant, like the rest of the fields: compared so a snapshot
+        // swap that changes it (a chain params change cannot happen at runtime,
+        // but the repo rule is that no GUI-consumed field stands un-compared —
+        // an omitted field silently keeps the old row values).
+        && a.foundation_address == b.foundation_address;
 }
 } // anonymous namespace
 
@@ -430,6 +550,12 @@ void MRCModel::takePushedState(bool force)
     }
 
     const interfaces::GuiStateSnapshot& pushed = m_cache->snapshot();
+
+    // The stake estimate travels in the same push as the MRC part but is not
+    // part of the MRC-changed gate: refresh it every push so the claim page's
+    // wait comparison stays current.
+    m_has_etts = pushed.has_etts;
+    m_etts_seconds = pushed.etts_seconds;
 
     // The node pushes about every eight seconds whether or not the MRC part
     // changed. When it did not, the figures on the page, a quote in flight and

@@ -26,6 +26,7 @@ interface MRC $Proxy.wrap("interfaces::MRC") {
     isOutOfSync @3 (context :Proxy.Context) -> (result :Bool);
     handleMRCChanged @4 (context :Proxy.Context, callback :Node.VoidCallback) -> (result :Handler.Handler);
     submitConfirmed @5 (context :Proxy.Context, feeBoost :Int64, walletLocked :Bool, confirmedFee :Int64, confirmedNet :Int64) -> (result :MRCSubmitResult);
+    getBlockMrcFees @6 (context :Proxy.Context, txid :Data, vout :UInt32) -> (result :MRCBlockFees);
 }
 
 struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {
@@ -47,6 +48,10 @@ struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {
     queueTailFee @15 :Int64 $Proxy.name("queue_tail_fee");
     queuePayLimitFee @16 :Int64 $Proxy.name("queue_pay_limit_fee");
     matureBalance @17 :Int64 $Proxy.name("mature_balance");
+    secondsUntilPayable @18 :Int64 $Proxy.name("seconds_until_payable");
+    submitZone @19 :Int8 $Proxy.name("submit_zone");
+    withinPayWindow @20 :Bool $Proxy.name("within_pay_window");
+    foundationAddress @21 :Text $Proxy.name("foundation_address");
 }
 
 struct MRCSubmitResult $Proxy.wrap("interfaces::MRCSubmitResult") {
@@ -57,4 +62,11 @@ struct MRCSubmitResult $Proxy.wrap("interfaces::MRCSubmitResult") {
     termsChanged @4 :Bool $Proxy.name("terms_changed");
     freshFee @5 :Int64 $Proxy.name("fresh_fee");
     freshReward @6 :Int64 $Proxy.name("fresh_reward");
+}
+
+struct MRCBlockFees $Proxy.wrap("interfaces::MRCBlockFees") {
+    found @0 :Bool;
+    foundationFees @1 :Int64 $Proxy.name("foundation_fees");
+    stakerFees @2 :Int64 $Proxy.name("staker_fees");
+    netPaidToResearchers @3 :Int64 $Proxy.name("net_paid_to_researchers");
 }
