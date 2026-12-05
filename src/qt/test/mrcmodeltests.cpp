@@ -17,6 +17,7 @@
 #include <QCoreApplication>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTest>
 
 namespace {
@@ -176,18 +177,18 @@ void MRCModelTests::the_timing_getters_carry_the_pushed_data()
     // estimate, unknown zone, and no pay window.
     f.Push(1, Figures(100, 10));
     QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
-    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::UNKNOWN);
     QCOMPARE(f.model.isMRCWithinPayWindow(), false);
 
     // The node computed the data; the model only carries it along.
     interfaces::MRCSnapshot timed = Figures(100, 10);
     timed.seconds_until_payable = 3600;
-    timed.submit_zone = 2; // Zero-payout zone: accepted, fees eat the accrual.
+    timed.submit_zone = interfaces::MRCSubmitZone::ZERO_PAYOUT; // Accepted, fees eat the accrual.
     timed.within_pay_window = true;
     f.Push(2, timed);
 
     QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{3600});
-    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{2});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::ZERO_PAYOUT);
     QCOMPARE(f.model.isMRCWithinPayWindow(), true);
 
     // None of it costs a core read: they are pure pass-throughs of the pushed
@@ -199,11 +200,11 @@ void MRCModelTests::the_timing_getters_carry_the_pushed_data()
     // countdown rather than show a wrong one.
     interfaces::MRCSnapshot unknown = Figures(100, 10);
     unknown.seconds_until_payable = -1;
-    unknown.submit_zone = 0;
+    unknown.submit_zone = interfaces::MRCSubmitZone::UNKNOWN;
     unknown.within_pay_window = false;
     f.Push(3, unknown);
     QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
-    QCOMPARE(f.model.getMRCSubmitZone(), int8_t{0});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::UNKNOWN);
     QCOMPARE(f.model.isMRCWithinPayWindow(), false);
 
     // The wallet's stake estimate rides in the same push (GuiStateSnapshot,
@@ -238,7 +239,7 @@ void MRCModelTests::the_timing_rows_render_on_the_page()
 
     interfaces::GuiStateSnapshot timed = Pushed(2, Figures(100, 10));
     timed.mrc.seconds_until_payable = 3 * 86400 + 2 * 3600;
-    timed.mrc.submit_zone = 3; // Payable.
+    timed.mrc.submit_zone = interfaces::MRCSubmitZone::PAYABLE;
     timed.mrc.within_pay_window = true;
     timed.has_etts = true;
     timed.etts_seconds = 5 * 3600.0;
@@ -562,4 +563,43 @@ void MRCModelTests::fresh_terms_survive_an_unchanged_push()
     // A changed one replaces them.
     f.Push(3, Figures(120, 10));
     QCOMPARE(f.model.getMRCTotalFee(), CAmount{10});
+}
+
+void MRCModelTests::history_fee_splits_resolve_once_per_key_through_the_worker()
+{
+    Fixture f;
+
+    // Scripted answer for every key: mainnet claim figures (see the history
+    // view-model tests for the block).
+    f.mrc.m_block_fees_answer.found = true;
+    f.mrc.m_block_fees_answer.foundation_fees = 135413096324;
+    f.mrc.m_block_fees_answer.staker_fees = 33853274081;
+    f.mrc.m_block_fees_answer.net_paid_to_researchers = 843387602335;
+
+    const uint256 txid = uint256S(
+        "e30255bc4fa88c3c0bc5262884a140a565d7983ae6ab2a7411c19b20cd7e765b");
+    const std::vector<std::pair<uint256, unsigned int>> keys{{txid, 3}, {txid, 4}};
+
+    QVERIFY(!f.model.cachedBlockFees(txid, 3));
+
+    QSignalSpy resolved(&f.model, &MRCModel::blockFeesResolved);
+
+    f.model.requestBlockFees(keys);
+    // A repeated request while the batch runs must not stack a second lookup.
+    f.model.requestBlockFees(keys);
+
+    // The lookups ran off-thread (the seam call takes cs_main in the node)
+    // and exactly once per key.
+    QTRY_COMPARE_WITH_TIMEOUT(resolved.count(), 1, 10000);
+    QCOMPARE(f.mrc.m_block_fees_calls.load(), 2);
+
+    const auto row4 = f.model.cachedBlockFees(txid, 4);
+    QVERIFY(row4.has_value());
+    QCOMPARE(row4->staker_fees, CAmount(33853274081));
+
+    // Resolved splits are cached for good: a history rebuild asks again for
+    // nothing it already has.
+    f.model.requestBlockFees(keys);
+    QCOMPARE(f.mrc.m_block_fees_calls.load(), 2);
+    QVERIFY(f.model.cachedBlockFees(txid, 3).has_value());
 }

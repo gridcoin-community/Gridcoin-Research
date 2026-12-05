@@ -197,6 +197,10 @@
       "class": "read_only",
       "effect": "read_only"
     },
+    "MRC.getBlockMrcFees": {
+      "class": "read_only",
+      "effect": "read_only"
+    },
     "MRC.handleMRCChanged": {
       "class": "read_only",
       "effect": "read_only"
