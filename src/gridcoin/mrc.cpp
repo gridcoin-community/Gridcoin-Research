@@ -101,6 +101,29 @@ bool MRC::WellFormed() const
     return true;
 }
 
+std::optional<int64_t> GRC::MRCPaymentInterval(const GRC::CpidOption& cpid,
+                                               int64_t last_reward_time,
+                                               int64_t reference_time)
+{
+    // A researcher with a paid reward measures from it...
+    if (last_reward_time > 0) {
+        return reference_time - last_reward_time;
+    }
+
+    // ... and one without falls back to the age of the active beacon, exactly
+    // as ComputeMRCFee does (the same rule, so display and consensus cannot
+    // answer with two different figures).
+    if (cpid) {
+        const BeaconOption beacon = GetBeaconRegistry().Try(*cpid);
+
+        if (beacon) {
+            return beacon->Age(reference_time);
+        }
+    }
+
+    return std::nullopt;
+}
+
 CAmount MRC::ComputeMRCFee() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     CAmount fee = 0;
@@ -178,25 +201,21 @@ CAmount MRC::ComputeMRCFee() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         }
     }
 
-    int64_t mrc_payment_interval = 0;
-
     // If there is a last reward recorded in the accrual system, or, in the historical context, the history walk
     // has determined a last payment or beacon root datetime, then the payment interval for the MRC request starts
     // there and goes to the paytime time in context, which is for non-historical MRC's the head of the chain for
     // the MRC in the mempool, and for historical MRC's the time of the prev_block_index. If the last_reward_time is
-    // zero, we use the age of the current beacon.
-    if (!last_reward_time) {
-        const BeaconOption beacon = GetBeaconRegistry().Try(*cpid);;
+    // zero, we use the age of the current beacon: the whole rule lives in GRC::MRCPaymentInterval, shared with the
+    // display helpers so that the fee rule and the GUI answer with one figure.
+    const std::optional<int64_t> payment_interval =
+        MRCPaymentInterval(cpid, last_reward_time, payment_time);
 
-        if (beacon) {
-            mrc_payment_interval = beacon->Age(payment_time);
-        } else {
-            // This should not happen, because we should have an active beacon, but just in case return fee of zero.
-            return fee;
-        }
-    } else {
-        mrc_payment_interval = payment_time - last_reward_time;
+    if (!payment_interval) {
+        // This should not happen, because we should have an active beacon, but just in case return fee of zero.
+        return fee;
     }
+
+    const int64_t mrc_payment_interval = *payment_interval;
 
     // If the payment interval for the MRC is less than the zero payout interval, then set the fees equal to the entire
     // m_research_subsidy, which means the entire accrual will be forfeited. This should not happen because the sending
@@ -542,46 +561,63 @@ void GRC::CreateMRC(CBlockIndex* pindex,
                 FormatMoney(mrc.m_fee));
 }
 
-int64_t GRC::MRCSecondsUntilPayable(int64_t last_reward_time, int64_t reference_time,
+int64_t GRC::MRCSecondsUntilPayable(const GRC::CpidOption& cpid,
+                                    int64_t last_reward_time,
+                                    int64_t reference_time,
                                     int64_t zero_payment_interval)
 {
-    if (last_reward_time <= 0 || zero_payment_interval <= 0) {
+    if (zero_payment_interval <= 0) {
         return -1;
     }
 
-    const int64_t elapsed = reference_time - last_reward_time;
+    // The elapsed figure is the one the fee rule uses (beacon age when there
+    // is no reward time), so this answers exactly where ComputeMRCFee starts
+    // paying a positive amount.
+    const std::optional<int64_t> elapsed =
+        MRCPaymentInterval(cpid, last_reward_time, reference_time);
+
+    if (!elapsed) {
+        return -1;
+    }
 
     // A reference time at or before the last reward: no interval elapsed, the
     // whole wait remains.
-    if (elapsed <= 0) {
+    if (*elapsed <= 0) {
         return zero_payment_interval;
     }
 
     // Past the zero-payout interval the fee is a fraction of the accrual again:
     // a new claim pays now.
-    return elapsed >= zero_payment_interval ? 0 : zero_payment_interval - elapsed;
+    return *elapsed >= zero_payment_interval ? 0 : zero_payment_interval - *elapsed;
 }
 
-GRC::MRCSubmitZone GRC::MRCGetSubmitZone(int64_t last_reward_time, int64_t reference_time,
+GRC::MRCSubmitZone GRC::MRCGetSubmitZone(const GRC::CpidOption& cpid,
+                                         int64_t last_reward_time,
+                                         int64_t reference_time,
                                          int64_t zero_payment_interval)
 {
-    if (last_reward_time <= 0 || zero_payment_interval <= 0) {
+    if (zero_payment_interval <= 0) {
         return MRCSubmitZone::UNKNOWN;
     }
 
-    const int64_t elapsed = reference_time - last_reward_time;
+    const std::optional<int64_t> elapsed =
+        MRCPaymentInterval(cpid, last_reward_time, reference_time);
+
+    if (!elapsed) {
+        return MRCSubmitZone::UNKNOWN;
+    }
 
     // Mempool acceptance rejects a payment interval under half the zero-payout
     // interval, so a claim submitted now would not even propagate. A reference
     // before the last reward (block-time skew) is an interval of 0.
-    if (elapsed < zero_payment_interval / 2) {
+    if (*elapsed < zero_payment_interval / 2) {
         return MRCSubmitZone::REJECTED;
     }
 
     // Inside the full zero-payout interval ComputeMRCFee takes the entire
     // accrual as the fee: the network accepts the claim and pays the claimant
     // nothing.
-    if (elapsed < zero_payment_interval) {
+    if (*elapsed < zero_payment_interval) {
         return MRCSubmitZone::ZERO_PAYOUT;
     }
 
