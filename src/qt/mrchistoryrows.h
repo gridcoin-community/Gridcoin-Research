@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
-#ifndef GRIDCOIN_QT_MRCISTORYROWS_H
-#define GRIDCOIN_QT_MRCISTORYROWS_H
+#ifndef GRIDCOIN_QT_MRCHISTORYROWS_H
+#define GRIDCOIN_QT_MRCHISTORYROWS_H
 
 #include "amount.h"
 #include "interfaces/wallet_tx_record.h"
@@ -95,4 +95,4 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
 //! claim by its output index.
 std::string MrcFeesCacheKey(const uint256& txid, unsigned int vout);
 
-#endif // GRIDCOIN_QT_MRCISTORYROWS_H
+#endif // GRIDCOIN_QT_MRCHISTORYROWS_H
