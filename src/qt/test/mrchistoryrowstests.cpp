@@ -75,7 +75,8 @@ void MrcHistoryRowsTests::received_row_carries_the_credit_and_the_claim_split()
     const std::vector<TransactionRecord> records{
         StakeOutput(3, GRC::MinedType::MRC_RCV, /* credit */ payout, /* debit */ 0)};
 
-    FeeTable fees{{3, MrcHistoryRowFees{135413096324, 33853274081, 843387602335}}};
+    FeeTable fees;
+    fees.by_vout[3] = MrcHistoryRowFees{135413096324, 33853274081, 843387602335};
     const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees);
 
     QCOMPARE(rows.size(), size_t{1});
@@ -95,7 +96,8 @@ void MrcHistoryRowsTests::paid_row_headlines_the_staker_share_of_its_own_claim()
         StakeOutput(4, GRC::MinedType::MRC_SEND, /* credit */ 0, /* debit */ -843387602335,
                     "SVLheMBT7yCvJrHG7WmwW8ZnNMDPtuJ89H")};
 
-    FeeTable fees{{4, MrcHistoryRowFees{135413096324, 33853274081, 843387602335}}};
+    FeeTable fees;
+    fees.by_vout[4] = MrcHistoryRowFees{135413096324, 33853274081, 843387602335};
     const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees);
 
     QCOMPARE(rows.size(), size_t{1});
@@ -131,10 +133,9 @@ void MrcHistoryRowsTests::two_claims_of_one_block_with_equal_payouts_keep_their_
         StakeOutput(5, GRC::MinedType::MRC_RCV, 843387602335, 0, "SA7n5n2X7ZGnuPXGeyM3XWwR2Uq25u22iE"),
     };
 
-    FeeTable fees{
-        {4, MrcHistoryRowFees{135413096324, 33853274081, 843387602335}},
-        {5, MrcHistoryRowFees{270826192648, 67706548162, 843387602335}},
-    };
+    FeeTable fees;
+    fees.by_vout[4] = MrcHistoryRowFees{135413096324, 33853274081, 843387602335};
+    fees.by_vout[5] = MrcHistoryRowFees{270826192648, 67706548162, 843387602335};
     const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees);
 
     QCOMPARE(rows.size(), size_t{2});
@@ -159,7 +160,8 @@ void MrcHistoryRowsTests::a_selfpaid_claim_yields_one_received_row()
         StakeOutput(3, GRC::MinedType::MRC_SEND, 0, -843387602335),
     };
 
-    FeeTable fees{{3, MrcHistoryRowFees{135413096324, 33853274081, 843387602335}}};
+    FeeTable fees;
+    fees.by_vout[3] = MrcHistoryRowFees{135413096324, 33853274081, 843387602335};
     const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees);
 
     QCOMPARE(rows.size(), size_t{1});
@@ -175,7 +177,7 @@ void MrcHistoryRowsTests::ordinary_stake_outputs_and_other_records_are_not_rows(
     };
 
     TransactionRecord sent(STAKE_TX, 1764086400);
-    sent.type = TransactionRecord::Send;
+    sent.type = TransactionRecord::SendToOther;
     sent.debit = -COIN;
     records.push_back(sent);
 
