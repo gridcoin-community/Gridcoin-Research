@@ -39,11 +39,14 @@ namespace interfaces { class WalletTxSource; }
 //!
 //! The right rail registers its own GRC::VIEW_MRC cursor on the wallet
 //! transaction source (stake outputs and claim requests only, newest first)
-//! and re-reads it on the cursor's drained events. Payment rows carry the
-//! block's MRC fee split — Foundation, Staker, and Researcher(s), one line
-//! each — resolved node-side from the block's MRC contracts
-//! (interfaces::MRC::getBlockMrcFees), so the figures match getblock for any
-//! MRC-paying block, not only stakes whose outputs this wallet tracks.
+//! and re-reads it on the cursor's drained events. Rows are grouped by the
+//! widget-free view model in mrchistoryrows.{h,cpp}; payment rows carry the
+//! claim's fee split — Foundation, Staker, and Researcher(s), one line each
+//! — resolved node-side per (txid, vout) from the block's MRC contracts
+//! (interfaces::MRC::getBlockMrcFees) through MRCModel's cache and worker,
+//! so the figures match getblock for any MRC-paying block, not only stakes
+//! whose outputs this wallet tracks, and no core lock is taken on the GUI
+//! thread.
 //!
 class MRCPage : public QWidget
 {
@@ -109,7 +112,6 @@ private:
     //! and release. Keyed as QObject because that is what eventFilter names.
     QHash<const QObject*, QPoint> m_press_positions;
 
-    QString formatDuration(int64_t seconds);
     void clearHistoryRows();
     void addHistoryRow(const QString& header, const QString& address,
                        const QStringList& fee_lines, const uint256& txid);

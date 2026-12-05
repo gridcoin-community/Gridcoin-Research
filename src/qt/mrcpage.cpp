@@ -10,6 +10,8 @@
 #include "interfaces/wallet.h" // For CapabilityKind.
 #include "interfaces/wallet_tx_source.h"
 #include "mrcmodel.h"
+#include "mrchistoryrows.h"
+#include "mrcstatus.h"
 #include "optionsmodel.h"
 #include "qt/decoration.h"
 #include "walletmodel.h"
@@ -31,9 +33,8 @@
 
 #include <cstdint>
 #include <iterator>
-#include <map>
-#include <set>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -256,11 +257,13 @@ void MRCPage::setMRCModel(MRCModel* mrc_model)
     connect(mrc_model, &MRCModel::mrcChanged, this, &MRCPage::updateStatus, Qt::UniqueConnection);
     connect(mrc_model, &MRCModel::walletStatusChangedSignal, this, &MRCPage::updateStatus, Qt::UniqueConnection);
     connect(mrc_model, &MRCModel::submitFinished, this, &MRCPage::submitFinished, Qt::UniqueConnection);
+    connect(mrc_model, &MRCModel::blockFeesResolved, this, &MRCPage::rebuildHistory, Qt::UniqueConnection);
 
     updateStatus();
 
-    // The fee components resolve node-side per block, but the rows come from
-    // the model, so take a fresh look at the rail once the model is in hand.
+    // The rows come from the wallet but each claim's fee split resolves
+    // node-side, off-thread; take a fresh look at the rail once the model
+    // is in hand so the lookups start.
     if (m_wallet_model) {
         rebuildHistory();
     }
@@ -335,22 +338,24 @@ void MRCPage::updateStatus()
         display_unit = m_wallet_model->getOptionsModel()->getDisplayUnit();
     }
 
-    m_pay_limit_value->setText(QString::number(m_mrc_model->getMRCOutputLimit()));
-    m_queue_count_value->setText(QString::number(m_mrc_model->getMRCQueueLength()));
+    // The labeled queue, fee and timing figures, filled exactly as the
+    // dialog fills them - one shared helper so the two surfaces cannot
+    // drift (the position, minimum-fee and submit rows keep their own
+    // per-status logic below).
+    GRC::MRCStatusDisplay display;
+    display.output_limit = m_pay_limit_value;
+    display.queue_count = m_queue_count_value;
+    display.head_fee = m_head_fee_value;
+    display.tail_fee = m_tail_fee_value;
+    display.pay_limit_fee = m_pay_limit_fee_value;
+    display.total_fee = m_total_fee_value;
+    display.net_payout = m_net_payout_value;
+    display.zone = m_zone_value;
+    display.payable_in = m_payable_value;
+    display.pay_window = m_pay_window_value;
+    display.stake_eta = m_stake_eta_value;
 
-    if (m_mrc_model->getMRCQueueLength() > 0) {
-        m_head_fee_value->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueueHeadFee()));
-        m_tail_fee_value->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueueTailFee()));
-    } else {
-        m_head_fee_value->setText(tr("N/A"));
-        m_tail_fee_value->setText(tr("N/A"));
-    }
-
-    if (m_mrc_model->getMRCQueueLength() >= m_mrc_model->getMRCOutputLimit()) {
-        m_pay_limit_fee_value->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCQueuePayLimitFee()));
-    } else {
-        m_pay_limit_fee_value->setText(tr("N/A"));
-    }
+    GRC::UpdateMRCStatus(*m_mrc_model, display, display_unit);
 
     // The position row follows the dialog: a pending or cancelling request
     // has a real queue position; anything else is the projected one, and the
@@ -361,7 +366,7 @@ void MRCPage::updateStatus()
 
     if (m_mrc_model->isMRCError(s, e)) {
         m_submit_button->setEnabled(false);
-        message = e + " MRC request cannot be submitted.";
+        message = e + " " + tr("MRC request cannot be submitted.");
 
         if (s == MRCRequestStatus::PENDING || s == MRCRequestStatus::PENDING_CANCEL
             || s == MRCRequestStatus::STALE_CANCEL) {
@@ -382,7 +387,7 @@ void MRCPage::updateStatus()
 
         m_submit_button->setToolTip(message);
     } else {
-        message = "Submits the MRC request.";
+        message = tr("Submits the MRC request.");
 
         m_position_caption->setText(tr("Your Projected MRC Request Position in Queue"));
         m_position_value->setText(QString::number(m_mrc_model->getMRCPos() + 1));
@@ -391,47 +396,6 @@ void MRCPage::updateStatus()
         m_submit_button->setEnabled(true);
         m_submit_button->setToolTip(message);
     }
-
-    // The fee and net payout the request would carry; while a quote is
-    // outstanding these are not yet the boost's figures.
-    if (m_mrc_model->isQuoteUpdating()) {
-        m_total_fee_value->setText(tr("Updating..."));
-        m_net_payout_value->setText(tr("Updating..."));
-    } else {
-        m_total_fee_value->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCTotalFee()));
-        m_net_payout_value->setText(BitcoinUnits::formatWithUnit(display_unit, m_mrc_model->getMRCNetPayout()));
-    }
-
-    // Claim and stake timing (#3614): consensus facts side by side, no
-    // verdicts. The zone encodings mirror GRC::MRCSubmitZone across the
-    // interfaces seam, as in the dialog.
-    static constexpr int8_t kZoneRejected = 1;
-    static constexpr int8_t kZoneZeroPayout = 2;
-    static constexpr int8_t kZonePayable = 3;
-
-    QString zone_text = tr("Unknown");
-    switch (m_mrc_model->getMRCSubmitZone()) {
-    case kZoneRejected:   zone_text = tr("Rejected: inside half the cooldown"); break;
-    case kZoneZeroPayout: zone_text = tr("Accepted, but the fee takes the whole accrual"); break;
-    case kZonePayable:    zone_text = tr("Payable"); break;
-    default: break;
-    }
-    m_zone_value->setText(zone_text);
-
-    const int64_t payable_in = m_mrc_model->getMRCSecondsUntilPayable();
-    m_payable_value->setText(payable_in >= 0 ? formatDuration(payable_in) : tr("N/A"));
-
-    m_pay_window_value->setText(m_mrc_model->isMRCWithinPayWindow() ? tr("Yes") : tr("No"));
-
-    // Not actively staking, GetEstimatedTimetoStake returns 0 by design; a
-    // literal "0 m" would read as "about to stake now". Say what it means,
-    // as the tray's "not available" does.
-    const double etts_seconds = m_mrc_model->hasEstimatedTimeToStake()
-                                    ? m_mrc_model->getEstimatedTimeToStakeSeconds()
-                                    : 0.0;
-    m_stake_eta_value->setText(etts_seconds > 0
-                                   ? formatDuration(static_cast<int64_t>(etts_seconds))
-                                   : tr("No estimate"));
 
     // The warning icon marks a blocking condition: the classification above,
     // or a submit the core refused on changed terms (the notice stands until
@@ -457,17 +421,6 @@ void MRCPage::updateStatus()
         }
     }
     m_fee_boost_field->setEnabled(!m_mrc_model->isSubmitting());
-}
-
-QString MRCPage::formatDuration(int64_t seconds)
-{
-    const int64_t days = seconds / 86400;
-    const int64_t hours = (seconds % 86400) / 3600;
-    const int64_t minutes = (seconds % 3600) / 60;
-
-    if (days > 0) return tr("%1 d %2 h").arg(days).arg(hours);
-    if (hours > 0) return tr("%1 h %2 m").arg(hours).arg(minutes);
-    return tr("%1 m").arg(minutes);
 }
 
 void MRCPage::updateFromCore()
@@ -529,7 +482,7 @@ void MRCPage::submitMRC()
     m_mrc_model->walletStatusChanged(static_cast<int>(m_wallet_model->getEncryptionStatus()));
 
     if (!m_mrc_model->submitMRC(s, e, confirmed_fee, confirmed_net, std::move(unlock))) {
-        message = e + " MRC request cannot be submitted.";
+        message = e + " " + tr("MRC request cannot be submitted.");
 
         m_submit_button->setToolTip(message);
     }
@@ -686,108 +639,77 @@ void MRCPage::rebuildHistory()
         ? m_wallet_model->getOptionsModel()->getDisplayUnit()
         : BitcoinUnits::BTC;
 
-    // The fee components are block-level figures resolved node-side from the
-    // block's MRC contracts (interfaces::MRC::getBlockMrcFees): they equal the
-    // getblock RPC fields for that block and exist for every MRC-paying block,
-    // whichever wallet staked it and whichever outputs this wallet tracks.
-    // Rows of one stake share a block, so memoize per row tx hash.
-    std::map<std::string, interfaces::MRCBlockFees> fees_by_tx;
+    // Grouping, self-paid de-duplication and the per-party attribution are
+    // the widget-free view model in mrchistoryrows.{h,cpp}; the page only
+    // formats. The split of each claim's fee comes from the model's cache:
+    // the node-side lookup takes cs_main and reads a block from disk, so it
+    // runs on a worker thread there - rows whose split has not landed yet
+    // render N/A fee lines and refresh when blockFeesResolved fires.
+    const MrcFeesLookup fees_for = [this](const uint256& txid, unsigned int vout)
+        -> std::optional<MrcHistoryRowFees> {
+        const auto fees = m_mrc_model
+            ? m_mrc_model->cachedBlockFees(txid, vout)
+            : std::nullopt;
 
-    // A claim paid by this wallet's own stake lands as both a send record
-    // and a receive record of the one output. The receive record is the
-    // truth of what the wallet kept, so the send twin is dropped.
-    std::set<std::string> selfpaid;
-    for (const auto& r : records) {
-        if (r.type == TransactionRecord::Generated
-            && r.status.generated_type == GRC::MinedType::MRC_RCV) {
-            selfpaid.insert(r.hash.GetHex() + r.address);
+        if (!fees) {
+            return std::nullopt;
+        }
+
+        return MrcHistoryRowFees{
+            fees->foundation_fees, fees->staker_fees, fees->net_paid_to_researchers};
+    };
+
+    const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees_for);
+
+    std::vector<std::pair<uint256, unsigned int>> missing;
+    for (const auto& row : rows) {
+        if (row.kind != MrcHistoryRowKind::ClaimRequest && !row.fees) {
+            missing.emplace_back(row.txid, row.vout);
         }
     }
 
-    for (const auto& record : records) {
+    if (!missing.empty() && m_mrc_model) {
+        m_mrc_model->requestBlockFees(missing);
+    }
+
+    for (const auto& row : rows) {
         QString type;
-        bool payment = false;
-        bool sent = false;
 
-        if (record.type == TransactionRecord::Generated) {
-            if (record.status.generated_type == GRC::MinedType::MRC_RCV) {
-                type = tr("MRC Received");
-                payment = true;
-            } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
-                type = tr("MRC Paid");
-                payment = true;
-                sent = true;
-
-                if (selfpaid.count(record.hash.GetHex() + record.address)) {
-                    continue; // self-paid claim: the receive row covers it
-                }
-            } else {
-                continue; // an ordinary stake output: not MRC history
-            }
-        } else if (record.type == TransactionRecord::MRC) {
-            type = tr("Manual Rewards Claim Request");
-        } else {
-            continue;
+        switch (row.kind) {
+        case MrcHistoryRowKind::Received:     type = tr("MRC Received"); break;
+        case MrcHistoryRowKind::Paid:         type = tr("MRC Paid"); break;
+        case MrcHistoryRowKind::ClaimRequest: type = tr("Manual Rewards Claim Request"); break;
         }
 
-        QString address = QString::fromStdString(record.address);
+        QString address = QString::fromStdString(row.address);
         if (address.isEmpty()) {
             address = tr("(n/a)");
         }
 
+        // One line per party the claim's MRC money divides between: the
+        // Foundation side-stake share, the staker's remainder, and the net
+        // paid to the researchers - exactly getblock's mrc_foundation_fees,
+        // mrc_staker_fees and mrc_net_paid_to_researchers for THIS claim,
+        // never the block's aggregate over other researchers' claims.
         QStringList fee_lines;
-        CAmount headline = record.credit + record.debit;
-
-        if (payment) {
-            // The fee split of THIS row's claim, resolved node-side from the
-            // block's MRC contract whose net equals the payout this wallet
-            // saw (credit on a received row, debit on a sent one): that
-            // claim's fee split FoundationSideStakeAllocation (4/5
-            // foundation, remainder staker), so a multi-claim block — up to
-            // nine claim slots on mainnet, GetMRCOutputLimit — shows each
-            // wallet only its own claim's figures, never another
-            // researcher's. Only when no contract matches the payout does the
-            // node hand back the block-wide aggregate (the getblock RPC
-            // fields), which on a single-claim block is the same thing.
-            // Memoized per block AND payout: the figures belong to the
-            // contract paying this row's payout, not to the block alone.
-            const CAmount row_payout = sent ? record.debit : record.credit;
-            const std::string fee_key = record.hash.GetHex() + ":"
-                + QString::number(static_cast<qlonglong>(row_payout)).toStdString();
-            auto resolved = fees_by_tx.find(fee_key);
-            if (resolved == fees_by_tx.end()) {
-                resolved = fees_by_tx.emplace(fee_key,
-                    m_mrc_model ? m_mrc_model->getBlockMrcFees(record.hash, row_payout)
-                                : interfaces::MRCBlockFees()).first;
-            }
-
-            const interfaces::MRCBlockFees& fees = resolved->second;
-
-            // One line per party the block's MRC money divides between:
-            // Foundation, Staker, and the net paid to researchers — the
-            // getblock-side mrc_foundation_fees, mrc_staker_fees and
-            // mrc_net_paid_to_researchers for the block.
-            const auto figure = [display_unit, &fees](CAmount value) {
-                return fees.found ? BitcoinUnits::format(display_unit, value) : tr("N/A");
+        if (row.kind != MrcHistoryRowKind::ClaimRequest) {
+            const auto figure = [display_unit, &row](CAmount value) {
+                return row.fees ? BitcoinUnits::format(display_unit, value) : tr("N/A");
             };
 
-            fee_lines << tr("Foundation %1").arg(figure(fees.foundation_fees))
-                      << tr("Staker %1").arg(figure(fees.staker_fees))
-                      << tr("Researcher(s) %1").arg(figure(fees.net_paid_to_researchers));
-
-            // The headline figure is the MRC money this wallet RECEIVED in
-            // this transaction — never a stake or reward value. A received
-            // row shows the payout credited to the wallet; a row of a stake
-            // this wallet mined shows the staker share of the block's MRC
-            // fees (the payout left the wallet; the fee stayed with it).
-            headline = sent
-                ? (fees.found ? fees.staker_fees : 0)
-                : (record.credit != 0 ? record.credit : record.debit);
+            fee_lines << tr("Foundation %1").arg(figure(row.fees ? row.fees->foundation_fees : 0))
+                      << tr("Staker %1").arg(figure(row.fees ? row.fees->staker_fees : 0))
+                      << tr("Researcher(s) %1").arg(figure(row.fees ? row.fees->net_paid_to_researchers : 0));
         }
 
-        const QString header = type + QString(" ") + GUIUtil::dateTimeStr(record.time)
-                             + QString(": ") + BitcoinUnits::format(display_unit, headline);
+        // The headline is MRC money only: the payout credited on a Received
+        // row; on a Paid row the staker share of this claim's fee (the
+        // payout left the wallet, the fee stayed with it), 0 until the split
+        // resolves; the record's net on a claim-request row. Never a stake
+        // or reward value.
+        const QString header = type + QString(" ") + GUIUtil::dateTimeStr(row.time)
+                             + QString(": ") + BitcoinUnits::format(display_unit, row.headline);
 
-        addHistoryRow(header, address, fee_lines, record.hash);
+        addHistoryRow(header, address, fee_lines, row.txid);
     }
 }

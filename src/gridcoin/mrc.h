@@ -10,6 +10,7 @@
 #include "gridcoin/contract/handler.h"
 #include "gridcoin/cpid.h"
 #include "gridcoin/superblock.h"
+#include "interfaces/mrc.h"
 #include "script/standard.h"
 #include "serialize.h"
 #include "sync.h"
@@ -26,11 +27,12 @@ class CPubKey;
 class CWallet;
 extern CCriticalSection cs_main;
 
-namespace interfaces {
-struct MRCSnapshot;
-} // namespace interfaces
-
 namespace GRC {
+//! The submit-zone enumeration lives at the interfaces seam
+//! (interfaces/mrc.h) so the node side and every front end share the values;
+//! aliased here so consensus-adjacent code keeps its GRC:: spelling.
+using interfaces::MRCSubmitZone;
+
 class MRC_error : public std::runtime_error
 {
 public:
@@ -540,16 +542,45 @@ interfaces::MRCSnapshot BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost, boo
 //! zero does not mean fee-free: a claim submitted exactly then pays the
 //! post-interval fraction of the accrual as its fee (ComputeMRCFee).
 //!
-//! \param last_reward_time: Time of the researcher's last paid reward, stake or
-//! MRC; 0 or negative (no accrual account entry) gives no estimate: the fee
-//! formula falls back to the beacon age there, which this does not model.
+//! The elapsed time is the one GRC::MRCPaymentInterval answers - the same
+//! figure ComputeMRCFee uses, beacon age included - so the display and the
+//! fee rule cannot drift apart.
+//!
+//! \param cpid: The researcher's CPID, empty for a non-cruncher; used only
+//! for the beacon-age fallback when \p last_reward_time is 0.
+//! \param last_reward_time: Time of the researcher's last paid reward, stake
+//! or MRC; 0 (no reward in the accrual account) falls back to the active
+//! beacon's age, as ComputeMRCFee does. No reward time and no beacon gives no
+//! estimate.
 //! \param reference_time: Time to measure the interval against (the snapshot's
 //! tip time). A reference before the last reward (block-time skew) counts as no
 //! interval elapsed.
 //! \param zero_payment_interval: The consensus \c MRCZeroPaymentInterval.
 //!
-int64_t MRCSecondsUntilPayable(int64_t last_reward_time, int64_t reference_time,
+int64_t MRCSecondsUntilPayable(const GRC::CpidOption& cpid,
+                               int64_t last_reward_time,
+                               int64_t reference_time,
                                int64_t zero_payment_interval);
+
+//!
+//! \brief The payment interval the MRC fee rules measure, in seconds: the one
+//! figure ComputeMRCFee evaluates against \c MRCZeroPaymentInterval, answered
+//! in one place so the consensus rule and the display helpers can never drift
+//! apart (the whole rule, not a restatement of it).
+//!
+//! \p reference_time minus \p last_reward_time when there is a last reward;
+//! otherwise the age of the researcher's active beacon at \p reference_time,
+//! exactly as ComputeMRCFee does for a researcher with no paid reward. When
+//! neither exists (no reward time and no beacon), no interval is derivable.
+//!
+//! \param cpid: The researcher's CPID; empty for a non-cruncher, which leaves
+//! only the reward-time term.
+//! \param last_reward_time, reference_time: as in MRCSecondsUntilPayable.
+//!
+std::optional<int64_t> MRCPaymentInterval(const GRC::CpidOption& cpid,
+                                          int64_t last_reward_time,
+                                          int64_t reference_time)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //!
 //! \brief What a claim submitted at the reference time would do, consensus-wise.
@@ -560,22 +591,18 @@ int64_t MRCSecondsUntilPayable(int64_t last_reward_time, int64_t reference_time,
 //! as the fee, so an accepted claim nets nothing. Only past the full interval
 //! does a claim pay a positive amount.
 //!
-enum class MRCSubmitZone : int8_t {
-    UNKNOWN = 0,      //!< No accrual account entry: no zone derivable here.
-    REJECTED = 1,     //!< Interval under half: the network would not accept.
-    ZERO_PAYOUT = 2,  //!< Accepted, but the fee takes the whole accrual.
-    PAYABLE = 3,      //!< A positive net payout.
-};
-
+//! The zone enumerates interfaces::MRCSubmitZone (aliased here) so the node
+//! side and the front ends share one set of values across the seam.
 //!
-//! \brief The zone a claim submitted at \p reference_time falls into.
-//!
-//! \param last_reward_time, reference_time, zero_payment_interval: as in
+//! \param cpid, last_reward_time, reference_time, zero_payment_interval: as in
 //! MRCSecondsUntilPayable. A reference before the last reward (block-time
 //! skew) is an interval of 0: rejected.
 //!
-MRCSubmitZone MRCGetSubmitZone(int64_t last_reward_time, int64_t reference_time,
-                               int64_t zero_payment_interval);
+MRCSubmitZone MRCGetSubmitZone(const GRC::CpidOption& cpid,
+                               int64_t last_reward_time,
+                               int64_t reference_time,
+                               int64_t zero_payment_interval)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 } // namespace GRC
 

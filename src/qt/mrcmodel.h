@@ -10,9 +10,13 @@
 #include <QString>
 #include <QTimer>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
+#include <vector>
 #include "amount.h"
 #include "interfaces/mrc.h"
 #include "qt/notificationlifetime.h"
@@ -107,9 +111,9 @@ public:
     int64_t getMRCSecondsUntilPayable() const { return m_snap.seconds_until_payable; }
 
     //! What submitting now would do, consensus-wise: the snapshot's
-    //! MRCSubmitZone value (0 unknown, 1 rejected, 2 zero-payout, 3 payable).
-    //! Pass-through, so it costs no core read.
-    int8_t getMRCSubmitZone() const { return m_snap.submit_zone; }
+    //! interfaces::MRCSubmitZone value. Pass-through, so it costs no core
+    //! read.
+    interfaces::MRCSubmitZone getMRCSubmitZone() const { return m_snap.submit_zone; }
 
     //! Whether the current fee fits the next block's pay slots; a raw-fee
     //! approximation of what stakers decide by fee rate. Pass-through, so it
@@ -128,13 +132,20 @@ public:
     //! among the wallet's own records. Pass-through, so it costs no core read.
     QString getFoundationAddress() const { return QString::fromStdString(m_snap.foundation_address); }
 
-    //! Block-level MRC fee split of the block containing \p txid, resolved
-    //! node-side (interfaces::MRC::getBlockMrcFees): one tx lookup plus one
-    //! block read from disk, cheap enough for the history rebuild.
-    interfaces::MRCBlockFees getBlockMrcFees(const uint256& txid, CAmount payout) const
-    {
-        return m_mrc.getBlockMrcFees(txid, payout);
-    }
+    //! The resolved fee split of one claim's payout output (the split of the
+    //! claim in block \p txid paid from output \p vout), or empty while the
+    //! worker has not delivered it. Served from a cache that survives the
+    //! history rebuilds: a confirmed block's split is immutable.
+    std::optional<interfaces::MRCBlockFees> cachedBlockFees(const uint256& txid,
+                                                            unsigned int vout) const;
+
+    //! Ask for the fee splits the page still lacks. Cheap on the GUI thread
+    //! by construction: already-cached and already-queued keys are dropped,
+    //! and the lookups - each of which takes cs_main and reads a block from
+    //! disk inside the node - run on a worker thread through the seam.
+    //! blockFeesResolved fires when a batch lands; if keys arrive during a
+    //! batch, the next batch starts right after.
+    void requestBlockFees(const std::vector<std::pair<uint256, unsigned int>>& keys);
 
     //! \\brief getEstimatedTimeToStakeSeconds: valid only when
     //! hasEstimatedTimeToStake().
@@ -264,6 +275,24 @@ private:
 
     bool m_submitting;
     QFutureWatcher<interfaces::MRCSubmitResult> m_submit_watcher;
+
+    //! Resolved per-claim fee splits, keyed by MrcFeesCacheKey (txid:vout).
+    //! Immutable per key once found; kept across history rebuilds.
+    std::map<std::string, interfaces::MRCBlockFees> m_fees_cache;
+
+    //! Keys queued for or in flight on the fee worker (dedup guard).
+    std::set<std::string> m_fees_queued;
+    std::vector<std::pair<uint256, unsigned int>> m_fees_keys;
+    bool m_fees_running{false};
+
+    QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>
+        m_fees_watcher;
+
+    //! Runs the queued fee lookups on a worker thread.
+    void startFeesBatch();
+
+    //! Worker finished: merges the batch into the cache and signals pages.
+    void collectFees();
     //! The unlock held for the submit in flight.
     std::unique_ptr<WalletModel::UnlockContext> m_submit_unlock;
     //! Fee and reward the core returned for a submit refused on changed terms.
@@ -282,6 +311,8 @@ signals:
     void walletStatusChangedSignal();
     //! A submit ended; \p success is true if the request was sent.
     void submitFinished(bool success);
+    //! A batch of history fee splits landed in the cache; pages rebuild.
+    void blockFeesResolved();
 
 public slots:
     //!
