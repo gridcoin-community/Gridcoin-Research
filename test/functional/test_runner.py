@@ -78,8 +78,10 @@ CI_TIMEOUT_FACTOR = 4
 TEST_FRAMEWORK_MODULES = [
     # Phase 1 has util.py and test_node.py. Phase 3 will add address /
     # blocktools / key / script / messages once messages.py and p2p.py land.
+    # test_framework.py carries the disconnect_nodes unit class.
     "util",
     "test_node",
+    "test_framework",
 ]
 
 EXTENDED_SCRIPTS = [
@@ -135,6 +137,7 @@ BASE_SCRIPTS = [
     #   - mempool_accept.py: sendrawtransaction accept + double-spend rejection
     #   - rpc_net.py: two-node peer state, disconnectnode, disconnect_nodes
     #   - p2p_disconnect_nodes_churn.py: disconnect_nodes with a peer arriving mid-wait
+    #   - p2p_disconnect_nodes_drop.py: disconnect_nodes with a link that dropped before its disconnect
     #   - feature_sidestake.py: local sidestaking config + reward split
     # Phase 4A.2 adds RPCHelpMan-surface tests (investor-mode, no beacon/CPID):
     #   - rpc_signmessage.py: signmessage/verifymessage/validateaddress
@@ -257,6 +260,7 @@ BASE_SCRIPTS = [
     'mempool_unbroadcast_persist.py',
     'rpc_net.py',
     'p2p_disconnect_nodes_churn.py',
+    'p2p_disconnect_nodes_drop.py',
     'rpc_net_connman.py',
     'feature_banlist_flush.py',
     # rpc_changesettings.py: an empty value erases a setting, handing it back to
