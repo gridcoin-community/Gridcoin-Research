@@ -13,6 +13,7 @@
 #include "qt/researcher/researchermodel.h"
 #include "qt/test/interfacefakes.h"
 #include "qt/walletmodel.h"
+#include "uint256.h"
 
 #include <QCoreApplication>
 #include <QLabel>
