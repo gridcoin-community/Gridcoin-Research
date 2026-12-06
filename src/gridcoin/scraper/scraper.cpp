@@ -1721,6 +1721,10 @@ void Scraper(bool bSingleShot)
 
                 sbage = SuperblockAge();
             }
+
+            // The quiet period is over, so start the next pass now. It checks sync and the superblock age again
+            // before it downloads, rather than running housekeeping and sleeping another scrapersleep first.
+            continue;
         }
 
         else if (sbage <= -1)
