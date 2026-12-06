@@ -32,6 +32,7 @@ private slots:
     void submit_error_shows_the_error_and_requotes();
     void mrc_page_follows_lock_state_and_refuses_when_locked();
     void history_fee_splits_resolve_once_per_key_through_the_worker();
+    void the_pay_limit_fee_row_waits_for_queue_entries();
 };
 
 #endif // BITCOIN_QT_TEST_MRCMODELTESTS_H
