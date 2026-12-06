@@ -377,8 +377,10 @@ std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
     // CPID: a block carries one MRC per CPID by construction, so the map's
     // order is the CPID order the tie-break pairs with. The derivation is
     // the miner's, read from each contract's own record: the CPID's beacon
-    // active at the contract's last block.
+    // active at the contract's last block. Every contract of the block
+    // is collected alongside, for the fallback documented below it.
     std::map<Cpid, MRC> candidates;
+    std::map<Cpid, MRC> all_contracts;
 
     for (const CTransaction& tx : block.vtx) {
         for (const Contract& contract : tx.GetContracts()) {
@@ -394,6 +396,8 @@ std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
                 continue;
             }
 
+            all_contracts.emplace(*cpid, mrc);
+
             const auto index_iter = mapBlockIndex.find(mrc.m_last_block_hash);
 
             if (index_iter == mapBlockIndex.end()) {
@@ -404,7 +408,7 @@ std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
                 GetBeaconRegistry().TryActive(*cpid, index_iter->second->nTime);
 
             if (!mrc_beacon) {
-                continue; // no beacon then: the miner paid this one nothing
+                continue; // no current beacon to derive an address from
             }
 
             CScript script;
@@ -416,11 +420,37 @@ std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
         }
     }
 
-    if (ordinal >= candidates.size()) {
-        return std::nullopt; // more outputs on this script than claims for it
+    if (!candidates.empty()) {
+        if (ordinal >= candidates.size()) {
+            return std::nullopt; // more outputs on this script than claims for it
+        }
+
+        return std::next(candidates.begin(), ordinal)->second;
     }
 
-    return std::next(candidates.begin(), ordinal)->second;
+    // Nothing in the block re-derives to this output. That is the shape
+    // of the registry, not of the payout: it holds only each CPID's
+    // CURRENT beacon, so once a researcher renews to a fresh address,
+    // the payouts the old address received can never be re-derived -
+    // TryActive hands back the newer beacon, whose script matches
+    // nothing here. Which claim a tail output pays has one more source
+    // that needs no beacon state to replay: CreateMRCRewards emits the
+    // payments iterating a std::map keyed by CPID, so tail output k
+    // pays the block's contracts sorted by CPID, the k-th. Take that
+    // pairing only when the counts stand one for one - the caller
+    // sized this range from the block index context count, which
+    // validation fills with one context per paid claim - and stay
+    // unresolved rather than guess when a block is odd enough for the
+    // two to differ.
+    if (all_contracts.size() != payout_tx.vout.size() - tail_begin) {
+        return std::nullopt;
+    }
+
+    // vout already stands inside the tail, so this ordinal is inside
+    // the map the equality above just matched to the tail's length.
+    const size_t index = vout - tail_begin;
+
+    return std::next(all_contracts.begin(), index)->second;
 }
 
 bool GRC::BlockMayPayMRCs(const bool carries_superblock)
