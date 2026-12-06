@@ -40,11 +40,22 @@ public slots:
 private:
     bool saveCurrentRow();
 
+    //! Refresh the "UTC: ..." echo label under a date picker so each window is
+    //! auditable in both times (the value the node stores is the UTC one).
+    void updateStartUtcEcho();
+    void updateEndUtcEcho();
+
     Ui::EditSideStakeDialog *ui;
     Mode mode;
     SideStakeTableModel *model;
     int m_row;
 
     QString address;
+
+    //! The loaded row's remainder flag and window (UTC epoch seconds, 0 =
+    //! unconstrained), so the save issues only the commands that changed.
+    bool m_loaded_remainder{false};
+    qint64 m_loaded_start{0};
+    qint64 m_loaded_end{0};
 };
 #endif // BITCOIN_QT_EDITSIDESTAKEDIALOG_H
