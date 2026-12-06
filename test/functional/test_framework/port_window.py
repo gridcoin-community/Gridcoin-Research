@@ -22,8 +22,10 @@ script run by hand, or a test_runner.py without this module, takes no lock.
 import errno
 import os
 import socket
+import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from .util import PORT_MIN_DEFAULT, PORT_RANGE
 
@@ -86,7 +88,7 @@ def first_port_in_use(port_min):
 
 def _open_lock_file(path):
     """Returns the descriptor, and whether this process may write its PID to it.
-    Never follows a symlink."""
+    Never follows a symlink, and never opens anything but a regular file."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
@@ -98,12 +100,18 @@ def _open_lock_file(path):
         os.fchmod(fd, 0o666)
         return fd, True
     # Without O_CREAT, so that fs.protected_regular does not refuse another
-    # user's file in /tmp.
+    # user's file in /tmp, and with O_NONBLOCK, so that a FIFO put in its place
+    # cannot block the open.
+    flags = nofollow | os.O_NONBLOCK
     try:
-        return os.open(path, os.O_RDWR | nofollow), True
+        fd, writable = os.open(path, os.O_RDWR | flags), True
     except PermissionError:
         # flock(2) needs only a read descriptor.
-        return os.open(path, os.O_RDONLY | nofollow), False
+        fd, writable = os.open(path, os.O_RDONLY | flags), False
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a regular file", path)
+    return fd, writable
 
 
 def _holder(fd):
@@ -221,6 +229,11 @@ class TestPortWindow(unittest.TestCase):
         with open(target, encoding="ascii") as f:
             self.assertEqual(f.read(), "keep\n")
 
+    def test_fifo_lock_file_is_refused(self):
+        os.mkfifo(os.path.join(self.lock_dir, "gridcoin_test_ports_21000.lock"), 0o444)
+        with self.assertRaisesRegex(PortWindowUnavailable, "21000-24999: cannot use its lock file"):
+            reserve_port_window(21000, self.lock_dir, in_use=lambda port_min: None)
+
     def test_holder_message_shows_only_a_pid(self):
         self.hold(21000)
         with open(os.path.join(self.lock_dir, "gridcoin_test_ports_21000.lock"), "w", encoding="ascii") as f:
@@ -265,6 +278,45 @@ class TestPortWindow(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
-            port = listener.getsockname()[1]
-            self.assertTrue(port_in_use(port))
-        self.assertFalse(port_in_use(port))
+            self.assertTrue(port_in_use(listener.getsockname()[1]))
+
+    def probe(self, errors, ipv6=True):
+        """port_in_use() against stand-in sockets: bind() raises the errno that
+        errors gives for its address. Another process on a shared host may hold
+        any real port, so a free port can only be shown this way. Returns the
+        result and the addresses tried."""
+        tried = []
+        test = self
+
+        class FakeSocket:
+            def __init__(self, family, kind):
+                if family == socket.AF_INET6 and not ipv6:
+                    raise OSError(errno.EAFNOSUPPORT, "no IPv6")
+                self.family, self.options = family, set()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def setsockopt(self, level, option, value):
+                self.options.add(option)
+
+            def bind(self, address):
+                test.assertIn(socket.SO_REUSEADDR, self.options)
+                if self.family == socket.AF_INET6:
+                    test.assertIn(socket.IPV6_V6ONLY, self.options)
+                tried.append(address[0])
+                if address[0] in errors:
+                    raise OSError(errors[address[0]], os.strerror(errors[address[0]]))
+
+        with mock.patch.object(socket, "socket", FakeSocket):
+            return port_in_use(21000), tried
+
+    def test_probe_counts_only_ports_held_or_refused(self):
+        self.assertEqual(self.probe({}), (False, ["127.0.0.1", "0.0.0.0", "::1", "::"]))
+        self.assertEqual(self.probe({}, ipv6=False), (False, ["127.0.0.1", "0.0.0.0"]))
+        self.assertFalse(self.probe({"::1": errno.EADDRNOTAVAIL})[0])
+        self.assertTrue(self.probe({"::": errno.EADDRINUSE})[0])
+        self.assertTrue(self.probe({"0.0.0.0": errno.EACCES})[0])
