@@ -62,9 +62,16 @@ struct MrcHistoryRow
 
     //! The headline in satoshis: on a Received row the payout credited to
     //! this wallet; on a Paid row the staker share of this claim's fee (the
-    //! payout left the wallet, the fee stayed with it) - 0 while the split
-    //! is unresolved; on a claim-request row the record's net.
+    //! payout left the wallet, the fee stayed with it) - a placeholder 0
+    //! while the split is unresolved, see headline_known; on a claim-request
+    //! row the record's net.
     CAmount headline = 0;
+
+    //! False when the headline is a placeholder rather than a figure: a
+    //! Paid row whose fee split has not resolved. The page renders that
+    //! headline as N/A, like the fee lines beside it, instead of a 0 the
+    //! wallet never had. Every other row is known when built.
+    bool headline_known = true;
 
     //! The claim's fee split, once resolved; empty while the worker is
     //! still fetching it, or when it does not resolve (the page shows N/A).

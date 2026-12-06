@@ -10,7 +10,6 @@
 #include "gridcoin/contract/handler.h"
 #include "gridcoin/cpid.h"
 #include "gridcoin/superblock.h"
-#include "interfaces/mrc.h"
 #include "script/standard.h"
 #include "serialize.h"
 #include "sync.h"
@@ -27,6 +26,20 @@ class CBlock;
 class CPubKey;
 class CWallet;
 extern CCriticalSection cs_main;
+
+namespace interfaces {
+//! The seam header (interfaces/mrc.h) owns the definitions of both names
+//! below. This core header names the zone (it aliases it) and MRCSnapshot
+//! (BuildMRCSnapshot is declared with it), but keeps the seam's include
+//! out, so no core header pulls a front-end interface header through this
+//! one. The declarations need only the names: an opaque enum declaration
+//! must state the definition's fixed underlying type (int8_t) to name the
+//! same type, and a function may declare an incomplete return type until
+//! it is defined or called - which happens only in translation units that
+//! include the seam header themselves.
+struct MRCSnapshot;
+enum class MRCSubmitZone : int8_t;
+} // namespace interfaces
 
 namespace GRC {
 //! The submit-zone enumeration lives at the interfaces seam
