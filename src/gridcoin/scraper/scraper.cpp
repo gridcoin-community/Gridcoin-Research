@@ -288,7 +288,9 @@ const std::string GetTextForscraperSBvalidationtype(scraperSBvalidationtype Scra
 
 double MagRound(double dMag)
 {
-    return round(dMag / MAG_ROUND) * MAG_ROUND;
+    const double mag_round = MAG_ROUND.load();
+
+    return round(dMag / mag_round) * mag_round;
 }
 
 //! \brief Whether a statistics value is one that the rules beginning with
@@ -1473,11 +1475,11 @@ void ApplyCache(const std::string& key, T& result)
 template<typename T>
 void ApplyCache(const std::string& key, std::atomic<T>& result)
 {
-    T value = result;
+    T value = result.load();
 
     ApplyCache(key, value);
 
-    result = value;
+    result.store(value);
 }
 
 void ScraperApplyAppCacheEntries()
@@ -1499,22 +1501,22 @@ void ScraperApplyAppCacheEntries()
         ApplyCache("SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES);
 
         // These three use regular doubles in the ApplyCache, because an entry of zero or less must leave them as they
-        // are. Here we use the implicit load with the = operator for assignment to the atomic variable. The
-        // purpose of this is that the functions using the below are called many, many times in the scraper, and want to
-        // avoid the heavyweight LOCKs for these. The slight loss in atomicity in the transfer from the filled in local
-        // double to assignment to the atomic is not important.
+        // are. A valid entry is then stored into the atomic variable. The purpose of the atomics is that the functions
+        // using the below are called many, many times in the scraper, and want to avoid the heavyweight LOCKs for these.
+        // The slight loss in atomicity in the transfer from the filled in local double to the store into the atomic is
+        // not important.
         double mag_round = 0.0;
         double network_magnitude = 0.0;
         double cpid_mag_limit = 0.0;
 
         ApplyCache("MAG_ROUND", mag_round);
-        if (mag_round > 0.0) MAG_ROUND = mag_round;
+        if (mag_round > 0.0) MAG_ROUND.store(mag_round);
 
         ApplyCache("NETWORK_MAGNITUDE", network_magnitude);
-        if (network_magnitude > 0.0) NETWORK_MAGNITUDE = network_magnitude;
+        if (network_magnitude > 0.0) NETWORK_MAGNITUDE.store(network_magnitude);
 
         ApplyCache("CPID_MAG_LIMIT", cpid_mag_limit);
-        if (cpid_mag_limit > 0.0) CPID_MAG_LIMIT = cpid_mag_limit;
+        if (cpid_mag_limit > 0.0) CPID_MAG_LIMIT.store(cpid_mag_limit);
 
         ApplyCache("SCRAPER_CONVERGENCE_MINIMUM", SCRAPER_CONVERGENCE_MINIMUM);
         ApplyCache("SCRAPER_CONVERGENCE_RATIO", SCRAPER_CONVERGENCE_RATIO);
@@ -1529,38 +1531,38 @@ void ScraperApplyAppCacheEntries()
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "scrapersleep = " + ToString(nScraperSleep));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "activebeforesb = " + ToString(nActiveBeforeSB));
+             "activebeforesb = " + ToString(nActiveBeforeSB.load()));
 
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "SCRAPER_RETAIN_NONCURRENT_FILES = " + ToString(SCRAPER_RETAIN_NONCURRENT_FILES));
+             "SCRAPER_RETAIN_NONCURRENT_FILES = " + ToString(SCRAPER_RETAIN_NONCURRENT_FILES.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "SCRAPER_FILE_RETENTION_TIME = " + ToString(SCRAPER_FILE_RETENTION_TIME));
+             "SCRAPER_FILE_RETENTION_TIME = " + ToString(SCRAPER_FILE_RETENTION_TIME.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "EXPLORER_EXTENDED_FILE_RETENTION_TIME = " + ToString(EXPLORER_EXTENDED_FILE_RETENTION_TIME));
+             "EXPLORER_EXTENDED_FILE_RETENTION_TIME = " + ToString(EXPLORER_EXTENDED_FILE_RETENTION_TIME.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "SCRAPER_CMANIFEST_RETAIN_NONCURRENT = " + ToString(SCRAPER_CMANIFEST_RETAIN_NONCURRENT));
+             "SCRAPER_CMANIFEST_RETAIN_NONCURRENT = " + ToString(SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "SCRAPER_CMANIFEST_RETENTION_TIME = " + ToString(SCRAPER_CMANIFEST_RETENTION_TIME));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES = " + ToString(SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES));
+             "SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES = " + ToString(SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "MAG_ROUND = " + ToString(MAG_ROUND));
+             "MAG_ROUND = " + ToString(MAG_ROUND.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "NETWORK_MAGNITUDE = " + ToString(NETWORK_MAGNITUDE));
+             "NETWORK_MAGNITUDE = " + ToString(NETWORK_MAGNITUDE.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "CPID_MAG_LIMIT = " + ToString(CPID_MAG_LIMIT));
+             "CPID_MAG_LIMIT = " + ToString(CPID_MAG_LIMIT.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "SCRAPER_CONVERGENCE_MINIMUM = " + ToString(SCRAPER_CONVERGENCE_MINIMUM));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "SCRAPER_CONVERGENCE_RATIO = " + ToString(SCRAPER_CONVERGENCE_RATIO));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "CONVERGENCE_BY_PROJECT_RATIO = " + ToString(CONVERGENCE_BY_PROJECT_RATIO));
+             "CONVERGENCE_BY_PROJECT_RATIO = " + ToString(CONVERGENCE_BY_PROJECT_RATIO.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD = " + ToString(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD));
+             "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD = " + ToString(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "SCRAPER_MISBEHAVING_NODE_BANSCORE = " + ToString(SCRAPER_MISBEHAVING_NODE_BANSCORE));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
-             "REQUIRE_TEAM_WHITELIST_MEMBERSHIP = " + ToString(REQUIRE_TEAM_WHITELIST_MEMBERSHIP));
+             "REQUIRE_TEAM_WHITELIST_MEMBERSHIP = " + ToString(REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load()));
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "TEAM_WHITELIST = " + TEAM_WHITELIST);
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
@@ -1695,9 +1697,9 @@ void Scraper(bool bSingleShot)
         // If Scraper is called in singleshot mode, then skip the wait.
         // The superblock age and nActiveBeforeSB are read again on each pass, so a protocol entry that changes
         // activebeforesb takes effect without a restart.
-        if (!bSingleShot && ScraperQuiet(sbage, nActiveBeforeSB))
+        if (!bSingleShot && ScraperQuiet(sbage, nActiveBeforeSB.load()))
         {
-            while (ScraperQuiet(sbage, nActiveBeforeSB))
+            while (ScraperQuiet(sbage, nActiveBeforeSB.load()))
             {
                 // Signal stats event to UI.
                 uiInterface.NotifyScraperEvent(scrapereventtypes::Sleep, CT_NEW, {});
@@ -1789,7 +1791,7 @@ void Scraper(bool bSingleShot)
             // global. Note that the call(s) to ScraperDirectoryAndConfigSanity() above will preload the team ID map from
             // the persisted file if it exists, so this will minimize the work that DownloadProjectTeamFiles() has to do,
             // unless explorer mode (fExplorer) is true.
-            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP || fExplorer) DownloadProjectTeamFiles(projectWhitelist);
+            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load() || fExplorer.load()) DownloadProjectTeamFiles(projectWhitelist);
 
             // Download project public keys for account ownership proof verification. This fetches
             // get_project_config.php for each whitelisted project and extracts the RSA public key
@@ -1800,7 +1802,7 @@ void Scraper(bool bSingleShot)
 
             // If explorer mode is set (fExplorer is true), then download host files. These are currently not use for any
             // other processing, so there is no corresponding Process function for the host files.
-            if (fExplorer) DownloadProjectHostFiles(projectWhitelist);
+            if (fExplorer.load()) DownloadProjectHostFiles(projectWhitelist);
 
             _log(logattribute::INFO, "Scraper", "download size so far: " + ToString(ndownloadsize) + " upload size so far: "
                  + ToString(nuploadsize));
@@ -1886,7 +1888,7 @@ void ScraperSubscriber()
 {
     // Initialize these while still single-threaded. They cannot be initialized during declaration because GetDataDir()
     // gives the wrong value that early. Don't initialize here if the scraper thread is running, or if already initialized.
-    if (!fScraperActive && pathDataDir.empty())
+    if (!fScraperActive.load() && pathDataDir.empty())
     {
         pathDataDir = GetDataDir();
         pathScraper = pathDataDir  / "Scraper";
@@ -1914,7 +1916,7 @@ void ScraperSubscriber()
         }
 
         // ScraperHousekeeping items are only run in this thread if not handled by the Scraper() thread.
-        if (!fScraperActive)
+        if (!fScraperActive.load())
         {
             LOCK(cs_Scraper);
 
@@ -2005,7 +2007,7 @@ bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
             fs::create_directory(pathScraper);
         }
         // Only do the file manifest to directory alignments if the scraper is active.
-        else if (fScraperActive)
+        else if (fScraperActive.load())
         {
             // Load the manifest file from the Scraper directory into mScraperFileManifest, if mScraperFileManifest is empty.
             // Lock the manifest while it is being manipulated.
@@ -2076,8 +2078,8 @@ bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
                 {
                     ScraperFileManifestMap::iterator entry_copy = entry++;
 
-                    int64_t nFileRetentionTime = fExplorer ?
-                                EXPLORER_EXTENDED_FILE_RETENTION_TIME : SCRAPER_FILE_RETENTION_TIME;
+                    int64_t nFileRetentionTime = fExplorer.load() ?
+                                EXPLORER_EXTENDED_FILE_RETENTION_TIME.load() : SCRAPER_FILE_RETENTION_TIME.load();
 
                     if (LogInstance().WillLogCategory(BCLog::LogFlags::NOISY))
                     {
@@ -2087,7 +2089,7 @@ bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
 
                     if (!fs::exists(pathScraper / entry_copy->first)
                             || ((GetAdjustedTime() - entry_copy->second.timestamp) > nFileRetentionTime)
-                            || (!SCRAPER_RETAIN_NONCURRENT_FILES && entry_copy->second.current == false))
+                            || (!SCRAPER_RETAIN_NONCURRENT_FILES.load() && entry_copy->second.current == false))
                     {
                         _log(logattribute::WARNING, "ScraperDirectoryAndConfigSanity",
                              "Removing stale or orphan manifest entry: " + entry_copy->first);
@@ -2099,7 +2101,7 @@ bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
             // If network policy is set to filter on whitelisted teams, then load team ID map from file. This will prevent
             // the heavyweight team file downloads for projects whose team IDs have already been found and stored, unless
             // explorer mode (fExplorer) is true.
-            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP)
+            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())
             {
                 LOCK(cs_TeamIDMap);
 
@@ -2179,7 +2181,7 @@ bool UserpassPopulated() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
 bool DownloadProjectHostFiles(const WhitelistSnapshot& projectWhitelist) EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
 {
     // If fExplorer is false then skip processing. (This should not be called anyway, but return immediately just in case.
-    if (!fExplorer)
+    if (!fExplorer.load())
     {
         _log(logattribute::INFO, "DownloadProjectHostFiles",
              "Not in explorer mode. Skipping host file download and processing.");
@@ -2319,7 +2321,7 @@ bool DownloadProjectTeamFiles(const WhitelistSnapshot& projectWhitelist) EXCLUSI
 
         // If fExplorer is false, which means we do not need to retain team files, and there are no TeamID entries missing,
         // then skip processing altogether.
-        if (!fExplorer && !fProjTeamIDsMissing)
+        if (!fExplorer.load() && !fProjTeamIDsMissing)
         {
             _log(logattribute::INFO, "DownloadProjectTeamFiles",
                  "Correct team whitelist entries already in the team ID map for "
@@ -2397,7 +2399,7 @@ bool DownloadProjectTeamFiles(const WhitelistSnapshot& projectWhitelist) EXCLUSI
             _log(logattribute::INFO, "DownloadProjectTeamFiles", "Team header file ETag has changed for " + prjs.m_name);
         }
 
-        if (fExplorer)
+        if (fExplorer.load())
         {
             // Use eTag versioning ON THE DISK with eTag versioned team files per project.
             team_file_name = prjs.m_name + "-" + sTeamETag + "-team.gz";
@@ -2454,11 +2456,11 @@ bool DownloadProjectTeamFiles(const WhitelistSnapshot& projectWhitelist) EXCLUSI
         // If in explorer mode and new file downloaded, save team xml files to file manifest map with exclude from CSManifest
         // flag set to true. If not in explorer mode, this is not necessary, because the team xml file is just temporary and
         // can be discarded after processing.
-        if (fExplorer && bDownloadFlag) AlignScraperFileManifestEntries(team_file, "team", prjs.m_name, true, 0, false);
+        if (fExplorer.load() && bDownloadFlag) AlignScraperFileManifestEntries(team_file, "team", prjs.m_name, true, 0, false);
 
         // If require team whitelist is set and bETagChanged is true, then process the file. This also populates/updated the
         // team whitelist TeamIDs in the TeamIDMap and the ETag entries in the ProjTeamETags map.
-        if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP && bETagChanged) ProcessProjectTeamFile(prjs.m_name, team_file, sTeamETag);
+        if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load() && bETagChanged) ProcessProjectTeamFile(prjs.m_name, team_file, sTeamETag);
     }
 
     return true;
@@ -2563,7 +2565,7 @@ EXCLUSIVE_LOCKS_REQUIRED(cs_TeamIDMap)
         _log(logattribute::INFO, "ProcessProjectTeamFile", "Stored Team ID entries.");
 
     // If not explorer mode, delete input file after processing.
-    if (!fExplorer && fs::exists(file)) fs::remove(file);
+    if (!fExplorer.load() && fs::exists(file)) fs::remove(file);
 
     _log(logattribute::INFO, "ProcessProjectTeamFile", "Finished processing " + file.filename().string());
 
@@ -2794,7 +2796,7 @@ bool DownloadProjectRacFilesByCPID(const WhitelistSnapshot& projectWhitelist) EX
         processed_rac_file_name = prjs.m_name + "-" + sRacETag + ".csv" + ".gz";
         processed_rac_file = pathScraper / processed_rac_file_name;
 
-        if (fExplorer)
+        if (fExplorer.load())
         {
             // Use eTag versioning for source file.
             rac_file_name = prjs.m_name + "-" + sRacETag + "-user.gz";
@@ -2843,7 +2845,7 @@ bool DownloadProjectRacFilesByCPID(const WhitelistSnapshot& projectWhitelist) EX
 
         // If in explorer mode, save user (rac) source xml files to file manifest map with exclude from CSManifest flag set
         // to true.
-        if (fExplorer) AlignScraperFileManifestEntries(rac_file, "user_source", prjs.m_name, true, all_cpid_total_credit, false);
+        if (fExplorer.load()) AlignScraperFileManifestEntries(rac_file, "user_source", prjs.m_name, true, all_cpid_total_credit, false);
     } // for prjs : projectWhitelist
 
     // Get the global verified beacons and copy the incoming verified beacons from the
@@ -2960,7 +2962,7 @@ bool ProcessProjectRacFileByCPID(const std::string& project, const std::string& 
 
     std::map<std::string, int64_t> mTeamIDsForProject = {};
     // Take a lock on cs_TeamIDMap to populate local whitelist TeamID vector for this project.
-    if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP)
+    if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())
     {
         LOCK(cs_TeamIDMap);
 
@@ -3116,7 +3118,7 @@ bool ProcessProjectRacFileByCPID(const std::string& project, const std::string& 
             }
 
             // Only do this if team membership filtering is specified by network policy.
-            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP)
+            if (REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())
             {
                 // Set initial flag for whether user is on team whitelist to false.
                 bool bOnTeamWhitelist = false;
@@ -3212,7 +3214,7 @@ bool ProcessProjectRacFileByCPID(const std::string& project, const std::string& 
     }
 
     // If not in explorer mode, no need to retain source file.
-    if (!fExplorer) fs::remove(file);
+    if (!fExplorer.load()) fs::remove(file);
 
     // Here, regardless of explorer mode, save processed rac files to file manifest map with exclude from CSManifest flag
     // set to false.
@@ -3647,9 +3649,9 @@ void AlignScraperFileManifestEntries(const fs::path& file, const std::string& fi
             // non-current. (EXPLORER_EXTENDED_FILE_RETENTION_TIME rather then SCRAPER_FILE_RETENTION_TIME is used, because
             // this section is only active if fExplorer is true.)
             if (entry_copy->second.filetype == filetype
-                    && (((GetAdjustedTime() - entry_copy->second.timestamp) > EXPLORER_EXTENDED_FILE_RETENTION_TIME)
+                    && (((GetAdjustedTime() - entry_copy->second.timestamp) > EXPLORER_EXTENDED_FILE_RETENTION_TIME.load())
                         || (entry_copy->second.project == sProject && entry_copy->second.current == false
-                            && !SCRAPER_RETAIN_NONCURRENT_FILES)))
+                            && !SCRAPER_RETAIN_NONCURRENT_FILES.load())))
             {
                 DeleteScraperFileManifestEntry(entry_copy->second);
             }
@@ -4267,7 +4269,7 @@ bool ProcessNetworkWideFromProjectStats(ScraperStats& mScraperStats)
                 // No attempt to renormalize the magnitudes due to this cap is done at this time. This means
                 // The total magnitude across projects will NOT match the total across all CPIDs and the network.
                 mByCPID_entry->second.first.statsvalue.dMag =
-                        std::min<double>(CPID_MAG_LIMIT, mByCPID_entry->second.first.statsvalue.dMag);
+                        std::min<double>(CPID_MAG_LIMIT.load(), mByCPID_entry->second.first.statsvalue.dMag);
                 // Increment number of projects tallied
                 ++mByCPID_entry->second.second;
             }
@@ -4286,7 +4288,7 @@ bool ProcessNetworkWideFromProjectStats(ScraperStats& mScraperStats)
                 // No attempt to renormalize the magnitudes due to this cap is done at this time. This means
                 // The total magnitude across projects will NOT match the total across all CPIDs and the network.
                 CPIDStatsEntry.statsvalue.dMag =
-                        std::min<double>(CPID_MAG_LIMIT, byCPIDbyProjectEntry.second.statsvalue.dMag);
+                        std::min<double>(CPID_MAG_LIMIT.load(), byCPIDbyProjectEntry.second.statsvalue.dMag);
 
                 // This is the first project encountered, because otherwise there would already be an entry.
                 mByCPID[CPID] = std::make_pair(CPIDStatsEntry, 1);
@@ -4366,7 +4368,7 @@ ScraperStatsVerifiedBeaconsTotalCredits GetScraperStatsByCurrentFileManifestStat
             }
         }
     }
-    double dMagnitudePerProject = NETWORK_MAGNITUDE / nActiveProjects;
+    double dMagnitudePerProject = NETWORK_MAGNITUDE.load() / nActiveProjects;
 
     //Get the Consensus Beacon map and initialize mScraperStats.
     BeaconConsensus Consensus = GetConsensusBeaconList();
@@ -4523,7 +4525,7 @@ ScraperStatsVerifiedBeaconsTotalCredits GetScraperStatsByConvergedManifest(const
     _log(logattribute::INFO, "GetScraperStatsByConvergedManifest",
          "Number of active projects in converged manifest = " + ToString(nActiveProjects));
 
-    double dMagnitudePerProject = NETWORK_MAGNITUDE / nActiveProjects;
+    double dMagnitudePerProject = NETWORK_MAGNITUDE.load() / nActiveProjects;
 
     ScraperStats mScraperStats;
 
@@ -4655,7 +4657,7 @@ ScraperStatsVerifiedBeaconsTotalCredits GetScraperStatsFromSingleManifest(const 
     _log(logattribute::INFO, "GetScraperStatsFromSingleManifest",
          "Number of active projects in converged manifest = " + ToString(nActiveProjects));
 
-    double dMagnitudePerProject = NETWORK_MAGNITUDE / nActiveProjects;
+    double dMagnitudePerProject = NETWORK_MAGNITUDE.load() / nActiveProjects;
 
     for (auto entry = StructDummyConvergedManifest.ConvergedManifestPartPtrsMap.begin();
          entry != StructDummyConvergedManifest.ConvergedManifestPartPtrsMap.end(); ++entry)
@@ -4826,7 +4828,7 @@ bool ScraperSaveCScraperManifestToFiles(uint256 nManifestHash)
 
 bool IsScraperAuthorized()
 {
-    return ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD;
+    return ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load();
 }
 
 bool IsScraperAuthorizedToBroadcastManifests(CTxDestination& AddressOut, CKey& KeyOut, const StakingKeyAccess* access)
@@ -5293,7 +5295,7 @@ EXCLUSIVE_LOCKS_REQUIRED(cs_StructScraperFileManifest, CScraperManifest::cs_mapM
             // If SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES is false, only include current files to send across the
             // network. Also continue (exclude) if it is a non-publishable entry (excludefromcsmanifest is true) or
             // if it has no records.
-            if ((!SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES && !entry.second.current)
+            if ((!SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES.load() && !entry.second.current)
                     || entry.second.excludefromcsmanifest || entry.second.no_records) {
                 continue;
             }
@@ -6214,7 +6216,7 @@ bool ScraperConstructConvergedManifestByProject(const WhitelistSnapshot& project
         : (iCountSuccessfulConvergedProjects > 0 ? std::numeric_limits<double>::infinity()
                                                  : std::numeric_limits<double>::quiet_NaN());
 
-    if (converged_project_ratio >= CONVERGENCE_BY_PROJECT_RATIO)
+    if (converged_project_ratio >= CONVERGENCE_BY_PROJECT_RATIO.load())
     {
         AppCacheSection mScrapers = GetScrapersCache();
 
@@ -6505,7 +6507,7 @@ mmCSManifestsBinnedByScraper ScraperCullAndBinCScraperManifests(uint64_t& manife
     _log(logattribute::INFO, "ScraperDeleteCScraperManifests",
          "mMapCSManifestsBinnedByScraper size = " + ToString(mMapCSManifestsBinnedByScraper.size()));
 
-    if (!SCRAPER_CMANIFEST_RETAIN_NONCURRENT)
+    if (!SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load())
     {
         // For each scraper, delete every manifest EXCEPT the latest.
         for (auto iter = mMapCSManifestsBinnedByScraper.begin(); iter != mMapCSManifestsBinnedByScraper.end(); ++iter)

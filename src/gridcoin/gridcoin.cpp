@@ -351,21 +351,21 @@ void ThreadScraper(void* parg)
     LogPrint(BCLog::LogFlags::NOISY, "ThreadSraper starting");
 
     try {
-        fScraperActive = true;
+        fScraperActive.store(true);
         Scraper(false);
     } catch (std::exception& e) {
-        fScraperActive = false;
+        fScraperActive.store(false);
         PrintException(&e, "ThreadScraper()");
     } catch(boost::thread_interrupted&) {
-        fScraperActive = false;
+        fScraperActive.store(false);
         LogPrintf("ThreadScraper exited (interrupt)");
         return;
     } catch (...) {
-        fScraperActive = false;
+        fScraperActive.store(false);
         PrintException(nullptr, "ThreadScraper()");
     }
 
-    fScraperActive = false;
+    fScraperActive.store(false);
     LogPrintf("ThreadScraper exited");
 }
 
@@ -410,7 +410,7 @@ void InitializeScraper(ThreadHandlerPtr threads)
     }
 
     // Default to 14400 sec (4 hrs), clamp to 300 minimum, 86400 maximum (meaning active all of the time).
-    nActiveBeforeSB = std::clamp<int64_t>(gArgs.GetArg("-activebeforesb", 14400), 300, 86400);
+    nActiveBeforeSB.store(std::clamp<int64_t>(gArgs.GetArg("-activebeforesb", 14400), 300, 86400));
 
     // Run the scraper or subscriber housekeeping thread, but not both. The
     // subscriber housekeeping thread checks if the flag for the scraper thread
@@ -462,7 +462,7 @@ void InitializeScraper(ThreadHandlerPtr threads)
 //!
 void InitializeExplorerFeatures()
 {
-    fExplorer = gArgs.GetBoolArg("-scraper", false) && gArgs.GetBoolArg("-explorer", false);
+    fExplorer.store(gArgs.GetBoolArg("-scraper", false) && gArgs.GetBoolArg("-explorer", false));
 }
 
 //!

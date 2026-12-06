@@ -645,7 +645,7 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest)
     {
         LOCK(cs_ScraperGlobals);
 
-        nGracePeriodEnd = std::max<int64_t>(g_nTimeBestReceived, nLastFalseEntryTime)
+        nGracePeriodEnd = std::max<int64_t>(g_nTimeBestReceived.load(), nLastFalseEntryTime)
                 + SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
 
         // If the current time is past the grace period end then set SCRAPER_MISBEHAVING_NODE_BANSCORE, otherwise 0.
@@ -930,7 +930,7 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest, CSplitBlob::cs_manife
     const unsigned int nMaxProjects = static_cast<unsigned int>(
         std::ceil(static_cast<double>(GRC::GetWhitelist().Snapshot(GRC::GreylistState::NONE,
                       GRC::ProjectEntry::ProjectFilterFlag::ALL_BUT_DELETED).size()) /
-                  std::max<double>(0.5, CONVERGENCE_BY_PROJECT_RATIO)) + 2);
+                  std::max(0.5, CONVERGENCE_BY_PROJECT_RATIO.load())) + 2);
 
     // The two sides of this comparison count different things, and at v15 they
     // stop doing so.
@@ -1098,7 +1098,7 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest)
 
         mapManifest.erase(nHash);
 
-        ++nManifestGeneration;
+        nManifestGeneration.fetch_add(1);
 
         // lock cs_ConvergedScraperStatsCache and mark ConvergedScraperStatsCache dirty because a manifest has been deleted
         // that could have been used in the cached convergence, so the convergence may change.
@@ -1149,7 +1149,7 @@ CScraperManifest::DeleteManifest(std::map<uint256, std::shared_ptr<CScraperManif
 
     iter = mapManifest.erase(iter);
 
-    ++nManifestGeneration;
+    nManifestGeneration.fetch_add(1);
 
     // lock cs_ConvergedScraperStatsCache and mark ConvergedScraperStatsCache dirty because a manifest has been deleted
     // that could have been used in the cached convergence, so the convergence may change. This is not conditional, because
@@ -1390,7 +1390,7 @@ void CScraperManifest::Complete() EXCLUSIVE_LOCKS_REQUIRED(CSplitBlob::cs_manife
 
     // The manifest is now one that a convergence is formed from. Nothing marks ConvergedScraperStatsCache dirty here,
     // because its lock is taken before cs_mapParts. The count tells the cache that the manifests have changed.
-    ++nManifestGeneration;
+    nManifestGeneration.fetch_add(1);
 
     // phash may legitimately be null here: a manifest built/completed locally can reach
     // Complete() before it is inserted into mapManifest and has phash repointed at the

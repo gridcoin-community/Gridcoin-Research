@@ -185,13 +185,13 @@ class ConvergenceByProjectRatio
 public:
     explicit ConvergenceByProjectRatio(double ratio)
     {
-        m_saved = CONVERGENCE_BY_PROJECT_RATIO;
-        CONVERGENCE_BY_PROJECT_RATIO = ratio;
+        m_saved = CONVERGENCE_BY_PROJECT_RATIO.load();
+        CONVERGENCE_BY_PROJECT_RATIO.store(ratio);
     }
 
     ~ConvergenceByProjectRatio()
     {
-        CONVERGENCE_BY_PROJECT_RATIO = m_saved;
+        CONVERGENCE_BY_PROJECT_RATIO.store(m_saved);
     }
 
 private:

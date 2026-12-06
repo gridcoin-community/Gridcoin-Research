@@ -1611,7 +1611,7 @@ void Researcher::RunRenewBeaconJob()
     // window begins nActiveBeforeSB seconds before the next superblock.
     // This is four hours by default unless overridden by protocol entry.
     //
-    if (!Quorum::SuperblockNeeded(pindexBest->nTime + nActiveBeforeSB)) {
+    if (!Quorum::SuperblockNeeded(pindexBest->nTime + nActiveBeforeSB.load())) {
         TRY_LOCK(pwalletMain->cs_wallet, locked_wallet);
 
         if (!locked_wallet) {
