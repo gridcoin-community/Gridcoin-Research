@@ -153,6 +153,16 @@ void EditSideStakeDialog::accept()
                                  tr("Changing side stakes needs your wallet passphrase. The change was not saved."),
                                  QMessageBox::Ok, QMessageBox::Ok);
             break;
+        case SideStakeTableModel::INVALID_WINDOW:
+            QMessageBox::warning(this, windowTitle(),
+                                 tr("The rule's date window is not valid. The end date must not be before the start date."),
+                                 QMessageBox::Ok, QMessageBox::Ok);
+            break;
+        case SideStakeTableModel::DUPLICATE_REMAINDER:
+            QMessageBox::warning(this, windowTitle(),
+                                 tr("Another address already receives the remaining stake. Only one remainder rule is allowed."),
+                                 QMessageBox::Ok, QMessageBox::Ok);
+            break;
         }
 
         return;

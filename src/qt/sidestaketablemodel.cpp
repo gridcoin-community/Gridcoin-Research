@@ -69,6 +69,8 @@ SideStakeTableModel::EditStatus MapEditStatus(interfaces::SideStakeEditStatus st
     case interfaces::SideStakeEditStatus::INVALID_ALLOCATION:  return SideStakeTableModel::INVALID_ALLOCATION;
     case interfaces::SideStakeEditStatus::INVALID_DESCRIPTION: return SideStakeTableModel::INVALID_DESCRIPTION;
     case interfaces::SideStakeEditStatus::ELEVATION_REQUIRED:  return SideStakeTableModel::ELEVATION_REQUIRED;
+    case interfaces::SideStakeEditStatus::INVALID_WINDOW:        return SideStakeTableModel::INVALID_WINDOW;
+    case interfaces::SideStakeEditStatus::DUPLICATE_REMAINDER:   return SideStakeTableModel::DUPLICATE_REMAINDER;
     }
 
     assert(false);
