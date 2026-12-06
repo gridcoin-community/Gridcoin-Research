@@ -458,6 +458,42 @@ coinstake:
   - Fee decays over time toward the minimum
   - Foundation sidestake on MRC fees
 
+#### Why an MRC is valid for one block
+
+An MRC names the block that was the head of the chain when it was filled out
+(`m_last_block_hash`), and it can be paid only by a block built directly on
+that one. An MRC that is not paid there is stale. It leaves the memory pool
+when the block after that connects, and the researcher can then submit a new
+one. The code and the RPCs call the MRCs waiting in the memory pool the MRC
+queue, but nothing in it carries over from block to block. This is deliberate.
+
+The research subsidy and the fee of an MRC both depend on a point in time. The
+accrual is measured up to a time, and the fee fraction falls with the time
+since the researcher's last reward. Anchoring the request to one known block
+fixes that point, with two results:
+
+- The request states an exact subsidy and an exact fee.
+- Every node can check those amounts. A node whose chain head is the anchor
+  block recomputes the accrual and the required fee when it receives the
+  request, and nodes do so again when a block pays it. A node that is not on
+  the anchor block refuses the request.
+
+A queue that survives a staked block would have to give up one of these. There
+are two ways to build one:
+
+1. **Measure the accrual at the block that pays.** The request cannot then
+   state the amount, because the paying block is not known when the request is
+   made. The researcher agrees to terms that are not yet known, and a node that
+   receives the request has no amount to check.
+2. **Keep the exact amount and pay it in a later block.** The accrual then has
+   to be taken at the time of the request and not at a block. That is a
+   transaction-triggered accrual in an accrual system that works by block, and
+   it would need rules of its own for whatever happens between the request and
+   its payment.
+
+Validity for one block avoids both. The amount is exact because the anchor is
+the block immediately before the one that pays.
+
 ### 8.2 MRC Output Limit
 
 - Mainnet: **10** MRC outputs per coinstake (9 MRC slots + 1 foundation
