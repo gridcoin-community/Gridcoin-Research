@@ -185,16 +185,12 @@ class ConvergenceByProjectRatio
 public:
     explicit ConvergenceByProjectRatio(double ratio)
     {
-        LOCK(cs_ScraperGlobals);
-
         m_saved = CONVERGENCE_BY_PROJECT_RATIO;
         CONVERGENCE_BY_PROJECT_RATIO = ratio;
     }
 
     ~ConvergenceByProjectRatio()
     {
-        LOCK(cs_ScraperGlobals);
-
         CONVERGENCE_BY_PROJECT_RATIO = m_saved;
     }
 

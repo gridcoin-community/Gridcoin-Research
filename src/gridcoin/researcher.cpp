@@ -25,6 +25,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <util/string.h>
 #include <set>
@@ -35,8 +36,7 @@
 using namespace GRC;
 
 extern CCriticalSection cs_main;
-extern CCriticalSection cs_ScraperGlobals;
-extern unsigned int nActiveBeforeSB;
+extern std::atomic<unsigned int> nActiveBeforeSB;
 
 // Mining status variables (moved from main.cpp, issue #3125 C9; declared in
 // researcher.h).
@@ -1611,8 +1611,6 @@ void Researcher::RunRenewBeaconJob()
     // window begins nActiveBeforeSB seconds before the next superblock.
     // This is four hours by default unless overridden by protocol entry.
     //
-    LOCK(cs_ScraperGlobals);
-
     if (!Quorum::SuperblockNeeded(pindexBest->nTime + nActiveBeforeSB)) {
         TRY_LOCK(pwalletMain->cs_wallet, locked_wallet);
 

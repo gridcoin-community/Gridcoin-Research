@@ -30,7 +30,7 @@ std::map<uint256, std::pair<int64_t, std::shared_ptr<CScraperManifest>>> CScrape
 extern unsigned int SCRAPER_MISBEHAVING_NODE_BANSCORE;
 extern int64_t SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
 extern int64_t SCRAPER_CMANIFEST_RETENTION_TIME;
-extern double CONVERGENCE_BY_PROJECT_RATIO;
+extern std::atomic<double> CONVERGENCE_BY_PROJECT_RATIO;
 extern CCriticalSection cs_ScraperGlobals;
 extern unsigned int nScraperSleep;
 extern std::atomic<int64_t> g_nTimeBestReceived;
@@ -923,20 +923,14 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest, CSplitBlob::cs_manife
     // means the loosest limit that is allowed is essentially 2 * whitelist + 2.
 
     // Note that the whitelist size is taken from the snapshot including all projects but deleted.
-    unsigned int nMaxProjects = 0;
-
-    {
-        LOCK(cs_ScraperGlobals);
-
-        // GreylistState::NONE: this is a pure ALL_BUT_DELETED membership COUNT (the overlay
-        // rewrites status, never membership of this filter, so the integer is identical
-        // either way) -- and it removes a live greylist-cache dependency from a path that
-        // feeds a peer-banning decision.
-        nMaxProjects = static_cast<unsigned int>(
-            std::ceil(static_cast<double>(GRC::GetWhitelist().Snapshot(GRC::GreylistState::NONE,
-                          GRC::ProjectEntry::ProjectFilterFlag::ALL_BUT_DELETED).size()) /
-                      std::max(0.5, CONVERGENCE_BY_PROJECT_RATIO)) + 2);
-    }
+    // GreylistState::NONE: this is a pure ALL_BUT_DELETED membership COUNT (the overlay
+    // rewrites status, never membership of this filter, so the integer is identical
+    // either way) -- and it removes a live greylist-cache dependency from a path that
+    // feeds a peer-banning decision.
+    const unsigned int nMaxProjects = static_cast<unsigned int>(
+        std::ceil(static_cast<double>(GRC::GetWhitelist().Snapshot(GRC::GreylistState::NONE,
+                      GRC::ProjectEntry::ProjectFilterFlag::ALL_BUT_DELETED).size()) /
+                  std::max<double>(0.5, CONVERGENCE_BY_PROJECT_RATIO)) + 2);
 
     // The two sides of this comparison count different things, and at v15 they
     // stop doing so.
