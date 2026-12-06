@@ -48,6 +48,13 @@ public:
 //! facilitate and secure the reward protocol. Nodes embed the data represented
 //! by a \c Claim instance in generated blocks to provide this context.
 //!
+//! An MRC names the block that was the head of the chain when it was filled out (m_last_block_hash) and can be
+//! paid only by a block built directly on it. An MRC that is not paid there is stale. It leaves the memory pool
+//! when the block after that connects, and the researcher can then submit a new one. Tying the request to one
+//! known block is what lets it state an exact subsidy and fee, and lets a node check those figures against that
+//! block when the request arrives and when a block pays it. The alternatives and what each would cost are in
+//! doc/consensus.md, "Why an MRC is valid for one block".
+//!
 class MRC : public IContractPayload
 {
 public:
