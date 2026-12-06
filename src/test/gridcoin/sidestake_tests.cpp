@@ -661,6 +661,359 @@ BOOST_AUTO_TEST_CASE(local_side_stakes_are_logged_at_start)
     BOOST_CHECK(logged("Local side stake: " + address + " 10.0000% \"logged description\""));
 }
 
+// Feature B model level: ActiveAt judges the window on block time. Both bounds are
+// optional (0 = unconstrained on that side) and both are inclusive.
+BOOST_AUTO_TEST_CASE(local_side_stake_active_at_window)
+{
+    uint160 hash;
+    *(hash.begin()) = 0x70;
+    const CTxDestination dest = CKeyID(hash);
+
+    const GRC::LocalSideStake unbounded(dest, GRC::Allocation(0.10), "",
+                                        GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE);
+    BOOST_CHECK(!unbounded.UsesNewFeatures());
+    BOOST_CHECK(unbounded.ActiveAt(0));
+    BOOST_CHECK(unbounded.ActiveAt(4000000000LL));
+
+    const GRC::LocalSideStake window(dest, GRC::Allocation(0.10), "",
+                                     GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                     1000, 2000, false);
+    BOOST_CHECK(window.UsesNewFeatures());
+    BOOST_CHECK(!window.ActiveAt(999));
+    BOOST_CHECK(window.ActiveAt(1000));   // start inclusive
+    BOOST_CHECK(window.ActiveAt(2000));   // end inclusive
+    BOOST_CHECK(!window.ActiveAt(2001));
+
+    const GRC::LocalSideStake started_only(dest, GRC::Allocation(0.10), "",
+                                           GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                           1000, 0, false);
+    BOOST_CHECK(!started_only.ActiveAt(999));
+    BOOST_CHECK(started_only.ActiveAt(1000));
+    BOOST_CHECK(started_only.ActiveAt(4000000000LL));
+
+    const GRC::LocalSideStake ended_only(dest, GRC::Allocation(0.10), "",
+                                         GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                         0, 2000, false);
+    BOOST_CHECK(ended_only.ActiveAt(0));
+    BOOST_CHECK(ended_only.ActiveAt(2000));
+    BOOST_CHECK(!ended_only.ActiveAt(2001));
+
+    // A remainder rule without dates still counts as a new-feature rule, and its
+    // window is unconstrained.
+    const GRC::LocalSideStake remainder_rule(dest, GRC::Allocation(0.0), "",
+                                             GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                             0, 0, true);
+    BOOST_CHECK(remainder_rule.UsesNewFeatures());
+    BOOST_CHECK(remainder_rule.ActiveAt(123456));
+}
+
+// The trap this pins: the field editors rebuild the entry, so a window or remainder
+// edit must not revert the other fields, and an allocation/description edit must not
+// drop the new fields (the same regression class the original pair of
+// preserves_other_fields cases pinned for description and allocation).
+BOOST_AUTO_TEST_CASE(sidestake_new_setters_preserve_and_validate)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+    uint160 hash;
+    *(hash.begin()) = 0x71;
+    const CTxDestination dest = CKeyID(hash);
+    uint160 hash2;
+    *(hash2.begin()) = 0x72;
+    const CTxDestination dest2 = CKeyID(hash2);
+    uint160 hash3;
+    *(hash3.begin()) = 0x73;
+    const CTxDestination dest3 = CKeyID(hash3);
+
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+    registry.NonContractDelete(dest2, /*save_to_file=*/false);
+
+    registry.NonContractAdd(GRC::LocalSideStake(dest,
+                                                GRC::Allocation(0.15),
+                                                "keep",
+                                                GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                                1000, 2000, false),
+                            /*save_to_file=*/false);
+
+    // An allocation edit preserves window and remainder.
+    BOOST_REQUIRE(registry.NonContractSetAllocation(dest, GRC::Allocation(0.25), /*save_to_file=*/false));
+    {
+        const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 25.0, 1e-6);
+        BOOST_CHECK_EQUAL(entries.front()->GetDescription(), "keep");
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 1000);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2000);
+        BOOST_CHECK(!entries.front()->GetIsRemainder());
+    }
+
+    // A description edit preserves window and remainder.
+    BOOST_REQUIRE(registry.NonContractSetDescription(dest, "kept", /*save_to_file=*/false));
+    {
+        const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 1000);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2000);
+    }
+
+    // The window setter replaces only the window.
+    BOOST_REQUIRE(registry.NonContractSetWindow(dest, 500, 2500, /*save_to_file=*/false));
+    {
+        const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 500);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2500);
+        BOOST_CHECK_EQUAL(entries.front()->GetDescription(), "kept");
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 25.0, 1e-6);
+    }
+
+    // The remainder setter replaces only the flag.
+    BOOST_REQUIRE(registry.NonContractSetRemainder(dest, true, /*save_to_file=*/false));
+    {
+        const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_CHECK(entries.front()->GetIsRemainder());
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 500);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2500);
+    }
+
+    BOOST_CHECK(registry.HasRemainderRule());
+    BOOST_CHECK(!registry.HasRemainderRule(&dest)); // excluding the only holder finds none
+
+    // A second, non-remainder rule sees the first rule's flag with or without its
+    // own exclusion.
+    registry.NonContractAdd(GRC::LocalSideStake(dest2,
+                                                GRC::Allocation(0.05),
+                                                "other",
+                                                GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE),
+                            /*save_to_file=*/false);
+    BOOST_CHECK(registry.HasRemainderRule(&dest2));
+
+    // Setters on a missing entry report failure rather than creating one.
+    BOOST_CHECK(!registry.NonContractSetWindow(dest3, 0, 10, /*save_to_file=*/false));
+    BOOST_CHECK(!registry.NonContractSetRemainder(dest3, true, /*save_to_file=*/false));
+
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+    registry.NonContractDelete(dest2, /*save_to_file=*/false);
+}
+
+namespace {
+//! Write the sidestake read-write keys and reload through the connected signal,
+//! mirroring sidestake_save_does_not_swallow_the_next_settings_reload: the probe
+//! write first consumes a stale skip-flag so the reload below is responsive.
+struct ReloadSettings {
+    GRC::SideStakeRegistry& registry;
+    boost::signals2::scoped_connection conn;
+    bool armed;
+
+    explicit ReloadSettings(GRC::SideStakeRegistry& reg)
+        : registry(reg), conn(uiInterface.RwSettingsUpdated_connect(
+              [this] { registry.LoadLocalSideStakesFromConfig(); })), armed(true)
+    {
+        BOOST_REQUIRE(updateRwSetting("sidestake_reload_probe", util::SettingsValue{"0"}));
+    }
+
+    void Apply(std::vector<std::pair<std::string, util::SettingsValue>> keys)
+    {
+        BOOST_REQUIRE(updateRwSettings(keys));
+    }
+
+    ~ReloadSettings()
+    {
+        BOOST_CHECK(updateRwSettings({{"sidestakeaddresses", util::SettingsValue{}},
+                                      {"sidestakeallocations", util::SettingsValue{}},
+                                      {"sidestakedescriptions", util::SettingsValue{}},
+                                      {"sidestakenewrules", util::SettingsValue{}},
+                                      {"sidestake_reload_probe", util::SettingsValue{}}}));
+    }
+};
+} // anonymous namespace
+
+// The sidestakenewrules channel end to end: rules load with their windows and the
+// remainder flag, unreadable windows drop the rule (fail-closed — never permanent),
+// and a save writes each rule back under its own key with the full field grammar.
+BOOST_AUTO_TEST_CASE(sidestake_newrules_key_loads_drops_and_saves)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash_a; *(hash_a.begin()) = 0x74;
+    uint160 hash_b; *(hash_b.begin()) = 0x75;
+    uint160 hash_c; *(hash_c.begin()) = 0x76;
+    uint160 hash_d; *(hash_d.begin()) = 0x77;
+    uint160 hash_e; *(hash_e.begin()) = 0x78;
+    const CTxDestination dest_a(hash_a), dest_b(hash_b), dest_c(hash_c), dest_d(hash_d), dest_e(hash_e);
+    const std::string addr_a = EncodeDestination(dest_a);
+    const std::string addr_b = EncodeDestination(dest_b);
+    const std::string addr_c = EncodeDestination(dest_c);
+    const std::string addr_d = EncodeDestination(dest_d);
+    const std::string addr_e = EncodeDestination(dest_e);
+
+    for (const auto& d : {dest_a, dest_b, dest_c, dest_d, dest_e}) {
+        registry.NonContractDelete(d, /*save_to_file=*/false);
+    }
+
+    ReloadSettings reload{registry};
+
+    reload.Apply({
+        {"sidestakeaddresses", util::SettingsValue{addr_a}},
+        {"sidestakeallocations", util::SettingsValue{"10"}},
+        {"sidestakedescriptions", util::SettingsValue{"plain"}},
+        {"sidestakenewrules", util::SettingsValue{
+            addr_b + ":remaining:::charity drive," +
+            addr_c + ":5:1000:2000:dated," +
+            addr_d + ":15:notanumber:::broken," +
+            addr_e + ":5:2000:1000:reversed"}},
+    });
+
+    // The legacy-list rule loads unchanged.
+    {
+        const auto entries = registry.Try(dest_a, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 10.0, 1e-6);
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 0);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 0);
+        BOOST_CHECK(!entries.front()->GetIsRemainder());
+    }
+    // The remainder rule: allocation 0, flag set, description preserved.
+    {
+        const auto entries = registry.Try(dest_b, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK(entries.front()->GetIsRemainder());
+        BOOST_CHECK_EQUAL(entries.front()->GetAllocation().ToPercent(), 0.0);
+        BOOST_CHECK_EQUAL(entries.front()->GetDescription(), "charity drive");
+    }
+    // The dated rule loads with its exact window.
+    {
+        const auto entries = registry.Try(dest_c, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 1000);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2000);
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 5.0, 1e-6);
+    }
+    // Unreadable start and end-before-start are dropped, never applied permanent.
+    BOOST_CHECK(registry.Try(dest_d, GRC::SideStake::FilterFlag::LOCAL).empty());
+    BOOST_CHECK(registry.Try(dest_e, GRC::SideStake::FilterFlag::LOCAL).empty());
+
+    // A save routes each rule back to its own key with the full grammar. The map
+    // order is not fixed, so assert on membership rather than string position.
+    BOOST_REQUIRE(registry.NonContractSetDescription(dest_a, "plain edited"));
+
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakeaddresses").getValStr(), addr_a);
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakeallocations").getValStr(), "10");
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakedescriptions").getValStr(), "plain edited");
+
+    const std::string saved_rules = getRwSetting("sidestakenewrules").getValStr();
+    BOOST_CHECK(saved_rules.find(addr_b + ":remaining:::charity drive") != std::string::npos);
+    BOOST_CHECK(saved_rules.find(addr_c + ":5:1000:2000:dated") != std::string::npos);
+    BOOST_CHECK(saved_rules.find(addr_d) == std::string::npos);
+    BOOST_CHECK(saved_rules.find(addr_e) == std::string::npos);
+
+    // Deleting the last new-feature rule clears the key's content (the key may
+    // remain, empty — an older wallet keeps it verbatim and reads nothing).
+    registry.NonContractDelete(dest_b, /*save_to_file=*/false);
+    registry.NonContractDelete(dest_c, /*save_to_file=*/true);
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakenewrules").getValStr(), "");
+
+    registry.NonContractDelete(dest_a, /*save_to_file=*/false);
+}
+
+// A wallet that never uses the new features must never gain the new key: the
+// upgrade->downgrade round trip stays a no-op byte-for-byte on the settings file.
+BOOST_AUTO_TEST_CASE(sidestake_feature_free_save_never_writes_the_new_key)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash; *(hash.begin()) = 0x79;
+    const CTxDestination dest(hash);
+    const std::string address = EncodeDestination(dest);
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+
+    ReloadSettings reload{registry};
+
+    // Pre-existing rules through the parallel lists, exactly as an old wallet wrote them.
+    reload.Apply({
+        {"sidestakeaddresses", util::SettingsValue{address}},
+        {"sidestakeallocations", util::SettingsValue{"10"}},
+        {"sidestakedescriptions", util::SettingsValue{"before edit"}},
+    });
+    BOOST_CHECK(getRwSetting("sidestakenewrules").isNull());
+
+    // A new-wallet edit through the registry (the same save the editors call).
+    BOOST_REQUIRE(registry.NonContractSetDescription(dest, "after edit"));
+
+    BOOST_CHECK(getRwSetting("sidestakenewrules").isNull());
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakeaddresses").getValStr(), address);
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakeallocations").getValStr(), "10");
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakedescriptions").getValStr(), "after edit");
+
+    registry.NonContractDelete(dest, /*save_to_file=*/true);
+}
+
+// Two remainder rules cannot coexist: the loader keeps the first and drops the
+// second rather than leaving a wallet with two catch-all destinations.
+BOOST_AUTO_TEST_CASE(sidestake_newrules_second_remainder_is_dropped)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash_b; *(hash_b.begin()) = 0x7a;
+    uint160 hash_c; *(hash_c.begin()) = 0x7b;
+    const CTxDestination dest_b(hash_b), dest_c(hash_c);
+    const std::string addr_b = EncodeDestination(dest_b);
+    const std::string addr_c = EncodeDestination(dest_c);
+
+    registry.NonContractDelete(dest_b, /*save_to_file=*/false);
+    registry.NonContractDelete(dest_c, /*save_to_file=*/false);
+
+    ReloadSettings reload{registry};
+
+    reload.Apply({
+        {"sidestakenewrules", util::SettingsValue{
+            addr_b + ":remaining:::first," + addr_c + ":remaining:::second"}},
+    });
+
+    {
+        const auto entries = registry.Try(dest_b, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK(entries.front()->GetIsRemainder());
+    }
+    BOOST_CHECK(registry.Try(dest_c, GRC::SideStake::FilterFlag::LOCAL).empty());
+
+    registry.NonContractDelete(dest_b, /*save_to_file=*/false);
+}
+
+// Jim's upgrade requirement, first channel: rules that predate the features load
+// unchanged through the legacy -sidestake channel too.
+BOOST_AUTO_TEST_CASE(sidestake_legacy_channel_loads_unchanged)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash; *(hash.begin()) = 0x7c;
+    const CTxDestination dest(hash);
+    const std::string address = EncodeDestination(dest);
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+
+    ReloadSettings reload{registry};
+
+    // No parallel lists: the legacy channel wins when they are absent.
+    reload.Apply({
+        {"sidestakeaddresses", util::SettingsValue{}},
+        {"sidestakeallocations", util::SettingsValue{}},
+        {"sidestakedescriptions", util::SettingsValue{}},
+    });
+
+    gArgs.ForceSetArg("-sidestake", address + ",30,legacy desc");
+    BOOST_REQUIRE(updateRwSetting("sidestake_reload_probe", util::SettingsValue{"2"}));
+
+    {
+        const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 30.0, 1e-6);
+        BOOST_CHECK_EQUAL(entries.front()->GetDescription(), "legacy desc");
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 0);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 0);
+        BOOST_CHECK(!entries.front()->GetIsRemainder());
+    }
+
+    gArgs.ForceSetArg("-sidestake", "");
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 namespace {

@@ -566,4 +566,247 @@ BOOST_AUTO_TEST_CASE(coinbase_claim_contract_preserved)
     BOOST_CHECK(ctx2.vContracts[0].m_action == GRC::ContractAction::ADD);
 }
 
+// --------------------------------------------------------------------------
+// Test: a remainder rule receives exactly what would have stayed home.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(sidestake_remainder_takes_what_stays_home)
+{
+    CKey k_explicit, k_remainder;
+    k_explicit.MakeNewKey(true);
+    k_remainder.MakeNewKey(true);
+    const CTxDestination explicit_dest = k_explicit.GetPubKey().GetID();
+    const CTxDestination remainder_dest = k_remainder.GetPubKey().GetID();
+
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(explicit_dest, GRC::Allocation(0.25), "explicit",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE), false);
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(remainder_dest, GRC::Allocation(0.0), "the rest",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                            /*start_time=*/0, /*end_time=*/0, /*is_remainder=*/true), false);
+
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    int64_t nReward = 100 * COIN;
+
+    // SplitCoinStakeOutput re-partitions the EXISTING coinstake value; in
+    // production CreateGridcoinReward has already added the reward to vout[1]
+    // when the split runs. Mirror that state here.
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN + nReward);
+    CBlock block = MakeBlock();
+
+    LOCK(cs_main);
+    bool fEnableStakeSplit = false;
+    bool fEnableSideStaking = true;
+    int64_t nMinStakeSplitValue = 800;
+    double dEfficiency = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, fEnableStakeSplit, fEnableSideStaking,
+                         nMinStakeSplitValue, dEfficiency);
+
+    const CAmount explicit_expected = (GRC::Allocation(0.25) * nReward).ToCAmount();
+
+    CScript explicit_script, remainder_script;
+    explicit_script.SetDestination(explicit_dest);
+    remainder_script.SetDestination(remainder_dest);
+
+    int explicit_hits = 0;
+    int remainder_hits = 0;
+    CAmount total = 0;
+
+    for (const CTxOut& out : coinstake.vout) {
+        total += out.nValue;
+        if (out.scriptPubKey == explicit_script) {
+            BOOST_CHECK_EQUAL(out.nValue, explicit_expected);
+            ++explicit_hits;
+        }
+        if (out.scriptPubKey == remainder_script) {
+            BOOST_CHECK_EQUAL(out.nValue, nReward - explicit_expected);
+            ++remainder_hits;
+        }
+    }
+
+    BOOST_CHECK_EQUAL(explicit_hits, 1);
+    BOOST_CHECK_EQUAL(remainder_hits, 1);   // deterministic, not shuffle-excluded
+    BOOST_CHECK_EQUAL(total, 10000 * COIN + nReward); // value conserved exactly
+}
+
+// --------------------------------------------------------------------------
+// Test: out-of-window rules allocate nothing, and when a remainder rule exists
+// their shares flow to it instead of home.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(sidestake_date_window_gates_allocation)
+{
+    const int64_t t0 = pindex->nTime; // MakeBlock stamps the block with this time
+
+    CKey k_old, k_future, k_live, k_remainder;
+    k_old.MakeNewKey(true);
+    k_future.MakeNewKey(true);
+    k_live.MakeNewKey(true);
+    k_remainder.MakeNewKey(true);
+    const CTxDestination old_dest = k_old.GetPubKey().GetID();
+    const CTxDestination future_dest = k_future.GetPubKey().GetID();
+    const CTxDestination live_dest = k_live.GetPubKey().GetID();
+    const CTxDestination remainder_dest = k_remainder.GetPubKey().GetID();
+
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(old_dest, GRC::Allocation(0.25), "expired",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                            t0 - 2000, t0 - 1000, false), false);
+    GRC::LocalSideStake future_rule(future_dest, GRC::Allocation(0.25), "not yet",
+                                    GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                    t0 + 1000, t0 + 2000, false);
+    BOOST_CHECK(!future_rule.ActiveAt(t0));
+    GRC::GetSideStakeRegistry().NonContractAdd(future_rule, false);
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(live_dest, GRC::Allocation(0.20), "live",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                            t0, t0, false), false); // inclusive both ends
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    int64_t nReward = 100 * COIN;
+
+    // Without a remainder rule, skipped shares simply stay home.
+    {
+        CMutableTransaction coinstake = MakeCoinstake(10000 * COIN + nReward);
+        CBlock block = MakeBlock();
+        LOCK(cs_main);
+        bool fEnableStakeSplit = false;
+        bool fEnableSideStaking = true;
+        int64_t nMinStakeSplitValue = 800;
+        double dEfficiency = 98.0;
+        SplitCoinStakeOutput(coinstake, block, nReward, fEnableStakeSplit, fEnableSideStaking,
+                             nMinStakeSplitValue, dEfficiency);
+
+        CScript old_script, future_script, live_script;
+        old_script.SetDestination(old_dest);
+        future_script.SetDestination(future_dest);
+        live_script.SetDestination(live_dest);
+
+        int live_hits = 0;
+        for (const CTxOut& out : coinstake.vout) {
+            BOOST_CHECK(out.scriptPubKey != old_script);
+            BOOST_CHECK(out.scriptPubKey != future_script);
+            if (out.scriptPubKey == live_script) {
+                BOOST_CHECK_EQUAL(out.nValue, (GRC::Allocation(0.20) * nReward).ToCAmount());
+                ++live_hits;
+            }
+        }
+        BOOST_CHECK_EQUAL(live_hits, 1);
+    }
+
+    // With a remainder rule, the expired and not-yet-started shares flow to it.
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(remainder_dest, GRC::Allocation(0.0), "the rest",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                            0, 0, true), false);
+    {
+        CMutableTransaction coinstake = MakeCoinstake(10000 * COIN + nReward);
+        CBlock block = MakeBlock();
+        LOCK(cs_main);
+        bool fEnableStakeSplit = false;
+        bool fEnableSideStaking = true;
+        int64_t nMinStakeSplitValue = 800;
+        double dEfficiency = 98.0;
+        SplitCoinStakeOutput(coinstake, block, nReward, fEnableStakeSplit, fEnableSideStaking,
+                             nMinStakeSplitValue, dEfficiency);
+
+        CScript old_script, future_script, remainder_script;
+        old_script.SetDestination(old_dest);
+        future_script.SetDestination(future_dest);
+        remainder_script.SetDestination(remainder_dest);
+
+        CAmount remainder_value = 0;
+        CAmount total = 0;
+        for (const CTxOut& out : coinstake.vout) {
+            total += out.nValue;
+            BOOST_CHECK(out.scriptPubKey != old_script);
+            BOOST_CHECK(out.scriptPubKey != future_script);
+            if (out.scriptPubKey == remainder_script) {
+                remainder_value += out.nValue;
+            }
+        }
+
+        const CAmount live_expected = (GRC::Allocation(0.20) * nReward).ToCAmount();
+        BOOST_CHECK_EQUAL(remainder_value, nReward - live_expected);
+        BOOST_CHECK_EQUAL(total, 10000 * COIN + nReward);
+    }
+}
+
+// --------------------------------------------------------------------------
+// Test: a rule paying the staking wallet's own address stays home, counts as
+// allocated, and the remainder is computed net of it.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(sidestake_own_address_counts_and_nets)
+{
+    // MakeCoinstake pays vout[1] to the fixture key, so that address IS the
+    // coinstake destination for the split.
+    const CTxDestination own_dest = key.GetPubKey().GetID();
+
+    CKey k_other, k_remainder;
+    k_other.MakeNewKey(true);
+    k_remainder.MakeNewKey(true);
+    const CTxDestination other_dest = k_other.GetPubKey().GetID();
+    const CTxDestination remainder_dest = k_remainder.GetPubKey().GetID();
+
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(own_dest, GRC::Allocation(0.30), "home",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE), false);
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(other_dest, GRC::Allocation(0.20), "other",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE), false);
+    GRC::GetSideStakeRegistry().NonContractAdd(
+        GRC::LocalSideStake(remainder_dest, GRC::Allocation(0.0), "the rest",
+                            GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                            0, 0, true), false);
+
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    int64_t nReward = 100 * COIN;
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN + nReward);
+    CBlock block = MakeBlock();
+
+    LOCK(cs_main);
+    bool fEnableStakeSplit = false;
+    bool fEnableSideStaking = true;
+    int64_t nMinStakeSplitValue = 800;
+    double dEfficiency = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, fEnableStakeSplit, fEnableSideStaking,
+                         nMinStakeSplitValue, dEfficiency);
+
+    const CAmount other_expected = (GRC::Allocation(0.20) * nReward).ToCAmount();
+    const CAmount own_expected = (GRC::Allocation(0.30) * nReward).ToCAmount();
+
+    CScript own_script, other_script, remainder_script;
+    own_script.SetDestination(own_dest);
+    other_script.SetDestination(other_dest);
+    remainder_script.SetDestination(remainder_dest);
+
+    CAmount remainder_value = -1;
+    CAmount total = 0;
+    std::vector<CAmount> own_outputs;
+    for (const CTxOut& out : coinstake.vout) {
+        total += out.nValue;
+        if (out.scriptPubKey == remainder_script) {
+            BOOST_CHECK_EQUAL(remainder_value, -1); // exactly one remainder output
+            remainder_value = out.nValue;
+        } else if (out.scriptPubKey == other_script) {
+            BOOST_CHECK_EQUAL(out.nValue, other_expected);
+        } else if (out.scriptPubKey == own_script) {
+            // The home stake output carries the same P2PKH script as the own-address
+            // rule's destination, so the script cannot separate them — only the value
+            // can. There must be exactly one output on this script and it must be the
+            // home output, not a 30-coin sidestake output.
+            own_outputs.push_back(out.nValue);
+        }
+    }
+
+    // Its share arrives on the home output — principal + 30 (own share) — while the
+    // remainder took the other 50 of the reward.
+    BOOST_REQUIRE_EQUAL(own_outputs.size(), 1u);
+    BOOST_CHECK_EQUAL(own_outputs[0], 10000 * COIN + own_expected);
+
+    BOOST_CHECK_EQUAL(remainder_value, nReward - other_expected - own_expected);
+    BOOST_CHECK_EQUAL(total, 10000 * COIN + nReward);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
