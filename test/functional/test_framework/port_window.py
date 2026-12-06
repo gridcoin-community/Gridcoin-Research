@@ -85,19 +85,34 @@ def first_port_in_use(port_min):
 
 
 def _open_lock_file(path):
+    """Returns the descriptor, and whether this process may write its PID to it.
+    Never follows a symlink."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        return os.open(path, os.O_RDWR | os.O_CREAT | nofollow, 0o666), True
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | nofollow, 0o666)
+    except FileExistsError:
+        pass
+    else:
+        # The umask would otherwise decide whether other users can open the
+        # file, and so whether they can lock this window once the run ends.
+        os.fchmod(fd, 0o666)
+        return fd, True
+    # Without O_CREAT, so that fs.protected_regular does not refuse another
+    # user's file in /tmp.
+    try:
+        return os.open(path, os.O_RDWR | nofollow), True
     except PermissionError:
-        # Another user's lock file: flock(2) needs only a read descriptor.
+        # flock(2) needs only a read descriptor.
         return os.open(path, os.O_RDONLY | nofollow), False
 
 
 def _holder(fd):
+    # Anyone can write the file, so only a PID goes into the message.
     try:
-        return os.pread(fd, 32, 0).decode(errors="replace").strip() or "unknown"
+        pid = os.pread(fd, 32, 0).decode("ascii", errors="replace").strip()
     except OSError:
         return "unknown"
+    return pid if pid.isdigit() else "unknown"
 
 
 def lock_window(port_min, lock_dir=LOCK_DIR):
@@ -184,6 +199,34 @@ class TestPortWindow(unittest.TestCase):
         with self.assertRaisesRegex(PortWindowUnavailable, "pid {}".format(os.getpid())):
             lock_window(24000, self.lock_dir)
         release_window(lock_window(25000, self.lock_dir))
+
+    def test_lock_files_open_to_other_users_whatever_the_umask(self):
+        umask = os.umask(0o077)
+        try:
+            self.hold(21000)
+        finally:
+            os.umask(umask)
+        names = sorted(os.listdir(self.lock_dir))
+        self.assertEqual(len(names), 4)
+        for name in names:
+            self.assertEqual(os.stat(os.path.join(self.lock_dir, name)).st_mode & 0o777, 0o666)
+
+    def test_symlink_lock_file_is_refused(self):
+        target = os.path.join(self.lock_dir, "target")
+        with open(target, "w", encoding="ascii") as f:
+            f.write("keep\n")
+        os.symlink(target, os.path.join(self.lock_dir, "gridcoin_test_ports_21000.lock"))
+        with self.assertRaisesRegex(PortWindowUnavailable, "21000-24999: cannot use its lock file"):
+            reserve_port_window(21000, self.lock_dir, in_use=lambda port_min: None)
+        with open(target, encoding="ascii") as f:
+            self.assertEqual(f.read(), "keep\n")
+
+    def test_holder_message_shows_only_a_pid(self):
+        self.hold(21000)
+        with open(os.path.join(self.lock_dir, "gridcoin_test_ports_21000.lock"), "w", encoding="ascii") as f:
+            f.write("\x1b[2J12\n")
+        with self.assertRaisesRegex(PortWindowUnavailable, r"\(pid unknown\)"):
+            lock_window(21000, self.lock_dir)
 
     def test_explicit_window_is_the_only_one_tried(self):
         self.hold(21000)
