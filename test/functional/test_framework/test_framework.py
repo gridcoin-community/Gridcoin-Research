@@ -600,9 +600,12 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
                 node.start(extra_args[i], *args, **kwargs)
             for node in self.nodes:
                 node.wait_for_rpc_connection()
-        except:
+        except BaseException:
             # If one node failed to start, stop the others
-            self.stop_nodes()
+            try:
+                self.stop_nodes()
+            except Exception:
+                self.log.exception("stop_nodes() failed while cleaning up after a start failure")
             raise
 
         if self.options.coveragedir is not None:
