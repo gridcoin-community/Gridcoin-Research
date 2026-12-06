@@ -2461,12 +2461,19 @@ UniValue decodescript(const UniValue& params)
     vector<unsigned char> htlc_hash;
     CPubKey htlc_receiver, htlc_sender;
     int64_t htlc_timeout;
-    if (ParseHTLCScript(script, htlc_hash, htlc_receiver, htlc_sender, htlc_timeout)) {
+    HTLCForm htlc_form;
+    if (ParseHTLCScript(script, htlc_hash, htlc_receiver, htlc_sender, htlc_timeout, htlc_form)) {
         UniValue htlc(UniValue::VOBJ);
         htlc.pushKV("hash", HexStr(htlc_hash));
         htlc.pushKV("receiver_pubkey", HexStr(htlc_receiver));
         htlc.pushKV("sender_pubkey", HexStr(htlc_sender));
         htlc.pushKV("timeout", htlc_timeout);
+
+        // A contract in the earlier form takes a preimage of any size, so it has no size to show.
+        if (htlc_form == HTLCForm::SECRET_32) {
+            htlc.pushKV("preimage_size", static_cast<int64_t>(HTLC_PREIMAGE_SIZE));
+        }
+
         r.pushKV("htlc", htlc);
     }
 

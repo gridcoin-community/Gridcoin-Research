@@ -169,8 +169,9 @@ bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs)
                 tmpExpected = ScriptSigArgsExpected(whichType2, vSolutions2);
             } else {
                 // The redeem script of a hash time-locked contract is not one of Solver's templates. A spend of
-                // the script createhtlc writes is standard in the two forms claimhtlc and refundhtlc write, each
-                // of which runs one signature check, and in no other form.
+                // the script createhtlc writes, or of the one it wrote before the script checked the size of the
+                // preimage, is standard in the two forms claimhtlc and refundhtlc write, each of which runs one
+                // signature check, and in no other form.
                 tmpExpected = HTLCScriptSigArgsExpected(subscript, stack);
             }
 

@@ -557,7 +557,7 @@ static const CRPCCommand vRPCCommands[] =
     { "createrawtransaction",    &createrawtransaction,    cat_wallet, &createrawtransaction_helpman, heritage_mixed, "50b21e94ef71", access_read_only },
     { "consolidatemsunspent",    &consolidatemsunspent,    cat_wallet, &consolidatemsunspent_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "decoderawtransaction",    &decoderawtransaction,    cat_wallet, &decoderawtransaction_helpman, heritage_mixed, "ee4cdec04193", access_read_only },
-    { "decodescript",            &decodescript,            cat_wallet, &decodescript_helpman, heritage_mixed, "ca2d8ef9d7fb", access_read_only },
+    { "decodescript",            &decodescript,            cat_wallet, &decodescript_helpman, heritage_mixed, "be0b18d25b37", access_read_only },
     { "dumpprivkey",             &dumpprivkey,             cat_wallet, &dumpprivkey_helpman, heritage_removed_upstream, "96d3ee80fb58", access_elevate },
     { "dumpseedphrase",          &dumpseedphrase,          cat_wallet, &dumpseedphrase_helpman, heritage_pure_gridcoin, "", access_elevate },
     { "fundrawtransaction",      &fundrawtransaction,      cat_wallet, &fundrawtransaction_helpman, heritage_mixed, "5373087fac94", access_elevate },
