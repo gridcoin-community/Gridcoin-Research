@@ -106,11 +106,15 @@ MRCModel::~MRCModel()
     unsubscribeFromQuotes();
     waitForSubmit();
 
-    // The fee worker holds this pointer through the seam call; join it or the
-    // future can outlive the model. waitForFinished() delivers the finished
-    // signal into collectFees, which can relaunch a queued batch from there -
-    // that second worker would escape the join and dereference this model after
-    // it dies. Refuse relaunches and new requests first, then one join suffices.
+    // The fee worker holds this pointer through the seam call; join it or
+    // the future can outlive the model. Reading Qt (5.15 and 6.9):
+    // QFutureWatcher::waitForFinished() only waits on the future, and the
+    // watcher's finished signal reaches the model as an event through the
+    // event loop - so collectFees does not run from inside this destructor.
+    // The flag is set before the join for what it does bound: it refuses
+    // any relaunch of a queued batch and any new request, and, atomic, it
+    // is the interruption check the worker loop reads between lookups, so
+    // the join waits for no more than the lookup in flight.
     m_fees_shutdown = true;
 
     if (m_fees_watcher.isRunning()) {
