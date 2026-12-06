@@ -1221,6 +1221,11 @@ int64_t SuperblockAge()
     return Quorum::CurrentSuperblock().Age(GetAdjustedTime());
 }
 
+bool ScraperQuiet(int64_t superblock_age, int64_t active_before_sb)
+{
+    return superblock_age >= 0 && superblock_age <= 86400 - active_before_sb;
+}
+
 /**
  * @brief Gets a vector of whitelisted teams from the scraper global TEAM_WHITELIST.
  * @return std::vector<std::string> of whitelisted teams
@@ -1663,7 +1668,6 @@ void Scraper(bool bSingleShot)
         }
 
         int64_t sbage = SuperblockAge();
-        int64_t nScraperThreadStartTime = GetAdjustedTime();
         CTxDestination AddressOut;
         CKey KeyOut;
 
@@ -1680,13 +1684,11 @@ void Scraper(bool bSingleShot)
         // situation because the nActiveBeforeSB may be set differently on other
         // scrapers.
         // If Scraper is called in singleshot mode, then skip the wait.
-        if (!bSingleShot && sbage <= (86400 - active_before_SB()) && sbage >= 0)
+        // The superblock age and nActiveBeforeSB are read again on each pass, so a protocol entry that changes
+        // activebeforesb takes effect without a restart.
+        if (!bSingleShot && ScraperQuiet(sbage, active_before_SB()))
         {
-            // Don't let nBeforeSBSleep go less than zero, which could happen without max if wallet
-            // started with sbage already older than 86400 - nActiveBeforeSB.
-            int64_t nBeforeSBSleep = std::max(86400 - active_before_SB() - sbage, (int64_t) 0);
-
-            while (GetAdjustedTime() - nScraperThreadStartTime < nBeforeSBSleep)
+            while (ScraperQuiet(sbage, active_before_SB()))
             {
                 // Signal stats event to UI.
                 uiInterface.NotifyScraperEvent(scrapereventtypes::Sleep, CT_NEW, {});
@@ -1710,7 +1712,6 @@ void Scraper(bool bSingleShot)
                     _log(logattribute::INFO, "Scraper", "Archived scraper.log to " + plogfile_out.filename().string());
                 }
 
-                sbage = SuperblockAge();
                 int64_t loop_sleep = scraper_sleep();
 
                 _log(logattribute::INFO, "Scraper", "Superblock not needed. age=" + ToString(sbage));
@@ -1718,11 +1719,12 @@ void Scraper(bool bSingleShot)
 
                 if (!MilliSleep(loop_sleep)) return;
 
-                // To avoid taking a second lock on cs_main here, which happens inside SuperblockAge(), simply add
-                // scraper_sleep() to sbage, since that much time has gone by.
-                sbage += loop_sleep;
-                nBeforeSBSleep = std::max(86400 - active_before_SB() - sbage, (int64_t) 0);
+                sbage = SuperblockAge();
             }
+
+            // The quiet period is over, so start the next pass now. It checks sync and the superblock age again
+            // before it downloads, rather than running housekeeping and sleeping another scrapersleep first.
+            continue;
         }
 
         else if (sbage <= -1)
