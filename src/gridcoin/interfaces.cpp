@@ -404,7 +404,11 @@ public:
         // refuses it: MRCPaidAtNewAddress), a documented deterministic
         // tie-break pairs the k-th output on the address with the k-th
         // matching contract sorted by CPID: a stable answer for history, not
-        // an ordering assumption about either list.
+        // an ordering assumption about either list. A renewal after a
+        // payout leaves the paid address no longer derivable: the
+        // registry keeps only current beacons. MRCClaimPaidByOutput's
+        // fallback, documented with it, then pairs tail outputs with
+        // the block's contracts by CPID order.
         const auto& contexts = pindex->m_mrc_researchers;
 
         if (contexts.empty() || vout < tx.vout.size() - contexts.size()) {
