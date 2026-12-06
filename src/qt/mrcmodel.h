@@ -285,6 +285,9 @@ private:
     std::vector<std::pair<uint256, unsigned int>> m_fees_keys;
     bool m_fees_running{false};
 
+    //! Set by the destructor before joining: no relaunch, no new requests.
+    bool m_fees_shutdown{false};
+
     QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>
         m_fees_watcher;
 

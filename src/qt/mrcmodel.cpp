@@ -106,7 +106,12 @@ MRCModel::~MRCModel()
     waitForSubmit();
 
     // The fee worker holds this pointer through the seam call; join it or the
-    // future can outlive the model.
+    // future can outlive the model. waitForFinished() delivers the finished
+    // signal into collectFees, which can relaunch a queued batch from there -
+    // that second worker would escape the join and dereference this model after
+    // it dies. Refuse relaunches and new requests first, then one join suffices.
+    m_fees_shutdown = true;
+
     if (m_fees_watcher.isRunning()) {
         m_fees_watcher.waitForFinished();
     }
@@ -317,6 +322,10 @@ std::optional<interfaces::MRCBlockFees> MRCModel::cachedBlockFees(const uint256&
 
 void MRCModel::requestBlockFees(const std::vector<std::pair<uint256, unsigned int>>& keys)
 {
+    if (m_fees_shutdown) {
+        return;
+    }
+
     bool added = false;
 
     for (const auto& [txid, vout] : keys) {
@@ -340,6 +349,10 @@ void MRCModel::requestBlockFees(const std::vector<std::pair<uint256, unsigned in
 
 void MRCModel::startFeesBatch()
 {
+    if (m_fees_shutdown) {
+        return;
+    }
+
     m_fees_running = true;
 
     std::vector<std::pair<uint256, unsigned int>> batch;
