@@ -1380,5 +1380,41 @@ BOOST_AUTO_TEST_CASE(submit_zone_splits_rejected_zero_payout_and_payable)
     BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 0, 1000, zero) == GRC::MRCSubmitZone::UNKNOWN);
     BOOST_CHECK(GRC::MRCGetSubmitZone(GRC::CpidOption(), 1000, 1000, 0) == GRC::MRCSubmitZone::UNKNOWN);
 }
+// The beacon-age fallback of the shared payment-interval rule, driven with a
+// real CPID: the cases above pass an empty CPID, so they can only exercise
+// the reward-time term. This takes MRCPaymentInterval - and through it the
+// two display helpers - through the fallback branch ComputeMRCFee uses for a
+// researcher with no paid reward, with the fixture's active beacon behind it.
+BOOST_AUTO_TEST_CASE(payment_interval_falls_back_to_the_beacon_age_for_a_real_cpid)
+{
+    LOCK(cs_main);
+
+    const GRC::CpidOption researcher = cpid;
+    const int64_t reference = pindex->nTime;
+
+    // No reward time: the interval is the fixture beacon's age at the
+    // reference time, the figure the fee rule measures.
+    const std::optional<int64_t> age = GRC::MRCPaymentInterval(researcher, 0, reference);
+    BOOST_REQUIRE(age.has_value());
+    BOOST_CHECK_EQUAL(*age, beacon.Age(reference));
+
+    // A reward time, whatever it is, wins over the beacon: the interval
+    // measures from it.
+    const std::optional<int64_t> from_reward =
+        GRC::MRCPaymentInterval(researcher, reference - 1000, reference);
+    BOOST_REQUIRE(from_reward.has_value());
+    BOOST_CHECK_EQUAL(*from_reward, 1000);
+
+    // The fallback needs a beacon to fall back to: no reward time and no
+    // beacon answers no interval.
+    BOOST_CHECK(!GRC::MRCPaymentInterval(GRC::CpidOption(), 0, reference).has_value());
+
+    // The display helpers ride the same branch: with the fixture's beacon
+    // answering, a researcher with no reward time gets a real countdown
+    // and a real zone, not the no-data answers.
+    const int64_t zero = 14 * 24 * 60 * 60; // The mainnet MRCZeroPaymentInterval.
+    BOOST_CHECK_GE(GRC::MRCSecondsUntilPayable(researcher, 0, reference, zero), int64_t{0});
+    BOOST_CHECK(GRC::MRCGetSubmitZone(researcher, 0, reference, zero) != GRC::MRCSubmitZone::UNKNOWN);
+}
 
 BOOST_AUTO_TEST_SUITE_END()
