@@ -1139,6 +1139,11 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
     // Mandatory and local sidestake computation — only needed when sidestaking is active.
     std::vector<GRC::BlockRewardRules::MandatorySidestakeSpec> mandatory_specs;
     SideStakeAlloc local_sidestakes;
+    // The remainder rule ("send the rest") is pulled out of local_sidestakes before the
+    // shuffle: its destination is deterministic, it reserves an output for itself (so the
+    // explicit rules see one fewer slot), and it is allocated last.
+    SideStakeAlloc remainder_rule;
+    unsigned int nExplicitOutputLimit = nMaxSideStakeOutputs;
     unsigned int nMandatoryOutputLimit = GetMandatorySideStakeOutputLimit(blocknew.nVersion);
 
     // The coinstake destination. Needed both for the mandatory sidestake spec below and by the
@@ -1181,7 +1186,36 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
         local_sidestakes
             = GRC::GetSideStakeRegistry().ActiveSideStakeEntries(GRC::SideStake::FilterFlag::LOCAL, false);
 
-        if (local_sidestakes.size() > nMaxSideStakeOutputs
+        // Date window gate: rules whose window does not contain the candidate block time
+        // are dropped here, before the shuffle and before SumAllocation and slot
+        // accounting, following the existing per-entry skip pattern. Their shares stay
+        // with the coinstake output — or flow to the remainder rule when one is present,
+        // because the remainder takes whatever the applied rules leave of the reward.
+        const int64_t block_time = blocknew.nTime;
+
+        local_sidestakes.erase(
+            std::remove_if(local_sidestakes.begin(), local_sidestakes.end(),
+                           [block_time](const GRC::SideStake_ptr& rule) { return !rule->ActiveAt(block_time); }),
+            local_sidestakes.end());
+
+        // Pull the remainder rule (at most one; the registry enforces it, the first wins
+        // if a hand-corrupted settings file smuggled in two) out of the explicit set so
+        // it is exempt from the slots-exceeded shuffle and allocated last.
+        for (auto iterRule = local_sidestakes.begin(); iterRule != local_sidestakes.end();) {
+            if ((*iterRule)->GetIsRemainder()) {
+                if (remainder_rule.empty()) {
+                    remainder_rule.push_back(*iterRule);
+                }
+                iterRule = local_sidestakes.erase(iterRule);
+            } else {
+                ++iterRule;
+            }
+        }
+
+        // The remainder reserves one output for itself; the explicit rules share the rest.
+        nExplicitOutputLimit = nMaxSideStakeOutputs - (remainder_rule.empty() ? 0u : 1u);
+
+        if (local_sidestakes.size() > nExplicitOutputLimit
                                           - std::min<unsigned int>(nMandatoryOutputLimit,
                                                                    mandatory_specs.size())) {
             Shuffle(local_sidestakes.begin(), local_sidestakes.end(), FastRandomContext());
@@ -1207,6 +1241,12 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
     CScript SideStakeScriptPubKey;
     GRC::Allocation SumAllocation;
 
+    // Value of the local shares that stay home because the rule pays the staking
+    // address itself (their own outputs, suppressed above). It never leaves
+    // nRemainingStakeOutputValue, but the exact-100% formula and the remainder base
+    // must net it out or they would double-count it.
+    int64_t nHomeBoundValue = 0;
+
     // Lambda for voluntary sidestake allocation. This iterates through the provided sidestake vector until either all
     // elements are processed, the maximum number of sidestake outputs is reached via the provided output_limit, or
     // accumulated allocation will exceed 100%. Mandatory sidestakes are allocated separately above via the shared spec.
@@ -1223,6 +1263,39 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
             {
                 LogPrintf("WARN: SplitCoinStakeOutput: ignoring sidestake invalid address %s.",
                           EncodeDestination(address));
+                continue;
+            }
+
+            // It is entirely possible that the coinstake could be from an address that is specified in one of the sidestake
+            // entries if the sidestake address(es) are local to the staking wallet. There is no reason to sidestake in that
+            // case. The coins should flow down to the coinstake outputs and be returned there. This will also simplify the
+            // display logic in the UI, because it makes the sidestake and coinstake outputs disjoint from an address point
+            // of view.
+            //
+            // The comparison MUST be on the destination, not the script. SideStakeScriptPubKey is P2PKH while
+            // CreateCoinStake converts a TX_PUBKEYHASH kernel to P2PK, so a script comparison never matched and this
+            // suppression silently did nothing: a voluntary sidestake back to the staking address was emitted anyway,
+            // leaving the coinstake and sidestake outputs sharing an address after all. Mandatory sidestakes already
+            // compare destinations (BlockRewardRules::ComputeEligibleMandatorySidestakes).
+            //
+            // Such a rule stays home, but it COUNTS as allocated: with a remainder rule present, an uncounted
+            // own-address share would leak to the remainder destination, and a later final rule judged against
+            // the 100% mark would pay it twice. The share is netted out of the exact-100% formula and of the
+            // remainder base through nHomeBoundValue below; it never leaves the home output itself.
+            if (have_coinstake_dest && address == coinstake_dest) {
+                if (SumAllocation + allocation > 1) {
+                    LogPrintf("WARN: SplitCoinStakeOutput: allocation percentage over 100 percent, "
+                              "ending sidestake allocations.");
+                    break;
+                }
+
+                if (SumAllocation + allocation < 1) {
+                    nHomeBoundValue += (allocation * nReward).ToCAmount();
+                } else if (SumAllocation + allocation == 1) {
+                    nHomeBoundValue += nRemainingStakeOutputValue - nInputValue - nHomeBoundValue;
+                }
+
+                SumAllocation += allocation;
                 continue;
             }
 
@@ -1253,21 +1326,6 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
 
             SideStakeScriptPubKey.SetDestination(address);
 
-            // It is entirely possible that the coinstake could be from an address that is specified in one of the sidestake
-            // entries if the sidestake address(es) are local to the staking wallet. There is no reason to sidestake in that
-            // case. The coins should flow down to the coinstake outputs and be returned there. This will also simplify the
-            // display logic in the UI, because it makes the sidestake and coinstake outputs disjoint from an address point
-            // of view.
-            //
-            // The comparison MUST be on the destination, not the script. SideStakeScriptPubKey is P2PKH
-            // (SetDestination above) while CreateCoinStake converts a TX_PUBKEYHASH kernel to P2PK, so a script
-            // comparison never matched and this suppression silently did nothing: a voluntary sidestake back to
-            // the staking address was emitted anyway, leaving the coinstake and sidestake outputs sharing an
-            // address after all. Mandatory sidestakes already compare destinations
-            // (BlockRewardRules::ComputeEligibleMandatorySidestakes).
-            if (have_coinstake_dest && address == coinstake_dest)
-                continue;
-
             int64_t nSideStake = 0;
 
             // For allocations ending less than 100% assign using sidestake allocation.
@@ -1277,8 +1335,9 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
             // because testing showed in corner cases the output return to the staking address could be off by one Halford.
             else if (SumAllocation + allocation == 1)
                 // Simply assign the special case final nSideStake the remaining output value minus input value to ensure
-                // a match on the output flowing down.
-                nSideStake = nRemainingStakeOutputValue - nInputValue;
+                // a match on the output flowing down. The home-bound own-address shares are part of that remainder, so
+                // they are netted out; without them nHomeBoundValue is 0 and this is the old formula untouched.
+                nSideStake = nRemainingStakeOutputValue - nInputValue - nHomeBoundValue;
 
             mtxCoinstake.vout.push_back(CTxOut(nSideStake, SideStakeScriptPubKey));
 
@@ -1342,7 +1401,50 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
 
         // Iterate through local SideStake vector until either all elements processed, the maximum number of
         // sidestake outputs is reached, or accumulated allocation will exceed 100%.
-        allocate_sidestakes(local_sidestakes, nMaxSideStakeOutputs);
+        allocate_sidestakes(local_sidestakes, nExplicitOutputLimit);
+
+        // Remainder ("send the rest"): allocate whatever survives the mandatory
+        // contracts and the explicit rules. The arithmetic is the existing
+        // final-rule-to-exact-100% one: the leftover of the reward is exactly
+        // nRemainingStakeOutputValue - nInputValue, so skipped shares (dust, invalid,
+        // out of window) land here too — the dialog says so when the box is ticked.
+        if (!remainder_rule.empty() && nOutputsUsed <= nMaxSideStakeOutputs) {
+            const CTxDestination remainder_dest = remainder_rule.front()->GetDestination();
+
+            if (!IsValidDestination(remainder_dest)) {
+                LogPrintf("WARN: SplitCoinStakeOutput: ignoring remainder sidestake invalid address %s.",
+                          EncodeDestination(remainder_dest));
+            } else if (have_coinstake_dest && remainder_dest == coinstake_dest) {
+                LogPrint(BCLog::LogFlags::MINER,
+                         "SplitCoinStakeOutput: remainder rule pays the staking address; share stays home.");
+            } else {
+                // Whatever the applied rules leave of the reward, net of the shares that stay home because a rule
+                // pays the staking address itself.
+                const int64_t nRemainderValue = nRemainingStakeOutputValue - nInputValue - nHomeBoundValue;
+
+                // Zero or dust: skip; the share stays home, same shape as the explicit
+                // dust pattern. Prevents zero-value outputs.
+                if (nRemainderValue < CENT) {
+                    LogPrint(BCLog::LogFlags::MINER,
+                             "SplitCoinStakeOutput: remainder %f too small to address %s; stays home.",
+                             CoinToDouble(nRemainderValue),
+                             EncodeDestination(remainder_dest));
+                } else {
+                    CScript RemainderScriptPubKey;
+                    RemainderScriptPubKey.SetDestination(remainder_dest);
+
+                    mtxCoinstake.vout.push_back(CTxOut(nRemainderValue, RemainderScriptPubKey));
+
+                    LogPrintf("SplitCoinStakeOutput: create remainder sidestake UTXO %i value %f to address %s",
+                              nOutputsUsed,
+                              CoinToDouble(nRemainderValue),
+                              EncodeDestination(remainder_dest));
+
+                    nRemainingStakeOutputValue -= nRemainderValue;
+                    nOutputsUsed++;
+                }
+            }
+        }
     }
 
     // By this point, if SideStaking was used and 100% was allocated nRemainingStakeOutputValue will be
