@@ -1960,4 +1960,27 @@ BOOST_AUTO_TEST_CASE(from_version_15_a_project_total_credit_that_is_not_usable_i
     BOOST_CHECK(FindRecord(from_v15.mScraperStats, "c2") == nullptr);
 }
 
+BOOST_AUTO_TEST_CASE(the_scraper_stays_quiet_until_activebeforesb_seconds_before_the_superblock_is_due)
+{
+    // With activebeforesb at its default of 14400 seconds, the scraper starts work once the superblock is more than
+    // 72000 seconds old.
+    BOOST_CHECK(ScraperQuiet(0, 14400));
+    BOOST_CHECK(ScraperQuiet(72000, 14400));
+    BOOST_CHECK(!ScraperQuiet(72001, 14400));
+    BOOST_CHECK(!ScraperQuiet(86401, 14400));
+
+    // A negative superblock age does not hold the scraper quiet.
+    BOOST_CHECK(!ScraperQuiet(-1, 14400));
+
+    // A protocol entry that changes activebeforesb moves the point at which the scraper starts.
+    BOOST_CHECK(ScraperQuiet(71999, 14401));
+    BOOST_CHECK(!ScraperQuiet(72000, 14401));
+
+    // An activebeforesb of a full day leaves the scraper quiet only at age zero, and a longer one leaves no quiet
+    // period.
+    BOOST_CHECK(ScraperQuiet(0, 86400));
+    BOOST_CHECK(!ScraperQuiet(1, 86400));
+    BOOST_CHECK(!ScraperQuiet(0, 86401));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

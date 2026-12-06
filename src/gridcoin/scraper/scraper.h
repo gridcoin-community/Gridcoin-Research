@@ -153,6 +153,14 @@ AppCacheSectionExt GetExtendedScrapersCache();
  */
 bool IsScraperAuthorized();
 /**
+ * @brief Returns whether the scraper stays quiet, culling the manifests it receives but neither downloading
+ * statistics nor publishing manifests, because the superblock is not due within activebeforesb seconds.
+ * @param superblock_age Age of the current superblock in seconds
+ * @param active_before_sb Seconds before the superblock is due that the scraper starts work (activebeforesb)
+ * @return bool
+ */
+bool ScraperQuiet(int64_t superblock_age, int64_t active_before_sb);
+/**
  * @brief Returns whether this node is authorized to broadcast statistics manifests to the network as a scraper.
  * @param AddressOut
  * @param KeyOut
