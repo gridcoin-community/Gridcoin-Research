@@ -27,6 +27,8 @@ import re
 import logging
 import unittest
 
+from test_framework.port_window import HAVE_FLOCK, PortWindowUnavailable, reserve_port_window, window_end
+
 # Formatting. Default colors to empty strings.
 BOLD, GREEN, RED, GREY = ("", ""), ("", ""), ("", ""), ("", "")
 try:
@@ -80,6 +82,7 @@ TEST_FRAMEWORK_MODULES = [
     # blocktools / key / script / messages once messages.py and p2p.py land.
     "util",
     "test_node",
+    "port_window",
 ]
 
 EXTENDED_SCRIPTS = [
@@ -583,6 +586,8 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
         # swallowing it as a success.
         sys.exit(1)
 
+    reserve_ports(tmpdir)
+
     tests_dir = src_dir + '/test/functional/'
 
     flags = ['--cachedir={}'.format(cache_dir)] + args
@@ -712,6 +717,30 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
     job_queue.kill_and_join()
 
     sys.exit(not all_passed)
+
+def reserve_ports(tmpdir):
+    """Reserve this run's port window and pass it to every script it starts.
+
+    The lock descriptors stay open, holding the window, until this process exits.
+    With TEST_RUNNER_PORT_MIN set, only that window is tried; without it, the
+    first free window is used (see test_framework/port_window.py)."""
+    if not HAVE_FLOCK:
+        return
+    explicit = os.environ.get("TEST_RUNNER_PORT_MIN") or None
+    try:
+        port_min, _, refusals = reserve_port_window(int(explicit) if explicit else None)
+    except PortWindowUnavailable as e:
+        print("%sERROR:%s no free test port window: %s" % (BOLD[1], BOLD[0], e))
+        if not os.listdir(tmpdir):
+            os.rmdir(tmpdir)
+        if explicit:
+            print("Set TEST_RUNNER_PORT_MIN to another window, or unset it to let test_runner.py pick a free one.")
+        sys.exit(1)
+    for refusal in refusals:
+        logging.debug("Port window %s" % refusal)
+    os.environ["TEST_RUNNER_PORT_MIN"] = str(port_min)
+    logging.debug("Test ports %d-%d (p2p, then rpc)" % (port_min, window_end(port_min) - 1))
+
 
 def print_results(test_results, max_len_name, runtime):
     results = "\n" + BOLD[1] + "%s | %s | %s\n\n" % ("TEST".ljust(max_len_name), "STATUS   ", "DURATION") + BOLD[0]

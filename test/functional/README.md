@@ -88,6 +88,15 @@ Useful flags: `--jobs=N`, `--tmpdirprefix=DIR`, `--nocleanup`, `--tracerpc`,
   `FUNCTIONAL_TEST_JOBS` (default 1); `build_targets.sh` sets it to one per core,
   at most 4. `BASE_SCRIPTS` lists the longest scripts first, so a parallel run
   starts them early.
+- **Ports.** A run uses the 4000 ports from `TEST_RUNNER_PORT_MIN` (default
+  16000): P2P in the lower half, RPC in the upper. Before it starts any script,
+  `test_runner.py` locks that window with lock files in `/tmp`, so two runs on
+  one machine cannot use the same ports, and checks that no port in it is in
+  use. With `TEST_RUNNER_PORT_MIN` set, a window that is locked or busy stops the
+  run with an error; without it, the runner moves on to the next free window
+  between 10000 and 32767 that leaves out Gridcoin's default ports. A script run
+  by hand takes no lock, and containers with separate `/tmp` directories do not
+  see each other's locks.
 
 ## Test inventory
 
