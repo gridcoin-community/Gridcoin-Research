@@ -5,8 +5,50 @@
 #include "diagnose.h"
 #include "net.h"
 #include "random.h"
+#include "util/strencodings.h"
+#include "util/string.h"
 
 namespace DiagnoseLib {
+
+std::string ArgSubstitute(std::string text, const std::vector<std::string>& args)
+{
+    for (const std::string& arg : args) {
+        // Find the lowest-numbered %N marker currently in the string. IsDigit()
+        // (util/strencodings.h) is used rather than std::isdigit, which is
+        // locale-dependent (banned by lint-locale-dependence.sh).
+        int lowest = -1;
+        for (size_t i = 0; i + 1 < text.size(); ++i) {
+            if (text[i] != '%' || !IsDigit(text[i + 1])) continue;
+
+            size_t j = i + 1;
+            int value = 0;
+            while (j < text.size() && IsDigit(text[j])) {
+                value = value * 10 + (text[j] - '0');
+                ++j;
+            }
+
+            if (lowest == -1 || value < lowest) lowest = value;
+        }
+
+        if (lowest == -1) break; // No markers left; extra args are dropped (as QString::arg would).
+
+        const std::string marker = "%" + ToString(lowest);
+        for (size_t pos = text.find(marker); pos != std::string::npos; pos = text.find(marker, pos)) {
+            const size_t end = pos + marker.size();
+
+            // A longer number, such as %10 when the marker is %1, is a different marker.
+            if (end < text.size() && IsDigit(text[end])) {
+                pos = end;
+                continue;
+            }
+
+            text.replace(pos, marker.size(), arg);
+            pos += arg.size();
+        }
+    }
+
+    return text;
+}
 
 // Define and initialize the Static members
 bool Diagnose::m_researcher_mode = false;
