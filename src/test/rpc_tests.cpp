@@ -1,6 +1,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <amount.h>
+#include <base58.h>
 #include <interfaces/file_transfer.h>
 #include <key_io.h>
 #include <util.h>
@@ -25,7 +26,6 @@
 #include "chain.h"
 #include "test/chain_setup.h"
 #include <optional>
-#include <regex>
 #include <set>
 #include <tuple>
 #include <stdexcept>
@@ -666,9 +666,28 @@ BOOST_AUTO_TEST_CASE(missing_password_message_has_no_password)
     BOOST_CHECK(message.find("rpcuser") != std::string::npos);
     BOOST_CHECK(message.find("rpcpassword") != std::string::npos);
 
-    // A base58 password as GenerateRpcPassword makes one is 43 or 44 characters.
-    static const std::regex generated{"rpcpassword=[1-9A-HJ-NP-Za-km-z]{40,}"};
-    BOOST_CHECK(!std::regex_search(message, generated));
+    // A base58 password as GenerateRpcPassword makes one is 43 or 44 characters, so the
+    // check looks for 40 or more base58 characters after any "rpcpassword=".
+    const auto has_generated_password = [](const std::string& text) {
+        static const std::string base58{"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"};
+        static const std::string key{"rpcpassword="};
+
+        for (size_t pos = text.find(key); pos != std::string::npos; pos = text.find(key, pos + 1)) {
+            const size_t start = pos + key.size();
+            const size_t end = std::min(text.find_first_not_of(base58, start), text.size());
+
+            if (end - start >= 40) return true;
+        }
+
+        return false;
+    };
+
+    // The check finds a password made the way GenerateRpcPassword makes one, from 32 bytes.
+    const std::vector<unsigned char> bytes(32, 0xa5);
+    BOOST_CHECK(has_generated_password("rpcuser=x\nrpcpassword=" + EncodeBase58(bytes) + "\n"));
+    BOOST_CHECK(!has_generated_password("rpcpassword=" + std::string(39, 'A')));
+
+    BOOST_CHECK(!has_generated_password(message));
 }
 
 // getblocksbatch reads a string start as a block number when lexical_cast<int>

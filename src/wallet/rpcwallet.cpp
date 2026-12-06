@@ -36,7 +36,6 @@
 #include "wallet/ismine.h"
 #include "wallet/diagnose.h"
 
-#include <regex>
 #include <stdexcept>
 #include <univalue.h>
 
@@ -3997,23 +3996,10 @@ UniValue walletdiagnose(const UniValue& params)
         auto diagnoselabel = i.first;
         UniValue diff(UniValue::VOBJ);
         diagnosetest->runCheck();
-        std::string tooltip = diagnosetest->getResultsTip();
-        std::string result = diagnosetest->getResultsString();
-        int k = 1;
-        for (auto& j : diagnosetest->getTipArgs()) {
-            std::stringstream ss;
-            ss.imbue(std::locale::classic());
-            ss << "%" << k++;
-            tooltip = std::regex_replace(tooltip, std::regex(ss.str()), j);
-        }
-        k = 1;
-        for (auto& j : diagnosetest->getStringArgs()) {
-            std::stringstream ss;
-            ss.imbue(std::locale::classic());
-            ss << "%" << k++;
-            result = std::regex_replace(result, std::regex(ss.str()), j);
-        }
-
+        const std::string tooltip = DiagnoseLib::ArgSubstitute(diagnosetest->getResultsTip(),
+                                                               diagnosetest->getTipArgs());
+        const std::string result = DiagnoseLib::ArgSubstitute(diagnosetest->getResultsString(),
+                                                              diagnosetest->getStringArgs());
 
         if (diagnosetest->getResults() == DiagnoseLib::Diagnose::NONE) {
             diff.pushKV("result", "NA");

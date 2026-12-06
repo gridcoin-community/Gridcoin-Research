@@ -810,7 +810,7 @@ private:
     class DiskEntry : public Entry
     {
     public:
-        Action m_action;
+        Action m_action{Action::BASELINE};
 
         DiskEntry(const Action action, const Entry& entry)
             : Entry(entry)

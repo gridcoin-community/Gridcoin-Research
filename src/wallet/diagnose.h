@@ -38,6 +38,17 @@ class Researcher;
 
 namespace DiagnoseLib {
 
+//! Substitute a diagnostic template's positional placeholders the way
+//! QString::arg() does, for walletdiagnose and the Diagnostics dialog alike:
+//! each argument, in order, replaces every occurrence of the lowest-numbered
+//! "%N" marker still present in the string. A marker is the whole number after
+//! the '%', so %10 is not an occurrence of %1. Arguments beyond the markers are
+//! dropped, and an argument is copied as it is. The diagnostic templates only
+//! ever use "%1" with numeric arguments; an argument that itself contained "%N"
+//! could be rescanned by a later argument (QString::arg tracks already-filled
+//! positions), but no diagnostic produces such an argument.
+std::string ArgSubstitute(std::string text, const std::vector<std::string>& args);
+
 /**
  * This is the base class for all diagnostics than can be run
  * m_results: an enum to indicate warning, failed, or passed test
