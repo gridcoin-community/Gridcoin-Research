@@ -62,7 +62,11 @@ void UpdateMRCStatus(MRCModel& model, const MRCStatusDisplay& display,
         set(display.tail_fee, QObject::tr("N/A"));
     }
 
-    if (model.getMRCQueueLength() >= model.getMRCOutputLimit()) {
+    // A zero-length queue makes the >= test vacuously true against the pre-push
+    // output-limit default of 0, printing the CAmount-max pay-limit sentinel as
+    // a fee figure. Any push that populates the length also populates the fee.
+    if (model.getMRCQueueLength() > 0 &&
+        model.getMRCQueueLength() >= model.getMRCOutputLimit()) {
         set(display.pay_limit_fee,
             BitcoinUnits::formatWithUnit(display_unit, model.getMRCQueuePayLimitFee()));
     } else {
