@@ -604,3 +604,37 @@ void MRCModelTests::history_fee_splits_resolve_once_per_key_through_the_worker()
     QCOMPARE(f.mrc.m_block_fees_calls.load(), 2);
     QVERIFY(f.model.cachedBlockFees(txid, 3).has_value());
 }
+
+// The pay-limit row is a fee line only once the queue has entries. Before
+// the core's first push the model carries an output limit of 0 and the
+// CAmount-max pay-limit sentinel, and a queue length of 0 passed the
+// "queue reaches the output limit" test vacuously at 0 >= 0 - the row once
+// printed the sentinel as a fee figure of ~9.2 billion GRC. It must read
+// N/A, like the head and tail fee rows beside it, until a push with a non-
+// empty queue fills the fee; the row is the shared GRC::UpdateMRCStatus's,
+// so this pins the fill for the tab and the dialog together.
+void MRCModelTests::the_pay_limit_fee_row_waits_for_queue_entries()
+{
+    Fixture f;
+
+    MRCRequestPage page(nullptr, &f.model);
+
+    auto* pay_limit = page.findChild<QLabel*>("mrcQueuePayLimitFee");
+    QVERIFY(pay_limit);
+    QCOMPARE(pay_limit->text(), QString("N/A"));
+
+    // A push that leaves the queue empty keeps the row at N/A: the fee it
+    // would show belongs to a slot no queue has.
+    interfaces::MRCSnapshot idle = Figures(100, 10);
+    f.Push(2, idle);
+    QCOMPARE(pay_limit->text(), QString("N/A"));
+
+    // The queue at the output limit gives the row its fee.
+    interfaces::MRCSnapshot busy = Figures(100, 10);
+    busy.queue_length = 12;
+    busy.queue_head_fee = 90;
+    busy.queue_tail_fee = 4;
+    busy.queue_pay_limit_fee = 7;
+    f.Push(3, busy);
+    QCOMPARE(pay_limit->text(), Money(7));
+}
