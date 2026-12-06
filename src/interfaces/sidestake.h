@@ -43,6 +43,20 @@ struct SideStakeEntry
     //! local statuses are shifted above the mandatory range, reproducing the
     //! former SideStakeLessThan ordering without exposing the status enums.
     int status_sort_key = 0;
+
+    //! Remainder ("send the rest") rule: receives whatever survives the mandatory
+    //! contracts and the explicit rules. Always false for mandatory entries. Its
+    //! allocation_percent is 0 by design — the payout is computed per block.
+    bool is_remainder = false;
+
+    //! Start of the rule's date window in UTC epoch seconds; 0 = active from
+    //! creation. Always 0 for mandatory entries. Display converts to local time;
+    //! dual-time presentation is the GUI's job, storage is UTC only.
+    int64_t start_time = 0;
+
+    //! Inclusive end of the rule's date window in UTC epoch seconds; 0 = in
+    //! perpetuity. Always 0 for mandatory entries.
+    int64_t end_time = 0;
 };
 
 //! A snapshot of the active sidestake table together with the local sidestake
@@ -66,6 +80,9 @@ enum class SideStakeEditStatus
     INVALID_ALLOCATION,  //!< Allocation negative or would push the total past 100%.
     INVALID_DESCRIPTION, //!< Description contains characters outside SAFE_CHARS_CSV.
     ELEVATION_REQUIRED,  //!< Nothing done: changing side stakes needs the wallet passphrase.
+    // Append new values at the end: the enum crosses IPC as its Int32 value.
+    INVALID_WINDOW,      //!< Window cannot be applied (negative epoch, or end before start).
+    DUPLICATE_REMAINDER, //!< The wallet already has a remainder rule; only one is allowed.
 };
 
 //! Result of a mutating command. \p local_revision is the post-mutation local
@@ -133,6 +150,26 @@ public:
 
     //! Delete a local sidestake by address. Mandatory entries are refused.
     virtual SideStakeEditResult deleteLocal(const std::string& address) = 0;
+
+    //! Set the start of a local rule's date window (UTC epoch seconds; 0 = active
+    //! from creation). The rule is applied per stake attempt on block time; rules
+    //! outside their window allocate nothing. Refused with INVALID_WINDOW when the
+    //! epoch is negative or after the rule's existing end.
+    virtual SideStakeEditResult setStartDate(const std::string& address,
+                                             int64_t start_time) = 0;
+
+    //! Set the inclusive end of a local rule's date window (UTC epoch seconds;
+    //! 0 = in perpetuity). Refused with INVALID_WINDOW when the epoch is negative
+    //! or before the rule's existing start.
+    virtual SideStakeEditResult setEndDate(const std::string& address,
+                                           int64_t end_time) = 0;
+
+    //! Mark (or unmark) a local rule as the wallet's remainder ("send the rest")
+    //! rule. At most one remainder rule per wallet: refused with DUPLICATE_REMAINDER
+    //! when another rule already holds the flag. A remainder rule carries no stored
+    //! percentage; setAllocation refuses one.
+    virtual SideStakeEditResult setRemainder(const std::string& address,
+                                             bool is_remainder) = 0;
 
     //! Subscribe to the versioned RwSettingsUpdated notification for local
     //! sidestake changes (design §4.4).
