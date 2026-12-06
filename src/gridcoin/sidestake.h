@@ -140,6 +140,13 @@ public:
 
     Status m_status;              //!< The status of the sidestake. It is of type int instead of enum for serialization.
 
+    int64_t m_start_time;         //!< Start of the rule's date window in UTC epoch seconds. 0 = active from creation.
+
+    int64_t m_end_time;           //!< Inclusive end of the rule's date window in UTC epoch seconds. 0 = in perpetuity.
+
+    bool m_is_remainder;          //!< Remainder rule: receives whatever survives the mandatory contracts and the
+                                  //!< explicit rules. At most one remainder rule per wallet; its m_allocation is 0
+                                  //!< (the value is computed per block, never stored as a magic percentage).
 
     //!
     //! \brief Initialize an empty, invalid sidestake instance.
@@ -165,6 +172,42 @@ public:
     //! \param status
     //!
     LocalSideStake(CTxDestination destination, Allocation allocation, std::string description, LocalSideStakeStatus status);
+
+    //!
+    //! \brief Initialize a sidestake instance with every field, including the date window and the remainder flag.
+    //!
+    //! \param destination
+    //! \param allocation
+    //! \param description (optional)
+    //! \param status
+    //! \param start_time UTC epoch seconds; 0 = active from creation.
+    //! \param end_time UTC epoch seconds (inclusive); 0 = in perpetuity.
+    //! \param is_remainder true for the single allowed remainder rule.
+    //!
+    LocalSideStake(CTxDestination destination,
+                   Allocation allocation,
+                   std::string description,
+                   LocalSideStakeStatus status,
+                   int64_t start_time,
+                   int64_t end_time,
+                   bool is_remainder);
+
+    //!
+    //! \brief Whether the rule is active at a given block time, judging the stored window
+    //! (start inclusive of "from creation" when 0, end inclusive when set).
+    //!
+    //! \param block_time Candidate block time in UTC epoch seconds.
+    //!
+    //! \return true if the rule may allocate at block_time.
+    //!
+    bool ActiveAt(int64_t block_time) const;
+
+    //!
+    //! \brief Whether the rule uses any of the new features (date window or remainder flag). Feature-free
+    //! rules are stored exactly as before; rules with new features are stored under the separate
+    //! sidestakenewrules key so that an older wallet never reads them (fail-closed on downgrade).
+    //!
+    bool UsesNewFeatures() const;
 
     //!
     //! \brief Determine whether a sidestake contains each of the required elements.
@@ -434,6 +477,27 @@ public:
     //! \return
     //!
     int64_t GetTimeStamp() const;
+    //!
+    //! \brief Gets the start of the local rule's date window (mandatory entries have no window).
+    //! \return Start time in UTC epoch seconds; 0 = active from creation (and the mandatory answer).
+    //!
+    int64_t GetStartTime() const;
+    //!
+    //! \brief Gets the inclusive end of the local rule's date window (mandatory entries have no window).
+    //! \return End time in UTC epoch seconds; 0 = in perpetuity (and the mandatory answer).
+    //!
+    int64_t GetEndTime() const;
+    //!
+    //! \brief Whether this local rule is the wallet's remainder ("send the rest") rule.
+    //! \return The remainder flag; always false for mandatory entries.
+    //!
+    bool GetIsRemainder() const;
+    //!
+    //! \brief Whether a LOCAL rule's date window contains the given block time.
+    //! Mandatory (and unknown) entries have no window and are always active here;
+    //! the application point decides everything else.
+    //! \param block_time Candidate block time in UTC epoch seconds.
+    bool ActiveAt(int64_t block_time) const;
     //!
     //! \brief Gets the hash of the transaction that contains the mandatory sidestake contract (now entry)
     //! \return uint256 hash
@@ -823,6 +887,49 @@ public:
     bool NonContractSetDescription(const CTxDestination& destination,
                                    const std::string& description,
                                    const bool& save_to_file = true);
+
+    //!
+    //! \brief Change ONLY the date window of an existing local sidestake, leaving its
+    //! destination, allocation, description, status and remainder flag as currently
+    //! stored. See NonContractSetAllocation() for why this exists rather than a
+    //! read-modify-write through NonContractAdd().
+    //!
+    //! \param destination Map key of the entry to modify.
+    //! \param start_time New window start in UTC epoch seconds; 0 = active from creation.
+    //! \param end_time New window end in UTC epoch seconds (inclusive); 0 = in perpetuity.
+    //! \param save_to_file if true causes SaveLocalSideStakesToConfig() to be called.
+    //!
+    //! \return false if no local entry exists for \p destination (nothing written).
+    //!
+    bool NonContractSetWindow(const CTxDestination& destination,
+                              int64_t start_time,
+                              int64_t end_time,
+                              const bool& save_to_file = true);
+
+    //!
+    //! \brief Change ONLY the remainder flag of an existing local sidestake, leaving
+    //! every other field as currently stored. See NonContractSetAllocation() for why
+    //! this exists rather than a read-modify-write through NonContractAdd().
+    //!
+    //! \param destination Map key of the entry to modify.
+    //! \param is_remainder New remainder flag.
+    //! \param save_to_file if true causes SaveLocalSideStakesToConfig() to be called.
+    //!
+    //! \return false if no local entry exists for \p destination (nothing written).
+    //!
+    bool NonContractSetRemainder(const CTxDestination& destination,
+                                 bool is_remainder,
+                                 const bool& save_to_file = true);
+
+    //!
+    //! \brief Whether the wallet's local rules already contain a remainder rule.
+    //!
+    //! \param exclude Optional destination whose entry should not count (used when
+    //! editing that very entry).
+    //!
+    //! \return true if an ACTIVE remainder rule exists (ignoring \p exclude).
+    //!
+    bool HasRemainderRule(const CTxDestination* exclude = nullptr) const;
 
     //!
     //! \brief Revert the registry state for the sidestake entry to the state prior
