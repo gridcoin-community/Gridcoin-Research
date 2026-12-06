@@ -466,6 +466,17 @@ bool MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDest
 //! the order of the block's transactions, the miner's emission, or the
 //! block-index contexts.
 //!
+//! The registry stores only each CPID's CURRENT beacon, so a payout a
+//! researcher received before renewing to a fresh address derives from
+//! nothing any more: no contract of its block matches it, and matching
+//! alone would leave the historical row unresolved. There alone the
+//! resolution falls back to the miner's rule, replayable from the block
+//! without beacon state: the payments emit iterating a map keyed by
+//! CPID, so tail output k pays the block's k-th contract sorted by CPID.
+//! The fallback applies only when no contract derives the script and
+//! the block's contract count equals the tail's length; the row stays
+//! unresolved rather than guessed when they disagree.
+//!
 //! \param block      The block whose MRC contracts are the candidates.
 //! \param payout_tx  The transaction carrying the payout output (a block's
 //!                   claims pay from its staking transaction).
@@ -476,8 +487,9 @@ bool MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDest
 //!                   outputs, as the wallet's classification counts them.
 //!
 //! \return The contract the output pays, or none when the output lies
-//! outside the tail, its script matches no candidate contract, or the
-//! tie-break ordinal has no contract left.
+//! outside the tail, when neither the payout-script match nor the
+//! fallback names a contract, or when the tie-break ordinal has no
+//! contract left.
 //!
 std::optional<MRC> MRCClaimPaidByOutput(const CBlock& block,
                                         const CTransaction& payout_tx,
