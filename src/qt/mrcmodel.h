@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -286,7 +287,10 @@ private:
     bool m_fees_running{false};
 
     //! Set by the destructor before joining: no relaunch, no new requests.
-    bool m_fees_shutdown{false};
+    //! Atomic because the worker loop reads it too: an in-flight batch stops
+    //! after the lookup running when shutdown begins, bounding the join to
+    //! one lookup.
+    std::atomic<bool> m_fees_shutdown{false};
 
     QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>
         m_fees_watcher;
