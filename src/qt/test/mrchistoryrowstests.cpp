@@ -105,6 +105,7 @@ void MrcHistoryRowsTests::paid_row_headlines_the_staker_share_of_its_own_claim()
     // The headline is the MRC money the stake earned: this claim's staker
     // share, never the payout that left the wallet and never the whole stake.
     QCOMPARE(rows[0].headline, CAmount(33853274081));
+    QVERIFY(rows[0].headline_known);
 }
 
 void MrcHistoryRowsTests::unresolved_split_renders_unresolved_not_wrong()
@@ -117,9 +118,11 @@ void MrcHistoryRowsTests::unresolved_split_renders_unresolved_not_wrong()
     QCOMPARE(rows.size(), size_t{1});
     QVERIFY(rows[0].kind == MrcHistoryRowKind::Paid);
     QVERIFY(!rows[0].fees.has_value());
-    // No headline can be claimed from a split that has not resolved: 0, not
-    // a stake or payout figure dressed up as one.
+    // No headline can be claimed from a split that has not resolved: the
+    // value is a flagged placeholder, and the page renders it as N/A like
+    // the fee lines - never a stake or payout figure dressed up as one.
     QCOMPARE(rows[0].headline, CAmount(0));
+    QVERIFY(!rows[0].headline_known);
 }
 
 void MrcHistoryRowsTests::two_claims_of_one_block_with_equal_payouts_keep_their_own_splits()
