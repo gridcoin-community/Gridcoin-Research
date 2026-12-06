@@ -223,6 +223,9 @@ LocalSideStake::LocalSideStake()
       , m_allocation()
       , m_description()
       , m_status(LocalSideStakeStatus::UNKNOWN)
+      , m_start_time(0)
+      , m_end_time(0)
+      , m_is_remainder(false)
 {}
 
 LocalSideStake::LocalSideStake(CTxDestination destination, Allocation allocation, std::string description)
@@ -230,6 +233,9 @@ LocalSideStake::LocalSideStake(CTxDestination destination, Allocation allocation
       , m_allocation(allocation)
       , m_description(description)
       , m_status(LocalSideStakeStatus::UNKNOWN)
+      , m_start_time(0)
+      , m_end_time(0)
+      , m_is_remainder(false)
 {}
 
 LocalSideStake::LocalSideStake(CTxDestination destination,
@@ -240,7 +246,44 @@ LocalSideStake::LocalSideStake(CTxDestination destination,
       , m_allocation(allocation)
       , m_description(description)
       , m_status(status)
+      , m_start_time(0)
+      , m_end_time(0)
+      , m_is_remainder(false)
 {}
+
+LocalSideStake::LocalSideStake(CTxDestination destination,
+                               Allocation allocation,
+                               std::string description,
+                               LocalSideStakeStatus status,
+                               int64_t start_time,
+                               int64_t end_time,
+                               bool is_remainder)
+    : m_destination(destination)
+      , m_allocation(allocation)
+      , m_description(description)
+      , m_status(status)
+      , m_start_time(start_time)
+      , m_end_time(end_time)
+      , m_is_remainder(is_remainder)
+{}
+
+bool LocalSideStake::ActiveAt(int64_t block_time) const
+{
+    if (m_start_time != 0 && block_time < m_start_time) {
+        return false;
+    }
+
+    if (m_end_time != 0 && block_time > m_end_time) {
+        return false;
+    }
+
+    return true;
+}
+
+bool LocalSideStake::UsesNewFeatures() const
+{
+    return m_is_remainder || m_start_time != 0 || m_end_time != 0;
+}
 
 bool LocalSideStake::WellFormed() const
 {
@@ -288,6 +331,9 @@ bool LocalSideStake::operator==(LocalSideStake b)
     result &= (m_allocation == b.m_allocation);
     result &= (m_description == b.m_description);
     result &= (m_status == b.m_status);
+    result &= (m_start_time == b.m_start_time);
+    result &= (m_end_time == b.m_end_time);
+    result &= (m_is_remainder == b.m_is_remainder);
 
     return result;
 }
@@ -469,6 +515,43 @@ int64_t SideStake::GetTimeStamp() const
     }
 
     return int64_t {0};
+}
+
+int64_t SideStake::GetStartTime() const
+{
+    if (m_type == Type::LOCAL && m_local_sidestake_ptr != nullptr) {
+        return m_local_sidestake_ptr->m_start_time;
+    }
+
+    return int64_t {0};
+}
+
+int64_t SideStake::GetEndTime() const
+{
+    if (m_type == Type::LOCAL && m_local_sidestake_ptr != nullptr) {
+        return m_local_sidestake_ptr->m_end_time;
+    }
+
+    return int64_t {0};
+}
+
+bool SideStake::GetIsRemainder() const
+{
+    if (m_type == Type::LOCAL && m_local_sidestake_ptr != nullptr) {
+        return m_local_sidestake_ptr->m_is_remainder;
+    }
+
+    return false;
+}
+
+bool SideStake::ActiveAt(int64_t block_time) const
+{
+    if (m_type == Type::LOCAL && m_local_sidestake_ptr != nullptr) {
+        return m_local_sidestake_ptr->ActiveAt(block_time);
+    }
+
+    // Mandatory entries carry no window; the shared reward rules decide their fate.
+    return true;
 }
 
 uint256 SideStake::GetHash() const
@@ -661,7 +744,12 @@ const std::vector<SideStake_ptr> SideStakeRegistry::ActiveSideStakeEntries(const
             {
                 if (entry.second->m_status == LocalSideStake::LocalSideStakeStatus::ACTIVE
                     && allocation_sum + entry.second->m_allocation <= 1) {
-                    if ((include_zero_alloc && entry.second->m_allocation == 0) || entry.second->m_allocation > 0) {
+                    // A remainder rule stores allocation 0 by design (the value is
+                    // computed per block at stake time), so it is admitted regardless
+                    // of include_zero_alloc. Adding its 0 to allocation_sum is a no-op.
+                    if (entry.second->m_is_remainder
+                        || (include_zero_alloc && entry.second->m_allocation == 0)
+                        || entry.second->m_allocation > 0) {
                         sidestakes.push_back(std::make_shared<SideStake>(entry.second));
                         allocation_sum += entry.second->m_allocation;
                     }
@@ -852,7 +940,10 @@ bool SideStakeRegistry::NonContractSetAllocation(const CTxDestination& destinati
     iter->second = std::make_shared<LocalSideStake>(destination,
                                                     allocation,
                                                     current.m_description,
-                                                    current.m_status.Value());
+                                                    current.m_status.Value(),
+                                                    current.m_start_time,
+                                                    current.m_end_time,
+                                                    current.m_is_remainder);
 
     ++m_local_sidestake_revision;
 
@@ -882,7 +973,11 @@ bool SideStakeRegistry::NonContractSetDescription(const CTxDestination& destinat
     iter->second = std::make_shared<LocalSideStake>(destination,
                                                     current.m_allocation,
                                                     description,
-                                                    current.m_status.Value());
+                                                    current.m_status.Value(),
+                                                    current.m_start_time,
+                                                    current.m_end_time,
+                                                    current.m_is_remainder);
+
 
     ++m_local_sidestake_revision;
 
@@ -891,6 +986,91 @@ bool SideStakeRegistry::NonContractSetDescription(const CTxDestination& destinat
     }
 
     return true;
+}
+
+bool SideStakeRegistry::NonContractSetWindow(const CTxDestination& destination,
+                                             int64_t start_time,
+                                             int64_t end_time,
+                                             const bool& save_to_file)
+{
+    LOCK(cs_lock);
+
+    auto iter = m_local_sidestake_entries.find(destination);
+
+    if (iter == m_local_sidestake_entries.end()) {
+        return false;
+    }
+
+    // See NonContractSetAllocation: the surviving fields are read under the same
+    // lock as the write, so editing the window cannot revert them.
+    const LocalSideStake& current = *iter->second;
+
+    iter->second = std::make_shared<LocalSideStake>(destination,
+                                                    current.m_allocation,
+                                                    current.m_description,
+                                                    current.m_status.Value(),
+                                                    start_time,
+                                                    end_time,
+                                                    current.m_is_remainder);
+
+    ++m_local_sidestake_revision;
+
+    if (save_to_file) {
+        SaveLocalSideStakesToConfig();
+    }
+
+    return true;
+}
+
+bool SideStakeRegistry::NonContractSetRemainder(const CTxDestination& destination,
+                                                bool is_remainder,
+                                                const bool& save_to_file)
+{
+    LOCK(cs_lock);
+
+    auto iter = m_local_sidestake_entries.find(destination);
+
+    if (iter == m_local_sidestake_entries.end()) {
+        return false;
+    }
+
+    // See NonContractSetAllocation: the surviving fields are read under the same
+    // lock as the write, so toggling the remainder flag cannot revert them.
+    const LocalSideStake& current = *iter->second;
+
+    iter->second = std::make_shared<LocalSideStake>(destination,
+                                                    current.m_allocation,
+                                                    current.m_description,
+                                                    current.m_status.Value(),
+                                                    current.m_start_time,
+                                                    current.m_end_time,
+                                                    is_remainder);
+
+    ++m_local_sidestake_revision;
+
+    if (save_to_file) {
+        SaveLocalSideStakesToConfig();
+    }
+
+    return true;
+}
+
+bool SideStakeRegistry::HasRemainderRule(const CTxDestination* exclude) const
+{
+    LOCK(cs_lock);
+
+    for (const auto& entry : m_local_sidestake_entries) {
+        if (exclude != nullptr && entry.first == *exclude) {
+            continue;
+        }
+
+        if (entry.second->m_is_remainder
+            && entry.second->m_status == LocalSideStake::LocalSideStakeStatus::ACTIVE) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void SideStakeRegistry::NonContractDelete(const CTxDestination& destination, const bool& save_to_file)
@@ -1128,6 +1308,24 @@ uint64_t SideStakeRegistry::GetLocalSideStakeRevision() const
     return m_local_sidestake_revision.load();
 }
 
+namespace {
+//!
+//! \brief One locally configured sidestake rule as read from the settings channels,
+//! before validation and construction. Feature-free rules come from the parallel
+//! list keys (window fields 0, remainder false); new-feature rules come from the
+//! compound sidestakenewrules key.
+//!
+struct RawLocalSideStakeEntry
+{
+    std::string address;
+    std::string allocation;    //!< Decimal percentage or the token "remaining".
+    std::string description;
+    int64_t start_time = 0;    //!< UTC epoch seconds; 0 = active from creation.
+    int64_t end_time = 0;      //!< UTC epoch seconds (inclusive); 0 = in perpetuity.
+    bool is_remainder = false;
+};
+} // anonymous namespace
+
 void SideStakeRegistry::LoadLocalSideStakesFromConfig()
 {
     // If the m_local_entry_already_saved_to_config is set, then SaveLocalSideStakeToConfig was just called,
@@ -1141,7 +1339,7 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
     }
 
     std::vector<LocalSideStake> vLocalSideStakes;
-    std::vector<std::tuple<std::string, std::string, std::string>> raw_vSideStakeAlloc;
+    std::vector<RawLocalSideStakeEntry> raw_vSideStakeAlloc;
     Allocation sum_allocation;
 
     // Parse destinations and allocations. We don't need to worry about any that are rejected other than a warning
@@ -1171,11 +1369,12 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
 
             for (unsigned int i = 0; i < addresses.size(); ++i)
             {
-                if (descriptions.empty()) {
-                    raw_vSideStakeAlloc.push_back(std::make_tuple(addresses[i], allocations[i], ""));
-                } else {
-                    raw_vSideStakeAlloc.push_back(std::make_tuple(addresses[i], allocations[i], descriptions[i]));
-                }
+                RawLocalSideStakeEntry raw;
+                raw.address = addresses[i];
+                raw.allocation = allocations[i];
+                raw.description = descriptions.empty() ? std::string() : descriptions[i];
+
+                raw_vSideStakeAlloc.push_back(std::move(raw));
             }
         }
     }
@@ -1194,12 +1393,83 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
             }
 
             // Deal with optional description.
-            if (vSubParam.size() == 3) {
-                raw_vSideStakeAlloc.push_back(std::make_tuple(vSubParam[0], vSubParam[1], vSubParam[2]));
-            } else {
-                raw_vSideStakeAlloc.push_back(std::make_tuple(vSubParam[0], vSubParam[1], ""));
-            }
+            RawLocalSideStakeEntry raw;
+            raw.address = vSubParam[0];
+            raw.allocation = vSubParam[1];
+            raw.description = vSubParam.size() == 3 ? vSubParam[2] : std::string();
+
+            raw_vSideStakeAlloc.push_back(std::move(raw));
         }
+    }
+
+    // New-feature rules (date window and/or remainder flag) live under their own key so that
+    // an older wallet, which does not know the key, never reads them as ordinary permanent
+    // rules after a downgrade (fail-closed). Compound entry grammar, rules comma-separated:
+    //
+    //   address:allocation[:start[:end[:description]]]
+    //
+    // allocation is a decimal percentage or the token "remaining"; start and end are UTC
+    // epoch seconds (end inclusive); an empty field means unset. The description is the
+    // remainder of the entry and may contain colons. A rule whose fields cannot be read is
+    // dropped here — its share stays with the staker — and is never applied as permanent.
+    //
+    // Note the destination is the registry map key, so an address present in both the main
+    // lists and this key resolves to this key's entry: this key is parsed last and overwrites.
+    std::vector<std::string> new_rule_entries;
+
+    ParseString(gArgs.GetArg("-sidestakenewrules", ""), ',', new_rule_entries);
+
+    for (const auto& rule : new_rule_entries)
+    {
+        if (rule.empty()) {
+            continue;
+        }
+
+        std::vector<std::string> fields(5);
+        std::string rest = rule;
+        bool complete = true;
+
+        for (int i = 0; i < 4; ++i) {
+            size_t pos = rest.find(':');
+
+            if (pos == std::string::npos) {
+                complete = false;
+                break;
+            }
+
+            fields[i] = rest.substr(0, pos);
+            rest = rest.substr(pos + 1);
+        }
+
+        if (!complete) {
+            LogPrintf("WARN: %s: Malformed new-feature sidestake rule (fewer than four field separators). "
+                      "Dropping rule; its share stays with the staker.",
+                      __func__);
+            continue;
+        }
+
+        fields[4] = std::move(rest);
+
+        RawLocalSideStakeEntry raw;
+        raw.address     = std::move(fields[0]);
+        raw.allocation  = std::move(fields[1]);
+        raw.description = std::move(fields[4]);
+
+        if (!fields[2].empty() && (!ParseInt64(fields[2], &raw.start_time) || raw.start_time < 0)) {
+            LogPrintf("WARN: %s: Unreadable sidestake window start %s for %s. Dropping rule; "
+                      "its share stays with the staker.",
+                      __func__, fields[2], raw.address);
+            continue;
+        }
+
+        if (!fields[3].empty() && (!ParseInt64(fields[3], &raw.end_time) || raw.end_time < 0)) {
+            LogPrintf("WARN: %s: Unreadable sidestake window end %s for %s. Dropping rule; "
+                      "its share stays with the staker.",
+                      __func__, fields[3], raw.address);
+            continue;
+        }
+
+        raw_vSideStakeAlloc.push_back(std::move(raw));
     }
 
     // First, add the allocation already taken by mandatory sidestakes, because they must be allocated first.
@@ -1207,11 +1477,15 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
 
     LOCK(cs_lock);
 
+    bool fRemainderSeen = false;
+
     for (const auto& entry : raw_vSideStakeAlloc)
     {
-        std::string sAddress = std::get<0>(entry);
-        std::string sAllocation = std::get<1>(entry);
-        std::string sDescription = std::get<2>(entry);
+        const std::string& sAddress = entry.address;
+        const std::string& sAllocation = entry.allocation;
+        const std::string& sDescription = entry.description;
+
+        const bool is_remainder = (sAllocation == "remaining");
 
         CTxDestination address = DecodeDestination(sAddress);
         if (!IsValidDestination(address))
@@ -1220,24 +1494,54 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
             continue;
         }
 
-        double read_allocation = 0.0;
-        if (!ParseDouble(sAllocation, &read_allocation))
+        // A remainder rule carries no stored percentage: it receives what survives the
+        // mandatory contracts and the explicit rules, computed per block at stake time.
+        // Its stored allocation is 0, which also keeps it out of the running total below.
+        Allocation allocation(0.0);
+
+        if (!is_remainder)
         {
-            LogPrintf("WARN: %s: Invalid allocation %s provided. Skipping allocation.", __func__, sAllocation);
+            double read_allocation = 0.0;
+            if (!ParseDouble(sAllocation, &read_allocation))
+            {
+                LogPrintf("WARN: %s: Invalid allocation %s provided. Skipping allocation.", __func__, sAllocation);
+                continue;
+            }
+
+            LogPrintf("INFO: %s: allocation = %f", __func__, read_allocation);
+
+            allocation = Allocation(read_allocation / 100.0);
+
+            if (allocation < 0)
+            {
+                LogPrintf("WARN: %s: Negative allocation provided. Skipping allocation.", __func__);
+                continue;
+            }
+        }
+
+        // A window that cannot be read or makes no sense drops the rule (fail-closed);
+        // it never degrades to permanent.
+        if (entry.start_time != 0 && entry.end_time != 0 && entry.start_time > entry.end_time)
+        {
+            LogPrintf("WARN: %s: Sidestake window for %s ends before it starts "
+                      "(start=%" PRId64 ", end=%" PRId64 "). Dropping rule; its share stays with the staker.",
+                      __func__,
+                      sAddress,
+                      entry.start_time,
+                      entry.end_time);
             continue;
         }
 
-        LogPrintf("INFO: %s: allocation = %f", __func__, read_allocation);
-
-        //int64_t numerator = read_allocation * 100.0;
-        //Allocation allocation(Fraction(numerator, 10000, true));
-
-        Allocation allocation(read_allocation / 100.0);
-
-        if (allocation < 0)
+        if (is_remainder)
         {
-            LogPrintf("WARN: %s: Negative allocation provided. Skipping allocation.", __func__);
-            continue;
+            if (fRemainderSeen)
+            {
+                LogPrintf("WARN: %s: A second remainder sidestake (%s) is not allowed. Dropping it.",
+                          __func__, sAddress);
+                continue;
+            }
+
+            fRemainderSeen = true;
         }
 
         // The below will stop allocations if someone has made a mistake and the total adds up to more than 100%.
@@ -1255,7 +1559,10 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
         LocalSideStake sidestake(address,
                                  allocation,
                                  sDescription,
-                                 LocalSideStake::LocalSideStakeStatus::ACTIVE);
+                                 LocalSideStake::LocalSideStakeStatus::ACTIVE,
+                                 entry.start_time,
+                                 entry.end_time,
+                                 is_remainder);
 
         // This will add or update (replace) a non-contract entry in the registry for the local sidestake.
         NonContractAdd(sidestake, false);
@@ -1332,32 +1639,66 @@ void SideStakeRegistry::LogLocalSideStakes() const
 
 bool SideStakeRegistry::SaveLocalSideStakesToConfig()
 {
+    // Rules without the new features are written exactly as before, under the three
+    // parallel-list keys. Rules that use a date window or the remainder flag are
+    // written under their own sidestakenewrules key (compound grammar, see
+    // LoadLocalSideStakesFromConfig) so an older wallet never reads them (fail-closed
+    // on downgrade) and preserves the key verbatim on its own saves. A wallet that
+    // never uses the new features therefore never gains the new key at all.
     std::string addresses;
     std::string allocations;
     std::string descriptions;
 
+    std::string new_rules;
+
     std::string separator;
+    std::string new_separator;
 
     std::vector<std::pair<std::string, util::SettingsValue>> settings;
 
     LOCK(cs_lock);
 
-    unsigned int i = 0;
     for (const auto& iter : m_local_sidestake_entries) {
-        if (i) {
-            separator = ",";
+        const LocalSideStake& entry = *iter.second;
+
+        if (!entry.UsesNewFeatures()) {
+            if (!addresses.empty()) {
+                separator = ",";
+            }
+
+            addresses += separator + EncodeDestination(entry.m_destination);
+            allocations += separator + ToString(entry.m_allocation.ToPercent());
+            descriptions += separator + entry.m_description;
+        } else {
+            if (!new_rules.empty()) {
+                new_separator = ",";
+            }
+
+            new_rules += new_separator
+                       + EncodeDestination(entry.m_destination) + ":"
+                       + (entry.m_is_remainder
+                          ? std::string("remaining")
+                          : ToString(entry.m_allocation.ToPercent()))
+                       + ":"
+                       + (entry.m_start_time != 0 ? ToString(entry.m_start_time) : std::string())
+                       + ":"
+                       + (entry.m_end_time != 0 ? ToString(entry.m_end_time) : std::string())
+                       + ":"
+                       + entry.m_description;
         }
-
-        addresses += separator + EncodeDestination(iter.second->m_destination);
-        allocations += separator + ToString(iter.second->m_allocation.ToPercent());
-        descriptions += separator + iter.second->m_description;
-
-        ++i;
     }
 
     settings.push_back(std::make_pair("sidestakeaddresses", addresses));
     settings.push_back(std::make_pair("sidestakeallocations", allocations));
     settings.push_back(std::make_pair("sidestakedescriptions", descriptions));
+
+    // Write the new key only when there is something to write, or when it exists in the
+    // settings (then a now-empty value clears it — the last new-feature rule was deleted).
+    // Writing it unconditionally would hand even feature-free wallets a key older versions
+    // carry but never see, breaking the byte-identical-upgrade requirement.
+    if (!new_rules.empty() || gArgs.IsArgSet("sidestakenewrules")) {
+        settings.push_back(std::make_pair("sidestakenewrules", new_rules));
+    }
 
     // Arm the flag before the write. updateRwSettings() emits RwSettingsUpdated
     // once, synchronously, after the write and any restore, so
