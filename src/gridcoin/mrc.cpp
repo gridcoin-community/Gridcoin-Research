@@ -12,11 +12,14 @@
 #include "gridcoin/beacon.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "primitives/block.h"
 #include "util.h"
 #include "wallet/wallet.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
+#include <map>
 
 using namespace GRC;
 
@@ -346,6 +349,77 @@ bool GRC::MRCEligibleForClaim(const CpidOption& claim_cpid, const MRC& mrc)
 bool GRC::MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDestination& address)
 {
     return paid_addresses.insert(address).second;
+}
+
+std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
+                                             const CTransaction& payout_tx,
+                                             unsigned int vout,
+                                             size_t tail_begin)
+{
+    if (vout < tail_begin || vout >= payout_tx.vout.size()) {
+        return std::nullopt; // outside the block's payout tail
+    }
+
+    const CScript& paid_to = payout_tx.vout[vout].scriptPubKey;
+
+    // The output's ordinal among the tail outputs carrying this same script:
+    // the k of the deterministic tie-break documented with the declaration.
+    size_t ordinal = 0;
+
+    for (size_t i = tail_begin; i < vout; ++i) {
+        if (payout_tx.vout[i].scriptPubKey == paid_to) {
+            ++ordinal;
+        }
+    }
+
+    // The block's MRC contracts that derive this payout script, keyed by
+    // CPID: a block carries one MRC per CPID by construction, so the map's
+    // order is the CPID order the tie-break pairs with. The derivation is
+    // the miner's, read from each contract's own record: the CPID's beacon
+    // active at the contract's last block.
+    std::map<Cpid, MRC> candidates;
+
+    for (const CTransaction& tx : block.vtx) {
+        for (const Contract& contract : tx.GetContracts()) {
+            if (contract.m_type != ContractType::MRC) {
+                continue;
+            }
+
+            const MRC mrc = contract.CopyPayloadAs<MRC>();
+
+            const CpidOption cpid = mrc.m_mining_id.TryCpid();
+
+            if (!cpid) {
+                continue;
+            }
+
+            const auto index_iter = mapBlockIndex.find(mrc.m_last_block_hash);
+
+            if (index_iter == mapBlockIndex.end()) {
+                continue; // anchored on no known block: no time to date by
+            }
+
+            const BeaconOption mrc_beacon =
+                GetBeaconRegistry().TryActive(*cpid, index_iter->second->nTime);
+
+            if (!mrc_beacon) {
+                continue; // no beacon then: the miner paid this one nothing
+            }
+
+            CScript script;
+            script.SetDestination(mrc_beacon->GetAddress());
+
+            if (script == paid_to) {
+                candidates.emplace(*cpid, mrc);
+            }
+        }
+    }
+
+    if (ordinal >= candidates.size()) {
+        return std::nullopt; // more outputs on this script than claims for it
+    }
+
+    return std::next(candidates.begin(), ordinal)->second;
 }
 
 bool GRC::BlockMayPayMRCs(const bool carries_superblock)

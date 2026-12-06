@@ -234,10 +234,13 @@ public:
 
     //! Resolve a payment row of the MRC history to its claim's fee split.
     //! \p txid is the staking transaction and \p vout the output index the
-    //! row's record carries: the block pays its claims from the outputs that
-    //! follow the sidestakes, in contract order, so the pair identifies the
-    //! claim exactly - the node takes the claim's CPID from the block index
-    //! context and answers with that contract's split. Found = false when the
+    //! row's record carries. A block pays its claims from a tail of the
+    //! staking transaction's outputs; which claim an output of that tail
+    //! pays is answered by payout destination, never by position into a list
+    //! and never by amount: the node re-derives each of the block's MRC
+    //! contracts' payout address from the contract's own CPID beacon and
+    //! matches it to the output (GRC::MRCClaimPaidByOutput holds the rule
+    //! and its deterministic same-address tie-break). Found = false when the
     //! transaction, its block, or the contract does not resolve (the caller
     //! shows N/A); the split exists for every MRC-paying block regardless of
     //! which wallet staked it.
