@@ -135,6 +135,7 @@ this table mirrors it.
 | `mempool_accept.py` | `sendrawtransaction` accept + double-spend rejection |
 | `rpc_net.py` | two-node `getconnectioncount`/`getpeerinfo` over an `addnode` link + block propagation; `disconnectnode` argument validation, disconnect by address and by nodeid, no block crosses while split, reconnect |
 | `p2p_disconnect_nodes_churn.py` | the framework helper `disconnect_nodes` returns when a peer arrives mid-wait (tests the helper, not daemon P2P behaviour) |
+| `p2p_disconnect_nodes_drop.py` | the framework helper `disconnect_nodes` returns when a link dropped between its dialed-id reads and the acceptor's inbound snapshot (tests the helper, not daemon P2P behaviour) |
 | `rpc_net_connman.py` | `addnode` add/remove and its already-added / not-added error codes, `getnodeaddresses`, `setban`/`listbanned`/`clearbanned` |
 | `rpc_changesettings.py` | `changesettings` with an empty value erases the setting rather than forcing an empty string, handing it back to the command line, config file or default; a side-stake allocation changed a second time is reloaded at its new value; GUI options (`lang`, `suppressnetworkgraph`) are refused as not node settings while an erase is still accepted and a node setting the GUI reads (`showorphans`) is still stored |
 | `feature_sidestake.py` | local sidestaking config + coinstake reward split |
