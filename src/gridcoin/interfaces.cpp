@@ -362,10 +362,24 @@ public:
         }
         const CBlockIndex* pindex = it->second;
 
-        CBlock block;
-        if (!ReadBlockFromDisk(block, pindex, Params().GetConsensus())) {
-            return split;
+        // A block's claims ask this lookup one output at a time (the seam
+        // answers one claim per call) and their staking transaction is the
+        // same one, so memoize the last block parsed by its hash: a batch of
+        // claims of a block reads that block from disk once. Block data is
+        // immutable per hash, so the memo needs no invalidation, and every
+        // access here runs under the cs_main hold taken above.
+        if (hashBlock != m_fees_memo_hash || !m_fees_memo_block) {
+            CBlock read_block;
+
+            if (!ReadBlockFromDisk(read_block, pindex, Params().GetConsensus())) {
+                return split;
+            }
+
+            m_fees_memo_block = std::move(read_block);
+            m_fees_memo_hash = hashBlock;
         }
+
+        const CBlock& block = *m_fees_memo_block;
 
         // Whether an output is an MRC payment at all keeps the wallet's own
         // count test: the payments are the block-index context count's worth
@@ -551,6 +565,12 @@ private:
         res.research_subsidy = mrc.m_research_subsidy;
         return res;
     }
+
+    //! getBlockMrcFees parse memo: the last block whose fees were resolved,
+    //! keyed by its hash (see the use in getBlockMrcFees). Read and written
+    //! only under cs_main, as every method of this class is.
+    uint256 m_fees_memo_hash;
+    std::optional<CBlock> m_fees_memo_block;
 
     CWallet* m_wallet;
     //! Whether the IPC connection this is served on has closed
