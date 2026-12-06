@@ -20,7 +20,16 @@ configured destination.
 That last assertion needs the regtest mining path to run SplitCoinStakeOutput,
 which it did not until issue #3229 -- generatetoaddress goes through
 TryMineRegtestBlock, and only StakeMiner used to call the splitter.
+
+The second half covers the local rule enhancements (issue #3622) through the
+sidestakenewrules key: a remainder ("all remaining") rule, a dated rule inside
+its window, and a dated rule whose window already ended. listsidestakes shows
+the new fields, and the coinstake shows the payout: the live rule takes 25%,
+the ended rule pays nothing, and the remainder receives the rest -- including
+the ended rule's share, which flows to it rather than staying home.
 """
+
+import time
 
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal
@@ -111,6 +120,77 @@ class SidestakeTest(GridcoinTestFramework):
                 stake_dest, stake_received)
         self.log.info("staking address %s received %s GRC (net of the staked principal)",
                       stake_dest, stake_received)
+
+
+        # ---------------------------------------------------------------
+        # New features (#3622): "all remaining" rule and per-rule date windows.
+        # ---------------------------------------------------------------
+        #
+        # Rules arrive through the -sidestakenewrules key with grammar
+        # address:allocation[:start[:end[:description]]].
+        # The live rule (25%) is inside its window; the dead rule's window ended an hour
+        # ago. The remainder rule receives everything the explicit rules leave, and per
+        # the accepted design the ended rule's share flows to it instead of staying home.
+        now = int(time.time())
+
+        rem_addr = node.getnewaddress()
+        rem_key = node.dumpprivkey(rem_addr)
+        live_addr = node.getnewaddress()
+        live_key = node.dumpprivkey(live_addr)
+        dead_addr = node.getnewaddress()
+        dead_key = node.dumpprivkey(dead_addr)
+
+        self.restart_node(0, extra_args=[
+            "-staking=0", "-connect=0", "-listen=0",
+            "-enablesidestaking=1",
+            "-sidestakenewrules={}:remaining:::charity drive,"
+            "{}:25:{}:{}:live drive,"
+            "{}:25::{}:expired drive".format(
+                rem_addr, live_addr, now - 3600, now + 3600, dead_addr, now - 3600),
+        ])
+        node = self.nodes[0]
+        node.importprivkey(rem_key, "remainder")
+        node.importprivkey(live_key, "live")
+        node.importprivkey(dead_key, "dead")
+
+        # --- listsidestakes surfaces the new fields ---
+        by_addr = {entry["address"]: entry for entry in node.listsidestakes()["sidestake_entries"]}
+
+        assert_equal(by_addr[rem_addr]["remainder"], True)
+        assert_equal(by_addr[live_addr]["remainder"], False)
+        assert_equal(by_addr[rem_addr]["window_status"], "unbounded")
+        assert_equal(by_addr[live_addr]["window_status"], "live")
+        assert_equal(by_addr[dead_addr]["window_status"], "ended")
+        assert_equal(by_addr[live_addr]["start_time"], now - 3600)
+        assert_equal(by_addr[live_addr]["end_time"], now + 3600)
+        assert_equal(by_addr[rem_addr]["start_time"], 0)
+        assert_equal(by_addr[dead_addr]["start_time"], 0)
+        assert "start_time_utc" not in by_addr[rem_addr]
+        assert "start_time_utc" in by_addr[live_addr]
+        self.log.info("listsidestakes shows remainder + window fields for the three new rules")
+
+        # --- the coinstake split follows the windows and the remainder ---
+        stake_addr2 = node.getnewaddress()
+        blocks = node.generatetoaddress(1, stake_addr2)
+        coinstake_txid = node.getblock(blocks[0])["tx"][1]
+        coinstake = node.getrawtransaction(coinstake_txid, 1)
+
+        def outs_to(addr):
+            return [o for o in coinstake["vout"]
+                    if o["n"] >= 2 and addr in o["scriptPubKey"].get("addresses", [])]
+
+        live_outs = outs_to(live_addr)
+        rem_outs = outs_to(rem_addr)
+        assert_equal(len(outs_to(dead_addr)), 0)  # out of window: no output at all
+        assert_equal(len(live_outs), 1)
+        assert_equal(len(rem_outs), 1)
+
+        # 10 GRC regtest reward: live takes 25% (2.5); the remainder receives the
+        # other 7.5, which includes the ended rule's share.
+        assert_equal(live_outs[0]["value"], 2.5)
+        assert_equal(rem_outs[0]["value"], 7.5)
+        self.log.info("coinstake %s: live %.1f GRC, remainder %.1f GRC, expired none",
+                      coinstake_txid, live_outs[0]["value"], rem_outs[0]["value"])
 
 
 if __name__ == "__main__":
