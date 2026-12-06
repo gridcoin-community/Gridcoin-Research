@@ -94,6 +94,14 @@ CTxMemPoolEntry MakeEntry(const CTransaction& tx)
     return CTxMemPoolEntry(tx, 0, 0, 0, ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION));
 }
 
+//! Wrap an MRC contract as a block carries it, as JudgeBlockPayingMRCs builds.
+CTransaction MakeMrcContractTx(const GRC::MRC& mrc)
+{
+    CMutableTransaction mtx;
+    mtx.vContracts.emplace_back(GRC::MakeContract<GRC::MRC>(3, GRC::ContractAction::ADD, mrc));
+    return CTransaction(mtx);
+}
+
 struct Setup {
     // First member: restores the tip globals, mock time and the arguments
     // this fixture forces, after the members below are gone. The destructor
@@ -1323,6 +1331,196 @@ BOOST_AUTO_TEST_CASE(a_block_that_carries_a_superblock_and_pays_an_mrc_is_refuse
 
     // A block version 15 block that carries no superblock pays the same MRC.
     BOOST_CHECK_EQUAL(JudgeBlockPayingMRCs({mrc}, 15, outputs), "");
+}
+
+// A block pays two claims whose transaction order differs from their CPID
+// order: each payout output resolves to its own claim. Pairing an output
+// with a position in either order would map one of the two outputs to the
+// other claim (the removed mapping paired the first tail output with the
+// contract whose transaction the block walk met first); the payout-script
+// match cannot.
+BOOST_AUTO_TEST_CASE(each_payout_output_resolves_to_its_own_claim_across_orderings)
+{
+    LOCK(cs_main);
+
+    // A second researcher on its own beacon key, so its claim pays at an
+    // address of its own.
+    CKey other_key;
+    other_key.MakeNewKey(false);
+
+    const GRC::Cpid other_cpid(InsecureRandBytes(16));
+    BOOST_REQUIRE(other_cpid != cpid);
+
+    const GRC::Contract other_beacon_contract = GRC::MakeContract<GRC::BeaconPayload>(
+        GRC::ContractAction::ADD, other_cpid, other_key.GetPubKey());
+
+    CMutableTransaction other_beacon_tx;
+    other_beacon_tx.nTime = pindexGenesisBlock->nTime;
+    other_beacon_tx.vContracts.push_back(other_beacon_contract);
+
+    GRC::GetBeaconRegistry().Add(
+        {other_beacon_contract, CTransaction(other_beacon_tx), pindexGenesisBlock});
+    GRC::GetBeaconRegistry().ActivatePending(
+        {other_key.GetPubKey().GetID()}, other_beacon_tx.nTime, uint256(), 0);
+
+    const GRC::BeaconOption other_beacon =
+        GRC::GetBeaconRegistry().TryActive(other_cpid, pindex->nTime);
+    BOOST_REQUIRE(other_beacon);
+    BOOST_REQUIRE(other_beacon->GetAddress() != beacon.GetAddress());
+    BOOST_REQUIRE(GRC::GetBeaconRegistry().TryActive(cpid, pindex->nTime));
+
+    // The miner emits the payouts in CPID order: first names the smaller
+    // CPID, last the greater. The block's transactions carry the contracts
+    // in the opposite order.
+    const bool fixture_is_first = cpid < other_cpid;
+    const GRC::Cpid& first_cpid = fixture_is_first ? cpid : other_cpid;
+    const GRC::Cpid& last_cpid = fixture_is_first ? other_cpid : cpid;
+
+    const auto signer_for = [&](const GRC::Cpid& target) -> CKey& {
+        return target == cpid ? key : other_key;
+    };
+
+    const auto make_mrc = [&](const GRC::Cpid& target, CKey& signer,
+                              CAmount subsidy, CAmount fee) {
+        GRC::MRC mrc(GRC::MRC::VersionForBlock(pindex->nHeight + 1));
+        mrc.m_mining_id = target;
+        mrc.m_client_version = "6.0.0.0";
+        mrc.m_last_block_hash = pindex->GetBlockHash();
+        mrc.m_research_subsidy = subsidy;
+        mrc.m_fee = fee;
+        BOOST_REQUIRE(mrc.Sign(signer));
+        return mrc;
+    };
+
+    const GRC::MRC first_mrc = make_mrc(first_cpid, signer_for(first_cpid), 1000, 100);
+    const GRC::MRC last_mrc = make_mrc(last_cpid, signer_for(last_cpid), 2000, 200);
+
+    CBlock block;
+    block.vtx.push_back(CTransaction(CMutableTransaction())); // coinbase
+    block.vtx.push_back(MakeMrcContractTx(last_mrc));  // transaction order:
+    block.vtx.push_back(MakeMrcContractTx(first_mrc)); // the greater CPID met
+
+    // Resolve the two payout scripts here. A helper lambda body is a
+    // fresh function for clang's thread safety analysis: it does not
+    // inherit this case's cs_main hold, so calling TryActive from one
+    // warns even though the lock is demonstrably held.
+    const GRC::BeaconOption first_beacon =
+        GRC::GetBeaconRegistry().TryActive(first_cpid, pindex->nTime);
+    BOOST_REQUIRE(first_beacon);
+
+    const GRC::BeaconOption last_beacon =
+        GRC::GetBeaconRegistry().TryActive(last_cpid, pindex->nTime);
+    BOOST_REQUIRE(last_beacon);
+
+    CScript first_script;
+    first_script.SetDestination(first_beacon->GetAddress());
+
+    CScript last_script;
+    last_script.SetDestination(last_beacon->GetAddress());
+
+    // The staking transaction: empty output, stake, foundation fee share,
+    // then the payouts in the miner's CPID order - first's then last's.
+    CMutableTransaction coinstake;
+    coinstake.vout.push_back(CTxOut());
+
+    CKey stake_key;
+    stake_key.MakeNewKey(false);
+    CScript stake_script;
+    stake_script.SetDestination(stake_key.GetPubKey().GetID());
+    coinstake.vout.emplace_back(100 * COIN, stake_script);
+    coinstake.vout.push_back(FoundationOutput(240));
+
+    const unsigned int first_vout = coinstake.vout.size();
+    coinstake.vout.emplace_back(900, first_script);
+    const unsigned int last_vout = coinstake.vout.size();
+    coinstake.vout.emplace_back(1800, last_script);
+
+    const CTransaction payout(coinstake);
+    BOOST_REQUIRE(first_vout + 1 == last_vout);
+
+    const size_t tail_begin = payout.vout.size() - 2;
+
+    const std::optional<GRC::MRC> resolved_first =
+        GRC::MRCClaimPaidByOutput(block, payout, first_vout, tail_begin);
+    BOOST_REQUIRE(resolved_first);
+    BOOST_REQUIRE(resolved_first->m_mining_id.TryCpid());
+    BOOST_CHECK(*resolved_first->m_mining_id.TryCpid() == first_cpid);
+    BOOST_CHECK_EQUAL(resolved_first->m_fee, CAmount(100));
+    BOOST_CHECK_EQUAL(resolved_first->m_research_subsidy, CAmount(1000));
+
+    const std::optional<GRC::MRC> resolved_last =
+        GRC::MRCClaimPaidByOutput(block, payout, last_vout, tail_begin);
+    BOOST_REQUIRE(resolved_last);
+    BOOST_REQUIRE(resolved_last->m_mining_id.TryCpid());
+    BOOST_CHECK(*resolved_last->m_mining_id.TryCpid() == last_cpid);
+    BOOST_CHECK_EQUAL(resolved_last->m_fee, CAmount(200));
+    BOOST_CHECK_EQUAL(resolved_last->m_research_subsidy, CAmount(2000));
+
+    // An output inside the staking transaction but outside the payout tail
+    // - the foundation's fee share here - is no claim payment at all.
+    BOOST_CHECK(!GRC::MRCClaimPaidByOutput(block, payout, 2, tail_begin));
+}
+
+// Two claims of one block paid at one address, which only history below
+// block version 15 can hold (MRCPaidAtNewAddress): the k-th output on the
+// address pairs with the k-th matching contract sorted by CPID. A
+// documented deterministic tie-break for a stable history answer, not an
+// ordering assumption about the block's transaction order or emission.
+BOOST_AUTO_TEST_CASE(claims_at_one_payout_address_pair_with_the_cpid_order_tie_break)
+{
+    LOCK(cs_main);
+
+    // The helper researcher carries the fixture's beacon key, so both claims
+    // pay at the fixture's beacon address.
+    const GRC::Cpid other_cpid = AddCpidWithFixtureKey();
+
+    const bool fixture_is_first = cpid < other_cpid;
+    const GRC::Cpid& first_cpid = fixture_is_first ? cpid : other_cpid;
+    const GRC::Cpid& last_cpid = fixture_is_first ? other_cpid : cpid;
+
+    const GRC::MRC first_mrc = SignedMRC(first_cpid, 1000, 100);
+    const GRC::MRC last_mrc = SignedMRC(last_cpid, 2000, 200);
+
+    CBlock block;
+    block.vtx.push_back(CTransaction(CMutableTransaction())); // coinbase
+    block.vtx.push_back(MakeMrcContractTx(last_mrc));  // transaction order
+    block.vtx.push_back(MakeMrcContractTx(first_mrc)); // again inverted
+
+    CMutableTransaction coinstake;
+    coinstake.vout.push_back(CTxOut());
+
+    CKey stake_key;
+    stake_key.MakeNewKey(false);
+    CScript stake_script;
+    stake_script.SetDestination(stake_key.GetPubKey().GetID());
+    coinstake.vout.emplace_back(100 * COIN, stake_script);
+
+    // Both payouts carry the one beacon script: the first tail output is
+    // assigned to the CPID-first contract, the second to the CPID-last one.
+    const unsigned int first_vout = coinstake.vout.size();
+    coinstake.vout.push_back(BeaconOutput(900));
+    const unsigned int last_vout = coinstake.vout.size();
+    coinstake.vout.push_back(BeaconOutput(1800));
+
+    const CTransaction payout(coinstake);
+
+    const size_t tail_begin = payout.vout.size() - 2;
+
+    const std::optional<GRC::MRC> resolved_first =
+        GRC::MRCClaimPaidByOutput(block, payout, first_vout, tail_begin);
+    BOOST_REQUIRE(resolved_first);
+    BOOST_REQUIRE(resolved_first->m_mining_id.TryCpid());
+    BOOST_CHECK(*resolved_first->m_mining_id.TryCpid() == first_cpid);
+    BOOST_CHECK_EQUAL(resolved_first->m_fee, CAmount(100));
+
+    const std::optional<GRC::MRC> resolved_last =
+        GRC::MRCClaimPaidByOutput(block, payout, last_vout, tail_begin);
+    BOOST_REQUIRE(resolved_last);
+    BOOST_REQUIRE(resolved_last->m_mining_id.TryCpid());
+    BOOST_CHECK(*resolved_last->m_mining_id.TryCpid() == last_cpid);
+    BOOST_CHECK_EQUAL(resolved_last->m_fee, CAmount(200));
+
+    GRC::Tally::RemoveAccount(other_cpid);
 }
 
 BOOST_AUTO_TEST_CASE(payout_seconds_count_down_the_zero_payout_interval)
