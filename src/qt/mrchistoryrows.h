@@ -43,9 +43,11 @@ struct MrcHistoryRowFees
 struct MrcHistoryRow
 {
     //! The staking transaction the record belongs to, and the output index
-    //! the record carries. Together they identify the claim exactly - by
-    //! position, never by amount - and are the key the page resolves this
-    //! row's fee split with (interfaces::MRC::getBlockMrcFees).
+    //! the record carries. Together they identify the claim exactly - the
+    //! node matches the output's payout destination against the payout
+    //! address the block's own MRC contracts derive, never a list position
+    //! and never an amount - and are the key the page resolves this row's
+    //! fee split with (interfaces::MRC::getBlockMrcFees).
     uint256 txid;
     unsigned int vout = 0;
 

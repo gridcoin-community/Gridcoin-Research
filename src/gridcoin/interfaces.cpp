@@ -367,26 +367,42 @@ public:
             return split;
         }
 
-        // The block pays its claims from the outputs that follow the
-        // sidestakes, one per contract, in contract order: exactly the
-        // position mapping the wallet uses to classify an output as an MRC
-        // payment (CWallet's generated-type classification). So the row's
-        // output index identifies the claim, and the block index carries that
-        // position's CPID - the lookup never touches amounts, which are not
-        // unique when a block pays several claims.
+        // Whether an output is an MRC payment at all keeps the wallet's own
+        // count test: the payments are the block-index context count's worth
+        // of trailing outputs of the staking transaction (CWallet's
+        // generated-type classification), the foundation fee output sitting
+        // among the outputs before them.
+        //
+        // Which claim one of those outputs pays is NOT read from the order of
+        // a list: the miner emits the payments iterating a map keyed by CPID,
+        // so the outputs follow CPID order, while the block index fills
+        // m_mrc_researchers walking the block's transactions, so that list
+        // follows transaction order. In a block that pays two or more claims
+        // those orders differ, and a position into either list can name the
+        // wrong claim; amounts are not unique either. The match instead
+        // re-derives, from each contract's own record, where that claim is
+        // paid - the address of its CPID's beacon active at the contract's
+        // last block, the same derivation the miner pays by
+        // (CreateMRCRewards) and block validation checks
+        // (BlockRewardRules::CheckMRCRewards) - and takes the contract that
+        // derives this output's script. Where two claims share one payout
+        // address (only possible below block version 15, whose validation
+        // refuses it: MRCPaidAtNewAddress), a documented deterministic
+        // tie-break pairs the k-th output on the address with the k-th
+        // matching contract sorted by CPID: a stable answer for history, not
+        // an ordering assumption about either list.
         const auto& contexts = pindex->m_mrc_researchers;
 
         if (contexts.empty() || vout < tx.vout.size() - contexts.size()) {
             return split; // not an MRC payment output
         }
 
-        const size_t position = vout - (tx.vout.size() - contexts.size());
+        const std::optional<GRC::MRC> paid = GRC::MRCClaimPaidByOutput(
+            block, tx, vout, tx.vout.size() - contexts.size());
 
-        if (position >= contexts.size()) {
-            return split; // defensive: the index is inside the outputs above
+        if (!paid) {
+            return split; // no contract of the block pays this output
         }
-
-        const GRC::Cpid& claim_cpid = contexts[position]->m_cpid;
 
         // The claim's fee splits into the foundation share
         // (FoundationSideStakeAllocation = 4/5, integer floor) and the staker
@@ -395,30 +411,13 @@ public:
         // RPC use (src/rpc/blockchain.cpp), applied to this one contract.
         const Fraction allocation = FoundationSideStakeAllocation();
 
-        for (const CTransaction& vtx : block.vtx) {
-            for (const GRC::Contract& contract : vtx.GetContracts()) {
-                if (contract.m_type != GRC::ContractType::MRC) {
-                    continue;
-                }
+        split.foundation_fees = paid->m_fee * allocation.GetNumerator()
+                                / allocation.GetDenominator();
+        split.staker_fees = paid->m_fee - split.foundation_fees;
+        split.net_paid_to_researchers = paid->m_research_subsidy - paid->m_fee;
+        split.found = true;
 
-                const GRC::MRC mrc = contract.CopyPayloadAs<GRC::MRC>();
-
-                const GRC::CpidOption cpid = mrc.m_mining_id.TryCpid();
-
-                if (!cpid || *cpid != claim_cpid) {
-                    continue;
-                }
-
-                split.foundation_fees = mrc.m_fee * allocation.GetNumerator()
-                                        / allocation.GetDenominator();
-                split.staker_fees = mrc.m_fee - split.foundation_fees;
-                split.net_paid_to_researchers = mrc.m_research_subsidy - mrc.m_fee;
-                split.found = true;
-                return split; // one MRC per CPID per block by construction
-            }
-        }
-
-        return split; // the contract did not resolve: the caller shows N/A
+        return split;
     }
 
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
