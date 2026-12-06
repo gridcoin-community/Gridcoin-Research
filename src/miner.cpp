@@ -243,8 +243,7 @@ bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtx
                 }
 
                 if (foundation_fee_fraction.IsNonZero()) {
-                    CAmount foundation_fee = mrc.m_fee * foundation_fee_fraction.GetNumerator()
-                                                       / foundation_fee_fraction.GetDenominator();
+                    CAmount foundation_fee = MRCFoundationFee(mrc.m_fee);
                     CAmount staker_fee = mrc.m_fee - foundation_fee;
 
                     // Accumulate the fees
@@ -433,8 +432,6 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
         std::vector<BlockCandidate> vecPriority;
         vecPriority.reserve(mempool.mapTx.size());
 
-        Fraction foundation_fee_fraction = FoundationSideStakeAllocation();
-
         for (const auto& [_, entry] : mempool.mapTx)
         {
             const CTransaction& tx = entry.GetTx();
@@ -612,8 +609,7 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
             if (!tx.vContracts.empty() && tx.vContracts[0].m_type == GRC::ContractType::MRC) {
                 const auto& mrc = *tx.vContracts[0].SharePayloadAs<GRC::MRC>();
 
-                total_fee += mrc.m_fee - mrc.m_fee * foundation_fee_fraction.GetNumerator()
-                                                   / foundation_fee_fraction.GetDenominator();
+                total_fee += mrc.m_fee - MRCFoundationFee(mrc.m_fee);
             }
             const FeeRate rate{total_fee, nTxSize};
 

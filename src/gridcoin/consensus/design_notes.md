@@ -77,9 +77,11 @@ hard-won domain knowledge and must be carried forward, not condensed away.
 Areas where the shared-spec pattern could be extended (each as its own
 incremental step, motivated by concrete need):
 
-- **Foundation MRC sidestake output**: the fee split output to the foundation
-  address is computed independently in `CreateMRCRewards` (miner) and
-  `CheckReward` (validator). Could become a shared spec entry.
+- **Foundation MRC sidestake output**: the amount is shared: the miner
+  (`CreateMRCRewards`) and the validator (`CheckMRCRewards`) both take the
+  foundation's share of each MRC fee from `MRCFoundationFee()` in
+  `validation.h`. The output's place in the coinstake and its address check
+  are still written separately in the miner and in `CheckReward`.
 - **MRC output layout**: the index arithmetic for mrc_start_index is replicated
   in both paths. A shared layout descriptor could eliminate this.
 - **Voluntary sidestake construction**: lower priority since voluntary

@@ -37,8 +37,11 @@
 #include <memory>
 
 #include <functional>
+#include <limits>
 #include <list>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -600,6 +603,42 @@ BOOST_AUTO_TEST_CASE(it_creates_valid_mrc_claims)
     // around this.
 }
 
+// The miner pays the foundation its share of an MRC's fee on the coinstake: for a fee of 28, 28 * 4 / 5 = 22.
+BOOST_AUTO_TEST_CASE(the_miner_pays_the_foundation_its_share_of_an_mrc_fee)
+{
+    CBlock block;
+    CMutableTransaction mtxCoinstake;
+    mtxCoinstake.vin.resize(1);
+    mtxCoinstake.vout.resize(2);
+    CMutableTransaction mtxCoinbase;
+    std::map<GRC::Cpid, std::pair<uint256, GRC::MRC>> mrc_map;
+    std::map<GRC::Cpid, uint256> mrc_tx_map;
+    CAmount reward{0};
+    uint32_t claim_contract_version = 2;
+    GRC::Claim claim;
+
+    account.m_accrual = 72;
+
+    LOCK2(cs_main, wallet->cs_wallet);
+
+    mrc_map[cpid] = {uint256{}, SignedMRC(72, 28)};
+
+    BOOST_REQUIRE(CreateMRCRewards(mtxCoinbase, mtxCoinstake, block, mrc_map, mrc_tx_map, reward,
+                                   claim_contract_version, claim, wallet));
+
+    const CScript foundation_script = FoundationOutput(0).scriptPubKey;
+
+    std::vector<CAmount> foundation_values;
+    for (const CTxOut& output : mtxCoinstake.vout) {
+        if (output.scriptPubKey == foundation_script) {
+            foundation_values.push_back(output.nValue);
+        }
+    }
+
+    BOOST_REQUIRE_EQUAL(foundation_values.size(), 1U);
+    BOOST_CHECK_EQUAL(foundation_values[0], 22);
+}
+
 // The node's GUI state cache quotes the MRC request page's figures on every tip
 // once synced, with a trial claim. For a researcher just paid, with nothing
 // accrued, the trial's "no positive research reward pending" is routine, and must
@@ -1134,6 +1173,82 @@ BOOST_AUTO_TEST_CASE(an_mrc_whose_fee_leaves_the_foundation_a_share_is_eligible)
 
         BOOST_CHECK(GRC::MRCEligibleForClaim(other_cpid, mrc));
         BOOST_CHECK(GRC::MRCEligibleForClaim(GRC::MiningId::ForNoncruncher().TryCpid(), mrc));
+    }
+}
+
+// MRCFoundationFee() is the foundation's share of an MRC fee as the block pays it: the fee times the foundation's
+// allocation of 4/5, truncated to whole Halfords, so the staker keeps the odd Halford. It gives the value of the
+// form fee * 4 / 5 for every fee from 0 to below 2^60, and it throws std::overflow_error from
+// fee / gcd(fee, 5) >= 2^60, where Fraction's overflow check refuses the product.
+BOOST_AUTO_TEST_CASE(mrc_foundation_fee_truncates_like_the_block_pays)
+{
+    const Fraction allocation = FoundationSideStakeAllocation();
+    BOOST_REQUIRE(allocation == Fraction(4, 5));
+
+    // floor(fee * 4 / 5) for a fee of zero or more, with no product that can overflow.
+    const auto oracle = [](const CAmount fee) { return fee / 5 * 4 + fee % 5 * 4 / 5; };
+
+    const CAmount two_to_60 = int64_t{1} << 60;
+
+    // The oracle's value, written out for the small fees.
+    const std::vector<std::pair<CAmount, CAmount>> written_out{
+        {0, 0}, {1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, 4}, {6, 4}, {9, 7}, {10, 8}, {11, 8}, {COIN / 100, 800000}};
+
+    for (const auto& [fee, share] : written_out) {
+        BOOST_TEST_CONTEXT("fee " << fee) {
+            BOOST_CHECK_EQUAL(oracle(fee), share);
+        }
+    }
+
+    // The fees the helper does not throw at: the small fees, fees around a coin and MAX_MONEY, the largest fee
+    // below 2^60 that is not a multiple of 5, and a multiple of 5 above 2^60. Four times each fits in an
+    // int64_t, so the form fee * 4 / 5 is defined at each.
+    std::vector<CAmount> fees;
+    for (const auto& row : written_out) {
+        fees.push_back(row.first);
+    }
+    for (const CAmount fee : {COIN, COIN + 1, MAX_MONEY - 1, MAX_MONEY, two_to_60 - 2, two_to_60 + 4}) {
+        fees.push_back(fee);
+    }
+
+    for (const CAmount fee : fees) {
+        BOOST_TEST_CONTEXT("fee " << fee) {
+            BOOST_CHECK_EQUAL(MRCFoundationFee(fee), oracle(fee));
+            BOOST_CHECK_EQUAL(MRCFoundationFee(fee), fee * allocation.GetNumerator() / allocation.GetDenominator());
+        }
+    }
+
+    // The largest multiple of 5 the helper does not throw at. Four times it does not fit in an int64_t.
+    const CAmount largest_multiple = 5 * (two_to_60 - 1);
+    BOOST_CHECK_EQUAL(MRCFoundationFee(largest_multiple), oracle(largest_multiple));
+
+    // The staker keeps the odd Halford.
+    for (const CAmount fee : {CAmount{1}, CAmount{2}, CAmount{3}, CAmount{4}}) {
+        BOOST_TEST_CONTEXT("fee " << fee) {
+            BOOST_CHECK_EQUAL(fee - MRCFoundationFee(fee), 1);
+        }
+    }
+
+    // From fee / gcd(fee, 5) >= 2^60 the helper throws: 2^60 and 2^60 + 1 are not multiples of 5, and
+    // 5 * 2^60 is.
+    for (const CAmount fee : {two_to_60, two_to_60 + 1, 5 * two_to_60}) {
+        BOOST_TEST_CONTEXT("fee " << fee) {
+            BOOST_CHECK_THROW(MRCFoundationFee(fee), std::overflow_error);
+        }
+    }
+
+    // Fraction refuses INT64_MIN as an operand, so the helper throws std::out_of_range there.
+    BOOST_CHECK_THROW(MRCFoundationFee(std::numeric_limits<CAmount>::min()), std::out_of_range);
+
+    // The helper's form with a zero allocation (a default-constructed GRC::Allocation is zero) gives zero, and does
+    // not throw at 2^60, where the helper does. The helper itself always takes FoundationSideStakeAllocation(), which
+    // the BOOST_REQUIRE above pins to 4/5, so this checks the form, not the helper. CreateMRCRewards and
+    // MRCLeavesFoundationShare branch on a zero allocation before they call the helper.
+    const GRC::Allocation zero_allocation;
+    for (const CAmount fee : {CAmount{0}, CAmount{1}, COIN, MAX_MONEY, two_to_60}) {
+        BOOST_TEST_CONTEXT("fee " << fee) {
+            BOOST_CHECK_EQUAL((zero_allocation * fee).ToCAmount(), 0);
+        }
     }
 }
 

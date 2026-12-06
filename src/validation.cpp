@@ -16,6 +16,7 @@
 #include "gridcoin/mrc.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "gridcoin/sidestake.h"
 #include "gridcoin/staking/chain_trust.h"
 #include "gridcoin/staking/reward.h"
 #include "gridcoin/voting/payloads.h"
@@ -897,6 +898,11 @@ Fraction FoundationSideStakeAllocation()
     // Note that the 4/5 (80%) for mainnet was approved by a validated poll,
     // id 651a3d7cbb797ee06bd8c2b17c415223d77bb296434866ddf437a42b6d1e9d89.
     return Fraction(4, 5);
+}
+
+CAmount MRCFoundationFee(CAmount mrc_fee)
+{
+    return (static_cast<GRC::Allocation>(FoundationSideStakeAllocation()) * mrc_fee).ToCAmount();
 }
 
 CTxDestination FoundationSideStakeAddress() {
