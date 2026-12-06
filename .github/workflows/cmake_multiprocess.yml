@@ -228,6 +228,9 @@ jobs:
           platforms: linux/arm/v7
 
       - name: Add ARMhf Architecture
+        # A stalled mirror fails this step at 15 minutes instead of holding the job
+        # until GitHub's 6 h default.
+        timeout-minutes: 15
         run: |
           ./contrib/devtools/ci-drop-unused-apt-sources.sh
           sudo dpkg --add-architecture armhf
@@ -237,8 +240,14 @@ jobs:
           # one) must match across architectures, so without this the install
           # fails with "held broken packages" on any runner outside the phase.
           echo 'APT::Get::Always-Include-Phased-Updates "true";' | sudo tee /etc/apt/apt.conf.d/99-phased-updates
-          sudo add-apt-repository -y universe
-          sudo add-apt-repository -y multiverse
+          # Without -n, add-apt-repository runs apt-get update itself. armhf is already
+          # a foreign architecture and the runner's sources are not yet limited to
+          # amd64, so that update asks the amd64 mirrors for armhf indexes they do not
+          # carry, and every request falls back through the runner's mirror list (up to
+          # 13 minutes per call, and once a hang until the job limit). The one update
+          # runs at the end of this step, after the sources are set.
+          sudo add-apt-repository -y -n universe
+          sudo add-apt-repository -y -n multiverse
           sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
           # The armhf sources come from Azure's ports mirror, like every amd64 pocket
           # above. Multi-Arch: same packages (mesa, krb5, ...) must be the identical
