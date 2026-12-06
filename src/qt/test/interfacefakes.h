@@ -105,6 +105,24 @@ public:
         return EditResult();
     }
 
+    interfaces::SideStakeEditResult setStartDate(const std::string& /*address*/,
+                                                 int64_t /*start_time*/) override
+    {
+        return EditResult();
+    }
+
+    interfaces::SideStakeEditResult setEndDate(const std::string& /*address*/,
+                                               int64_t /*end_time*/) override
+    {
+        return EditResult();
+    }
+
+    interfaces::SideStakeEditResult setRemainder(const std::string& /*address*/,
+                                                 bool /*is_remainder*/) override
+    {
+        return EditResult();
+    }
+
     // The subscription callbacks are dropped: these tests exercise the query and
     // command paths, not notification delivery. A model's notification slots
     // marshal onto the GUI thread via a queued QMetaObject::invokeMethod, so a
