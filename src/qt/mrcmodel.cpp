@@ -19,6 +19,7 @@
 #include <QMetaObject>
 #include <QtConcurrentRun>
 
+#include <algorithm>
 #include <exception>
 #include <limits>
 #include <map>
@@ -357,6 +358,18 @@ void MRCModel::startFeesBatch()
 
     std::vector<std::pair<uint256, unsigned int>> batch;
     batch.swap(m_fees_keys);
+
+    // A block's claims all pay from the one staking transaction, so sorting
+    // the batch by txid puts a block's claims back to back: the node's
+    // per-block parse memo then serves every claim of a block from its one
+    // disk read. (The seam answers one claim per call by design, so the
+    // batch still asks per claim; the grouping removes the repeated parses,
+    // not the questions.)
+    std::sort(batch.begin(), batch.end(),
+              [](const std::pair<uint256, unsigned int>& a,
+                 const std::pair<uint256, unsigned int>& b) {
+                  return a.first < b.first;
+              });
 
     // getBlockMrcFees takes cs_main and reads a block from disk in the core,
     // so the lookups run off the GUI thread - the same reason submitConfirmed
