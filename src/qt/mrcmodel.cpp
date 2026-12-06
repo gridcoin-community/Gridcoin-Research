@@ -381,6 +381,14 @@ void MRCModel::startFeesBatch()
         answers.reserve(batch.size());
 
         for (const auto& [txid, vout] : batch) {
+            // The destructor cannot cancel this batch; it bounds it: once
+            // shutdown begins, leave before the next lookup so the join
+            // waits for no more than the one in flight. The keys not looked
+            // up stay out of the cache, as any unresolved key does.
+            if (m_fees_shutdown.load()) {
+                break;
+            }
+
             interfaces::MRCBlockFees fees;
 
             try {
