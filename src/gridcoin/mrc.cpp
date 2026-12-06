@@ -105,14 +105,16 @@ std::optional<int64_t> GRC::MRCPaymentInterval(const GRC::CpidOption& cpid,
                                                int64_t last_reward_time,
                                                int64_t reference_time)
 {
-    // A researcher with a paid reward measures from it...
-    if (last_reward_time > 0) {
+    // A researcher with a paid reward measures from it. The test is the
+    // pre-helper one verbatim: the reward-time term answers for any nonzero
+    // time, the fallback stands for exactly zero.
+    if (last_reward_time != 0) {
         return reference_time - last_reward_time;
     }
 
-    // ... and one without falls back to the age of the active beacon, exactly
-    // as ComputeMRCFee does (the same rule, so display and consensus cannot
-    // answer with two different figures).
+    // A researcher with no paid reward falls back to the age of the active
+    // beacon, exactly as ComputeMRCFee does (the same rule, so display and
+    // consensus cannot answer with two different figures).
     if (cpid) {
         const BeaconOption beacon = GetBeaconRegistry().Try(*cpid);
 
