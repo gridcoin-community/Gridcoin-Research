@@ -532,6 +532,12 @@ void MRCPage::onWalletEvents(const std::vector<GRC::WalletEvent>& events)
 
 void MRCPage::clearHistoryRows()
 {
+    // A row deleted between press and release would leave its key behind -
+    // a freed object's address - and a later widget built at that address
+    // could inherit the stale press position. The map means nothing for
+    // widgets that are gone: clear it with them.
+    m_press_positions.clear();
+
     // Leave the trailing stretch in place: take it off, drop the row widgets
     // (deleteLater, because a rebuild can run while an entry's signal is on
     // the stack), then re-add it.
@@ -704,11 +710,15 @@ void MRCPage::rebuildHistory()
 
         // The headline is MRC money only: the payout credited on a Received
         // row; on a Paid row the staker share of this claim's fee (the
-        // payout left the wallet, the fee stayed with it), 0 until the split
-        // resolves; the record's net on a claim-request row. Never a stake
-        // or reward value.
+        // payout left the wallet, the fee stayed with it); the record's net
+        // on a claim-request row. Never a stake or reward value. A Paid row
+        // whose split has not resolved shows N/A like the fee lines, not a
+        // 0 the wallet never had.
         const QString header = type + QString(" ") + GUIUtil::dateTimeStr(row.time)
-                             + QString(": ") + BitcoinUnits::format(display_unit, row.headline);
+                             + QString(": ")
+                             + (row.headline_known
+                                    ? BitcoinUnits::format(display_unit, row.headline)
+                                    : tr("N/A"));
 
         addHistoryRow(header, address, fee_lines, row.txid);
     }

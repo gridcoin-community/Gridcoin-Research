@@ -12,6 +12,7 @@
 #include "gridcoin/beacon.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "interfaces/mrc.h"
 #include "primitives/block.h"
 #include "util.h"
 #include "wallet/wallet.h"

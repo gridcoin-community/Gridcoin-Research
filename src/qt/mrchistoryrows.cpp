@@ -56,7 +56,8 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
             // The split of THIS row's claim, keyed by the row's exact output
             // index. Until it resolves the page shows N/A fee lines; the
             // headline of a paid row is the staker's share of the claim's
-            // fee, so it waits on the split too (0 unresolved).
+            // fee, so it waits on the split too: a placeholder 0 with
+            // headline_known false, which the page renders as N/A.
             if (fees_for) {
                 row.fees = fees_for(record.hash, record.vout);
             }
@@ -64,6 +65,9 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
             row.headline = row.kind == MrcHistoryRowKind::Received
                 ? record.credit
                 : (row.fees ? row.fees->staker_fees : CAmount{0});
+
+            row.headline_known = row.kind != MrcHistoryRowKind::Paid
+                                 || row.fees.has_value();
         } else if (record.type == TransactionRecord::MRC) {
             row.kind = MrcHistoryRowKind::ClaimRequest;
             row.headline = record.credit + record.debit;
