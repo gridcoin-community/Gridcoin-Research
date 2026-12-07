@@ -151,7 +151,7 @@
      <item row="11" column="1">
       <widget class="QLabel" name="remainderHintLabel">
        <property name="text">
-        <string>Allocation is ignored: the rule takes whatever stake survives the other rules.</string>
+        <string>Allocation is ignored: this rule takes whatever stake survives the other rules. When a rule is skipped, its share flows here too; without a remainder rule it would have stayed in your stake.</string>
        </property>
        <property name="wordWrap">
         <bool>true</bool>
