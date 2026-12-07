@@ -353,6 +353,9 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
                 # stop cleanly is exactly the run whose reports are worth reading.
                 try:
                     self.stop_nodes()
+                except Exception:
+                    self.log.error("stop_nodes() failed during shutdown; failing the test")
+                    self.success = TestStatus.FAILED
                 finally:
                     self._check_lock_order_reports()
         else:
