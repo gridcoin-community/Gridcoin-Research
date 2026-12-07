@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 
+class AddressTableModel;
 class OptionsModel;
 class SideStakeTablePriv;
 
@@ -44,7 +45,8 @@ public:
         // bookkeeping and existing call sites index these values.
         Remainder,
         StartDate,
-        EndDate
+        EndDate,
+        Label
     };
 
     static constexpr std::initializer_list<ColumnIndex> all_ColumnIndex = {Address,
@@ -53,7 +55,8 @@ public:
                                                                            Status,
                                                                            Remainder,
                                                                            StartDate,
-                                                                           EndDate};
+                                                                           EndDate,
+                                                                           Label};
 
     /** Return status of edit/insert operation */
     enum EditStatus {
@@ -101,11 +104,25 @@ public:
     //! out-of-range row.
     bool isMandatory(int row) const;
 
+    //! The wallet's address table model, wired by BitcoinGUI when a wallet
+    //! Label column. Labels live in the address book, so the column reads
+    //! through this model and writes a label through its setData (issue #3622:
+    //! labels from the model the GUI already holds, never a wallet call per
+    //! row on the GUI thread). Null until a wallet is attached; the column
+    //! renders empty and refuses edits until then.
+    void setAddressTableModel(AddressTableModel* address_table_model);
+
 public Q_SLOTS:
     void refresh();
 
 private:
     QStringList m_columns;
+    //! Non-owning. BitcoinGUI sets it when a wallet attaches and clears it
+    //! on wallet detach.
+    AddressTableModel* m_address_table_model = nullptr;
+    //! The dataChanged connection keeping the Label column in step with
+    //! address book edits; replaced on re-attach, dropped on detach.
+    QMetaObject::Connection m_address_book_connection;
     std::unique_ptr<SideStakeTablePriv> m_priv;
     EditStatus m_edit_status;
 

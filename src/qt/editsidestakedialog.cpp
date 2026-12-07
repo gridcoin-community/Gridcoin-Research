@@ -53,8 +53,13 @@ EditSideStakeDialog::EditSideStakeDialog(Mode mode, QWidget* parent)
 
     // A checked remainder rule ignores the allocation field: the node stores no
     // percentage for one and refuses setAllocation on it.
+    // The hint (allocation ignored, and the skipped-share direction change)
+    // speaks only for a remainder rule: shown while it is checked, and a
+    // loaded remainder rule reaches the same state through setChecked below.
+    ui->remainderHintLabel->setVisible(false);
     connect(ui->remainderCheckBox, &QCheckBox::toggled, this, [this](bool checked) {
         ui->allocationLineEdit->setEnabled(!checked);
+        ui->remainderHintLabel->setVisible(checked);
     });
 
     connect(ui->startDateEdit, &QDateTimeEdit::dateTimeChanged, this, &EditSideStakeDialog::updateStartUtcEcho);

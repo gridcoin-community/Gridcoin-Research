@@ -81,7 +81,7 @@ void SideStakeModelTests::emptyUntilRefresh()
     // and final chain params are not ready at construction), so it starts empty
     // and has not touched the interface.
     QCOMPARE(model.rowCount(QModelIndex()), 0);
-    QCOMPARE(model.columnCount(QModelIndex()), 7);
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
     QCOMPARE(fake.m_entries_calls, 0);
 }
 
@@ -207,7 +207,7 @@ void SideStakeModelTests::windowColumnsDisplay()
     SideStakeTableModel model(fake);
     model.refresh();
 
-    QCOMPARE(model.columnCount(QModelIndex()), 7);
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
 
     // A remainder rule prints what it does, not its (absent) percentage, and
     // the Remainder column says "yes"; an ordinary row leaves the cell blank.
@@ -360,4 +360,32 @@ void SideStakeModelTests::sortWindowColumnsUsesRawValues()
     // ascending.
     model.sort(SideStakeTableModel::Remainder, Qt::AscendingOrder);
     QCOMPARE(CellDisplay(model, 2, SideStakeTableModel::Address).toString(), QString("openAddr"));
+}
+
+void SideStakeModelTests::labelColumnWithoutAddressModel()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeEntry("addr1", 10.0, "d", "Active", false));
+    fake.m_snapshot.entries.push_back(MakeEntry("fndAddr", 0.0, "mandatory", "Active", true));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    // The Label column sits at the end and is named (issue #3622).
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
+    QCOMPARE(model.headerData(SideStakeTableModel::Label, Qt::Horizontal, Qt::DisplayRole).toString(),
+             QString("Label"));
+
+    // No wallet means no address table model wired: the cell renders blank,
+    // and the edit refuses itself instead of reaching for a wallet.
+    const QModelIndex cell = model.index(0, SideStakeTableModel::Label, QModelIndex());
+    QVERIFY(model.data(cell, Qt::DisplayRole).toString().isEmpty());
+    QVERIFY(model.flags(cell) & Qt::ItemIsEditable);
+    QVERIFY(!model.setData(cell, QVariant(QString("charity")), Qt::EditRole));
+
+    // A mandatory row renders the label too (labels belong to the address
+    // book, not to the rule) but stays read-only like every other of its
+    // columns.
+    const QModelIndex mandatory = model.index(1, SideStakeTableModel::Label, QModelIndex());
+    QVERIFY(!(model.flags(mandatory) & Qt::ItemIsEditable));
 }

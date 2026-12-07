@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
 #include <qt/sidestaketablemodel.h>
+#include <qt/addresstablemodel.h>
 #include <qt/optionsmodel.h>
 
 #include <interfaces/handler.h>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -23,9 +25,11 @@ namespace {
 class SideStakeLessThan
 {
 public:
-    SideStakeLessThan(int column, Qt::SortOrder order)
+    SideStakeLessThan(int column, Qt::SortOrder order,
+                      std::function<QString(const QString&)> label_lookup = {})
         : m_column(column)
         , m_order(order)
+        , m_label_lookup(std::move(label_lookup))
     {}
 
     bool operator()(const interfaces::SideStakeEntry& left,
@@ -53,6 +57,19 @@ public:
             return pLeft->start_time < pRight->start_time;
         case SideStakeTableModel::EndDate:
             return pLeft->end_time < pRight->end_time;
+        case SideStakeTableModel::Label:
+        {
+            // Labels live in the address book, so the sort resolves the
+            // same text the cells render; with no wallet attached every
+            // label is empty and the stable sort keeps the prior order.
+            const QString left_label = m_label_lookup
+                ? m_label_lookup(QString::fromStdString(pLeft->address))
+                : QString();
+            const QString right_label = m_label_lookup
+                ? m_label_lookup(QString::fromStdString(pRight->address))
+                : QString();
+            return left_label < right_label;
+        }
         } // no default case, so the compiler can warn about missing cases
 
         assert(false);
@@ -62,6 +79,7 @@ public:
 private:
     int m_column;
     Qt::SortOrder m_order;
+    std::function<QString(const QString&)> m_label_lookup;
 };
 
 //! Map the interface edit status onto the model's public EditStatus enum
@@ -122,6 +140,7 @@ public:
     std::vector<interfaces::SideStakeEntry> m_cached_sidestakes;
     int m_sort_column{-1};
     Qt::SortOrder m_sort_order{Qt::AscendingOrder};
+    std::function<QString(const QString&)> m_label_lookup;
 
     void setEntries(std::vector<interfaces::SideStakeEntry> entries)
     {
@@ -133,7 +152,8 @@ public:
     {
         if (m_sort_column >= 0) {
             std::stable_sort(m_cached_sidestakes.begin(), m_cached_sidestakes.end(),
-                             SideStakeLessThan(m_sort_column, m_sort_order));
+                             SideStakeLessThan(m_sort_column, m_sort_order,
+                                                 m_label_lookup));
         }
     }
 
@@ -165,7 +185,8 @@ SideStakeTableModel::SideStakeTableModel(interfaces::SideStakeManager& sidestake
               << tr("Status")
               << tr("Remainder")
               << tr("Start Date")
-              << tr("End Date");
+              << tr("End Date")
+              << tr("Label");
     m_priv.reset(new SideStakeTablePriv());
 
     subscribeToCoreSignals();
@@ -185,6 +206,41 @@ SideStakeTableModel::SideStakeTableModel(interfaces::SideStakeManager& sidestake
 SideStakeTableModel::~SideStakeTableModel()
 {
     unsubscribeFromCoreSignals();
+}
+
+void SideStakeTableModel::setAddressTableModel(AddressTableModel* address_table_model)
+{
+    // Replace any previous attachment: the old wallet's address model dies
+    // with the wallet, and its signal must not stay connected here.
+    if (m_address_book_connection) {
+        disconnect(m_address_book_connection);
+        m_address_book_connection = QMetaObject::Connection();
+    }
+
+    m_address_table_model = address_table_model;
+
+    // The Label column's sort resolves through the same read the cells
+    // use, and clears with the wallet.
+    m_priv->m_label_lookup = address_table_model
+        ? [this](const QString &address) -> QString {
+              return m_address_table_model
+                  ? m_address_table_model->labelForAddress(address)
+                  : QString();
+          }
+        : std::function<QString(const QString&)>();
+
+    if (address_table_model) {
+        // An address book edit repaints the Label column; the cells read the
+        // label live, so only the view's update needs firing.
+        m_address_book_connection = connect(
+            address_table_model, &QAbstractItemModel::dataChanged, this, [this] {
+                if (m_address_table_model && m_priv->size() > 0) {
+                    emit dataChanged(index(0, Label, QModelIndex()),
+                                     index(m_priv->size() - 1, Label, QModelIndex()),
+                                     {Qt::DisplayRole});
+                }
+            });
+    }
 }
 
 int SideStakeTableModel::rowCount(const QModelIndex &parent) const
@@ -236,6 +292,13 @@ QVariant SideStakeTableModel::data(const QModelIndex &index, int role) const
             return rec->start_time != 0 ? FormatLocalDateTime(rec->start_time) : QString();
         case EndDate:
             return rec->end_time != 0 ? FormatLocalDateTime(rec->end_time) : QString();
+        case Label:
+            // The label is the address book's, read through the wallet's
+            // address table model. An empty string (no label yet, or no
+            // wallet attached) renders blank, like the optional date columns.
+            return m_address_table_model
+                ? m_address_table_model->labelForAddress(QString::fromStdString(rec->address))
+                : QString();
         } // no default case, so the compiler can warn about missing cases
         assert(false);
     } else if (role == Qt::EditRole) {
@@ -254,6 +317,10 @@ QVariant SideStakeTableModel::data(const QModelIndex &index, int role) const
             return QVariant(static_cast<qint64>(rec->start_time));
         case EndDate:
             return QVariant(static_cast<qint64>(rec->end_time));
+        case Label:
+            return m_address_table_model
+                ? m_address_table_model->labelForAddress(QString::fromStdString(rec->address))
+                : QString();
         } // no default case, so the compiler can warn about missing cases
     } else if (role == Qt::ToolTipRole) {
         // The other half of the dual-time presentation: the cell shows local
@@ -356,6 +423,31 @@ bool SideStakeTableModel::setData(const QModelIndex &index, const QVariant &valu
     case Status:
         // Status is not editable
         return false;
+    case Label:
+    {
+        // The rule never stores a label: one source of truth (issue #3622).
+        // Write through the wallet's address table model, which owns the
+        // address book's edit path, and repaint this cell from its new value.
+        if (!m_address_table_model) {
+            return false;
+        }
+
+        const QString rule_address = QString::fromStdString(address);
+
+        if (m_address_table_model->lookupAddress(rule_address) >= 0) {
+            const QModelIndex label_index =
+                m_address_table_model->index(m_address_table_model->lookupAddress(rule_address),
+                                             AddressTableModel::Label, QModelIndex());
+            if (!m_address_table_model->setData(label_index, value, Qt::EditRole)) {
+                return false;
+            }
+        } else if (m_address_table_model->addRow(AddressTableModel::Send, value.toString(), rule_address).isEmpty()) {
+            return false;
+        }
+
+        emit dataChanged(index, index, {Qt::DisplayRole});
+        return true;
+    }
     case Remainder:
     {
         const interfaces::SideStakeEditResult result = RunEdit(m_options_model, [&] {
@@ -433,7 +525,8 @@ Qt::ItemFlags SideStakeTableModel::flags(const QModelIndex &index) const
 
     Qt::ItemFlags retval = Qt::ItemIsSelectable | Qt::ItemIsEnabled;
 
-    if (!rec->is_mandatory && (index.column() == Allocation || index.column() == Description)) {
+    if (!rec->is_mandatory &&
+        (index.column() == Allocation || index.column() == Description || index.column() == Label)) {
         retval |= Qt::ItemIsEditable;
     }
 
