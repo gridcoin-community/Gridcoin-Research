@@ -188,8 +188,8 @@ all follow (later PRs reference it). The concrete changes the model implies:
 - `Scrapers()` and `ProtocolEntries()` currently return `const ScraperMap&` /
   `const ProtocolEntryMap&` — references into `cs_lock`-guarded members. They
   must return **by value** (a snapshot built under `cs_lock`). The legacy
-  getters (`GetScrapersLegacy*`, `GetProtocolEntriesLegacy*`) already return by
-  value and are safe.
+  scraper getters (`GetScrapersLegacy*`) already return by value and are safe.
+  The protocol registry's legacy getters have since been removed.
 - Members of the three pattern-(b) registries become `GUARDED_BY(cs_lock)`;
   BeaconRegistry's become `GUARDED_BY(cs_main)` and its dead `cs_lock` is
   removed.

@@ -138,15 +138,6 @@ public:
     std::string StatusToString(const ProtocolEntryStatus& status, const bool& translated = true) const;
 
     //!
-    //! \brief A shim method to cross-wire this into the existing scraper code
-    //! for compatibility purposes until the scraper code can be upgraded to use the
-    //! native structures here.
-    //!
-    //! \return \c AppCacheEntryExt consisting of value, timestamp, and deleted boolean.
-    //!
-    AppCacheEntryExt GetLegacyProtocolEntry();
-
-    //!
     //! \brief Comparison operator overload used in the unit test harness.
     //!
     //! \param b The right hand side protocol entry to compare for equality.
@@ -497,32 +488,6 @@ public:
     //! without holding any lock. See doc/contract_registry_locking_design.md.
     //!
     ProtocolEntryMap ProtocolEntries() const;
-
-    //!
-    //! \brief A shim method to cross-wire this into the existing scraper code
-    //! for compatibility purposes until the scraper code can be upgraded to use the
-    //! native structures here. Does NOT include deleted entries (entries with a status of
-    //! ProtocolEntryStatus::DELETED).
-    //!
-    //! \return \c AppCacheEntrySection consisting of key (address string) and
-    //! { value, timestamp }.
-    //!
-    const AppCacheSection GetProtocolEntriesLegacy() const;
-
-    //!
-    //! \brief A shim method to cross-wire this into the existing scraper code
-    //! for compatibility purposes until the scraper code can be upgraded to use the
-    //! native structures here.
-    //!
-    //! \param authorized_only Boolean that if true requires that results include only those
-    //! protocol entries that are ACTIVE.
-    //!
-    //! \return \c AppCacheEntrySectionExt consisting of key string and
-    //! { value, timestamp, deleted }.
-    //!
-    const AppCacheSectionExt GetProtocolEntriesLegacyExt(const bool& active_only = false) const;
-
-    const AppCacheEntry GetProtocolEntryByKeyLegacy(std::string key) const;
 
     //!
     //! \brief Get the current protocol entry for the specified key string.

@@ -175,6 +175,13 @@ uint32_t StoredProtocolDBVersion()
     return version;
 }
 
+//! The value of the active protocol entry for key, or an empty string when there is none.
+std::string ActiveValue(const std::string& key)
+{
+    const GRC::ProtocolEntryOption entry = GRC::GetProtocolRegistry().TryActive(key);
+
+    return entry ? entry->m_value : std::string {};
+}
 } // anonymous namespace
 
 // Symmetric reset: the cases reset the registry on entry only.
@@ -186,10 +193,10 @@ BOOST_AUTO_TEST_SUITE(protocol_tests, *boost::unit_test::fixture<grc_test::Regis
 BOOST_AUTO_TEST_CASE(protocol_WrittenCacheShouldBeReadable)
 {
     AddProtocolEntry(1, "key", "hello", 1, 123456789, true);
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key").value == "hello");
+    BOOST_CHECK(ActiveValue("key") == "hello");
 
     AddProtocolEntry(2, "key", "no hello", 2, 123456790, false);
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key").value == "no hello");
+    BOOST_CHECK(ActiveValue("key") == "no hello");
 }
 
 BOOST_AUTO_TEST_CASE(protocol_ClearCacheShouldClearEntireSection)
@@ -197,13 +204,13 @@ BOOST_AUTO_TEST_CASE(protocol_ClearCacheShouldClearEntireSection)
     AddProtocolEntry(1, "key1", "hello", 1, 123456789, true);
     AddProtocolEntry(2, "key2", "no hello", 2, 123456790, false);
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key1").value == "hello");
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value == "no hello");
+    BOOST_CHECK(ActiveValue("key1") == "hello");
+    BOOST_CHECK(ActiveValue("key2") == "no hello");
 
     GRC::GetProtocolRegistry().Reset();
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key1").value.empty() == true);
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value.empty() == true);
+    BOOST_CHECK(ActiveValue("key1").empty() == true);
+    BOOST_CHECK(ActiveValue("key2").empty() == true);
 
 }
 
@@ -212,14 +219,14 @@ BOOST_AUTO_TEST_CASE(protocol_DeletingEntriesShouldSuppressActiveKeyValues)
     AddProtocolEntry(1, "key1", "hello", 1, 123456789, true);
     AddProtocolEntry(2, "key2", "no hello", 2, 123456790, false);
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key1").value == "hello");
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value == "no hello");
+    BOOST_CHECK(ActiveValue("key1") == "hello");
+    BOOST_CHECK(ActiveValue("key2") == "no hello");
 
     DeleteProtocolEntry(1, "key1", "hello", 1, 123456791, false);
     DeleteProtocolEntry(2, "key2", "no hello", 2, 123456792, false);
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key1").value.empty() == true);
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value.empty() == true);
+    BOOST_CHECK(ActiveValue("key1").empty() == true);
+    BOOST_CHECK(ActiveValue("key2").empty() == true);
 }
 
 BOOST_AUTO_TEST_CASE(protocol_DeletingEntryShouldSuppressReversionShouldRestore)
@@ -250,7 +257,7 @@ BOOST_AUTO_TEST_CASE(protocol_DeletingEntryShouldSuppressReversionShouldRestore)
 
     GRC::GetProtocolRegistry().Add(ctx);
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value.empty() == true);
+    BOOST_CHECK(ActiveValue("key2").empty() == true);
 
     GRC::ProtocolEntryOption active_entry = GRC::GetProtocolRegistry().TryActive("key2");
 
@@ -267,7 +274,7 @@ BOOST_AUTO_TEST_CASE(protocol_DeletingEntryShouldSuppressReversionShouldRestore)
     GRC::GetProtocolRegistry().Revert(ctx);
     GRC::GetProtocolRegistry().SetDBHeight(db_height);
 
-    BOOST_CHECK(GRC::GetProtocolRegistry().GetProtocolEntryByKeyLegacy("key2").value == "fi");
+    BOOST_CHECK(ActiveValue("key2") == "fi");
 
     GRC::ProtocolEntryOption resurrected_entry = GRC::GetProtocolRegistry().Try("key2");
 
