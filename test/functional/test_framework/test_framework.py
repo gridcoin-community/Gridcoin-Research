@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
+from unittest import mock
 
 from .authproxy import JSONRPCException
 from . import coverage
@@ -353,6 +355,9 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
                 # stop cleanly is exactly the run whose reports are worth reading.
                 try:
                     self.stop_nodes()
+                except Exception:
+                    self.log.exception("stop_nodes() failed during shutdown")
+                    self.success = TestStatus.FAILED
                 finally:
                     self._check_lock_order_reports()
         else:
@@ -1296,3 +1301,65 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
     def is_zmq_compiled(self):
         """Checks whether the zmq module was compiled."""
         return self.config["components"].getboolean("ENABLE_ZMQ")
+
+
+class TestGridcoinTestFramework(unittest.TestCase):
+    """Regression tests for GridcoinTestFramework.shutdown() stop_nodes() handling."""
+
+    def _make_framework(self, tmpdir, nodes, success=TestStatus.PASSED):
+        fw = GridcoinTestFramework.__new__(GridcoinTestFramework)
+        fw.options = argparse.Namespace(
+            pdbonfailure=False,
+            noshutdown=False,
+            nocleanup=False,
+            perf=False,
+            tmpdir=tmpdir,
+        )
+        logger = logging.getLogger("TestFramework.unit.{}".format(id(fw)))
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        fw.log = logger
+        fw.network_thread = None
+        fw.nodes = list(nodes)
+        fw.config = {"environment": {"PACKAGE_BUGREPORT": "https://example.invalid"}}
+        fw.success = success
+        return fw
+
+    def _make_node(self, tmpdir, index, stop_error=None, wait_error=None):
+        node = mock.Mock()
+        node.index = index
+        node.debug_log_path = os.path.join(tmpdir, "node{}.log".format(index))
+        if stop_error is not None:
+            node.stop_node.side_effect = stop_error
+        if wait_error is not None:
+            node.wait_until_stopped.side_effect = wait_error
+        return node
+
+    def _assert_shutdown_reports_stop_failure(self, stop_error=None, wait_error=None):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node = self._make_node(tmpdir, 0, stop_error=stop_error, wait_error=wait_error)
+            fw = self._make_framework(tmpdir, [node])
+            with mock.patch.object(fw, "_check_lock_order_reports", wraps=fw._check_lock_order_reports) as check_lock_order:
+                with self.assertLogs(fw.log, level="ERROR") as logs:
+                    exit_code = fw.shutdown()
+
+            self.assertEqual(exit_code, TEST_EXIT_FAILED)
+            self.assertEqual(fw.success, TestStatus.FAILED)
+            check_lock_order.assert_called_once_with()
+            node.stop_node.assert_called_once_with(wait=0)
+            node.wait_until_stopped.assert_called_once_with()
+            log_text = "\n".join(logs.output)
+            self.assertIn("stop_nodes() failed during shutdown", log_text)
+            self.assertIn("Test failed. Test logging available at", log_text)
+            self.assertEqual(fw.nodes, [])
+            self.assertTrue(os.path.isdir(tmpdir))
+
+    def test_shutdown_catches_stop_node_exception(self):
+        self._assert_shutdown_reports_stop_failure(
+            stop_error=ConnectionError("no RPC connection"),
+        )
+
+    def test_shutdown_catches_wait_until_stopped_exception(self):
+        self._assert_shutdown_reports_stop_failure(
+            wait_error=AssertionError("Node returned non-zero exit code (1) when stopping"),
+        )

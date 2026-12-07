@@ -83,6 +83,7 @@ TEST_FRAMEWORK_MODULES = [
     "util",
     "test_node",
     "port_window",
+    "test_framework",
 ]
 
 EXTENDED_SCRIPTS = [
