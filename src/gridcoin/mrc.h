@@ -17,6 +17,7 @@
 #include <optional>
 #include <stdexcept>
 
+class CBlock;
 class CPubKey;
 class CWallet;
 extern CCriticalSection cs_main;
@@ -393,6 +394,61 @@ void CreateMRC(CBlockIndex* pindex, MRC& mrc, CAmount &nReward, CAmount &fee, CW
 //! confirmed_fee and receives no less than confirmed_net (the reward less the fee).
 //!
 bool MRCTermsHold(CAmount fee_now, CAmount reward_now, CAmount confirmed_fee, CAmount confirmed_net);
+
+//!
+//! \brief Find the block's claim that one of its payout outputs pays.
+//!
+//! The match is by payout destination, never by position into a list and
+//! never by amount. The miner emits a block's claim payments iterating a map
+//! keyed by CPID, so the outputs follow CPID order, while the block index
+//! fills m_mrc_researchers walking the block's transactions, so that list
+//! follows transaction order: in a block paying two or more claims the two
+//! orders differ, and a position into either list can name the wrong claim.
+//! Amounts are not unique either. What does identify an output is where the
+//! payout goes: a claim is paid at the address of its CPID's beacon active
+//! at the claim's last block - the same derivation the miner pays by
+//! (CreateMRCRewards) and block validation checks (BlockRewardRules::
+//! CheckMRCRewards) - so the block contract that derives the output's
+//! script is the claim that output pays.
+//!
+//! Two claims of one block may share a payout address only below block
+//! version 15, whose validation refuses it (MRCPaidAtNewAddress). Those rows
+//! resolve through a documented deterministic tie-break: the k-th output on
+//! the address pairs with the k-th matching contract sorted by CPID. The
+//! tie-break gives history a stable answer; it is not an assumption about
+//! the order of the block's transactions, the miner's emission, or the
+//! block-index contexts.
+//!
+//! The registry stores only each CPID's CURRENT beacon, so a payout a
+//! researcher received before renewing to a fresh address derives from
+//! nothing any more: no contract of its block matches it, and matching
+//! alone would leave the historical row unresolved. There alone the
+//! resolution falls back to the miner's rule, replayable from the block
+//! without beacon state: the payments emit iterating a map keyed by
+//! CPID, so tail output k pays the block's k-th contract sorted by CPID.
+//! The fallback applies only when no contract derives the script and
+//! the block's contract count equals the tail's length; the row stays
+//! unresolved rather than guessed when they disagree.
+//!
+//! \param block      The block whose MRC contracts are the candidates.
+//! \param payout_tx  The transaction carrying the payout output (a block's
+//!                   claims pay from its staking transaction).
+//! \param vout       The output index to identify.
+//! \param tail_begin The first output index of the block's payout tail: the
+//!                   caller's test for "is this an MRC payment output at
+//!                   all", the block-index context count's worth of trailing
+//!                   outputs, as the wallet's classification counts them.
+//!
+//! \return The contract the output pays, or none when the output lies
+//! outside the tail, when neither the payout-script match nor the
+//! fallback names a contract, or when the tie-break ordinal has no
+//! contract left.
+//!
+std::optional<MRC> MRCClaimPaidByOutput(const CBlock& block,
+                                        const CTransaction& payout_tx,
+                                        unsigned int vout,
+                                        size_t tail_begin)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //!
 //! \brief The MRC request page's state at the chain tip, read in one cs_main hold:
