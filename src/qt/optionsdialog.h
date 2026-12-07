@@ -120,7 +120,8 @@ private:
         STATUS_COLUMN_WIDTH = 50,
         REMAINDER_COLUMN_WIDTH = 60,
         START_DATE_COLUMN_WIDTH = 110,
-        END_DATE_COLUMN_WIDTH = 110
+        END_DATE_COLUMN_WIDTH = 110,
+        LABEL_COLUMN_WIDTH = 140
     };
 
 private slots:
