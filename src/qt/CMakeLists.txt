@@ -59,8 +59,11 @@ add_library(gridcoinqt STATIC
     guiutil.cpp
     intro.cpp
     monitoreddatamapper.cpp
+    mrchistoryrows.cpp
     mrcmodel.cpp
     mrcrequestpage.cpp
+    mrcpage.cpp
+    mrctabpage.cpp
     noresult.cpp
     notificator.cpp
     optionsdialog.cpp

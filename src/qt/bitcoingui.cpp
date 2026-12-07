@@ -16,6 +16,7 @@
 
 #include "diagnosticsdialog.h"
 #include "receivecoinspage.h"
+#include "qt/mrctabpage.h"
 #include "sendcoinsdialog.h"
 #include "favoritespage.h"
 #include "signverifymessagedialog.h"
@@ -203,6 +204,7 @@ BitcoinGUI::BitcoinGUI(QWidget* parent)
     overviewPage = new OverviewPage();
     sendCoinsPage = new SendCoinsDialog(this);
     receiveCoinsPage = new ReceiveCoinsPage(this);
+    mrcTabPage = new MrcTabPage(this);
     transactionView = new TransactionView(this);
     addressBookPage = new FavoritesPage(this);
     votingPage = new VotingPage(this);
@@ -216,6 +218,7 @@ BitcoinGUI::BitcoinGUI(QWidget* parent)
     centralWidget->addWidget(overviewPage);
     centralWidget->addWidget(sendCoinsPage);
     centralWidget->addWidget(receiveCoinsPage);
+    centralWidget->addWidget(mrcTabPage);
     centralWidget->addWidget(transactionView);
     centralWidget->addWidget(addressBookPage);
     centralWidget->addWidget(votingPage);
@@ -382,6 +385,13 @@ void BitcoinGUI::createActions()
     receiveCoinsAction->setCheckable(true);
     receiveCoinsAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_3));
 
+    // The MRC tab (after Receive in the rail, per the owner-approved
+    // prototype). The nav word "MRC" is the owner-approved label set.
+    mrcAction = new QAction(tr("&MRC"), tabGroup);
+    mrcAction->setToolTip(tr("MRC"));
+    mrcAction->setCheckable(true);
+    mrcAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_M));
+
     historyAction = new QAction(tr("&History"), tabGroup);
     historyAction->setToolTip(tr("Browse transaction history"));
     historyAction->setCheckable(true);
@@ -448,6 +458,7 @@ void BitcoinGUI::createActions()
     connectTabAction(overviewAction, &BitcoinGUI::gotoOverviewPage);
     connectTabAction(sendCoinsAction, &BitcoinGUI::gotoSendCoinsPage);
     connectTabAction(receiveCoinsAction, &BitcoinGUI::gotoReceiveCoinsPage);
+    connectTabAction(mrcAction, &BitcoinGUI::gotoMrcPage);
     connectTabAction(historyAction, &BitcoinGUI::gotoHistoryPage);
     connectTabAction(addressBookAction, &BitcoinGUI::gotoAddressBookPage);
     connectTabAction(votingAction, &BitcoinGUI::gotoVotingPage);
@@ -569,6 +580,9 @@ void BitcoinGUI::setIcons()
         toolbar->widgetForAction(receiveCoinsAction),
         toolbar_icon_size,
         ":/icons/receive_" + sSheet);
+    // The MRC tab has no themed sidebar asset yet; the wallet's existing MRC
+    // contract icon (the transaction table's MRC row decoration) stands in.
+    mrcAction->setIcon(QIcon(":/icons/tx_contract_mrc"));
     ToolbarButtonIconFilter::apply(
         this,
         historyAction,
@@ -770,6 +784,7 @@ void BitcoinGUI::createToolBars()
     toolbar->addAction(overviewAction);
     toolbar->addAction(sendCoinsAction);
     toolbar->addAction(receiveCoinsAction);
+    toolbar->addAction(mrcAction);
     toolbar->addAction(historyAction);
     toolbar->addAction(addressBookAction);
     toolbar->addAction(votingAction);
@@ -997,6 +1012,7 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         transactionView->setModel(walletModel);
 
         overviewPage->setWalletModel(walletModel);
+        mrcTabPage->setWalletModel(walletModel);
         addressBookPage->setAddressTableModel(walletModel->getAddressTableModel());
         receiveCoinsPage->setAddressTableModel(walletModel->getAddressTableModel());
         sendCoinsPage->setModel(walletModel);
@@ -1036,6 +1052,7 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         // two tx-table holders own such views.
         transactionView->setModel(nullptr);
         overviewPage->setWalletModel(nullptr);
+        mrcTabPage->setWalletModel(nullptr);
 
         // The console may hold a capability for a command it is running
         // again; it ends it now, while the model it ends it through lives.
@@ -1104,6 +1121,7 @@ void BitcoinGUI::setMRCModel(MRCModel *mrcModel)
     // destroyed right after teardown. OverviewPage::onMRCRequestClicked's null
     // check would otherwise pass on a freed model.
     overviewPage->setMRCModel(mrcModel);
+    mrcTabPage->setMRCModel(mrcModel);
 }
 
 void BitcoinGUI::setVotingModel(VotingModel *votingModel)
@@ -1713,6 +1731,7 @@ void BitcoinGUI::recheckCurrentTabAction()
     if (current == overviewPage)        overviewAction->setChecked(true);
     else if (current == sendCoinsPage)  sendCoinsAction->setChecked(true);
     else if (current == receiveCoinsPage) receiveCoinsAction->setChecked(true);
+    else if (current == mrcTabPage)     mrcAction->setChecked(true);
     else if (current == transactionView) historyAction->setChecked(true);
     else if (current == addressBookPage) addressBookAction->setChecked(true);
     else if (current == votingPage)     votingAction->setChecked(true);
@@ -1762,6 +1781,16 @@ void BitcoinGUI::gotoReceiveCoinsPage()
     exportAction->setEnabled(true);
     disconnect(exportAction, &QAction::triggered, nullptr, nullptr);
     connect(exportAction, &QAction::triggered, receiveCoinsPage, &ReceiveCoinsPage::exportClicked);
+}
+
+void BitcoinGUI::gotoMrcPage()
+{
+    mrcAction->setChecked(true);
+    centralWidget->setCurrentWidget(mrcTabPage);
+
+    // The rail's CSV export lives on the full history table, not here.
+    exportAction->setEnabled(false);
+    disconnect(exportAction, &QAction::triggered, nullptr, nullptr);
 }
 
 void BitcoinGUI::gotoSendCoinsPage()

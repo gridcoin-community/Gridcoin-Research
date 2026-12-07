@@ -9,10 +9,15 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
+#include <vector>
 #include "amount.h"
 #include "interfaces/mrc.h"
 #include "qt/notificationlifetime.h"
@@ -100,6 +105,21 @@ public:
     CAmount getMRCReward();
     int getMRCOutputLimit();
     ModelStatus getMRCModelStatus();
+
+    //! The resolved fee split of one claim's payout output (the split of the
+    //! claim in block \p txid paid from output \p vout), or empty while the
+    //! worker has not delivered it. Served from a cache that survives the
+    //! history rebuilds: a confirmed block's split is immutable.
+    std::optional<interfaces::MRCBlockFees> cachedBlockFees(const uint256& txid,
+                                                            unsigned int vout) const;
+
+    //! Ask for the fee splits the page still lacks. Cheap on the GUI thread
+    //! by construction: already-cached and already-queued keys are dropped,
+    //! and the lookups - each of which takes cs_main and reads a block from
+    //! disk inside the node - run on a worker thread through the seam.
+    //! blockFeesResolved fires when a batch lands; if keys arrive during a
+    //! batch, the next batch starts right after.
+    void requestBlockFees(const std::vector<std::pair<uint256, unsigned int>>& keys);
     bool isMRCError(MRCRequestStatus& s, QString& e);
     MRCRequestStatus getMRCRequestStatus() const { return m_mrc_status; }
 
@@ -162,6 +182,7 @@ private:
     //! The node-side MRC boundary, used only for submitConfirmed on a worker
     //! thread. Owned by bitcoin.cpp and outlives this model.
     interfaces::MRC& m_mrc;
+
     interfaces::GuiState& m_gui_state;
 
     //! The pushed state (ClientModel::guiState()). Null only without a client
@@ -220,6 +241,29 @@ private:
 
     bool m_submitting;
     QFutureWatcher<interfaces::MRCSubmitResult> m_submit_watcher;
+    //! Resolved per-claim fee splits, keyed by MrcFeesCacheKey (txid:vout).
+    //! Immutable per key once found; kept across history rebuilds.
+    std::map<std::string, interfaces::MRCBlockFees> m_fees_cache;
+
+    //! Keys queued for or in flight on the fee worker (dedup guard).
+    std::set<std::string> m_fees_queued;
+    std::vector<std::pair<uint256, unsigned int>> m_fees_keys;
+    bool m_fees_running{false};
+
+    //! Set by the destructor before joining: no relaunch, no new requests.
+    //! Atomic because the worker loop reads it too: an in-flight batch stops
+    //! after the lookup running when shutdown begins, bounding the join to
+    //! one lookup.
+    std::atomic<bool> m_fees_shutdown{false};
+
+    QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>
+        m_fees_watcher;
+
+    //! Runs the queued fee lookups on a worker thread.
+    void startFeesBatch();
+
+    //! Worker finished: merges the batch into the cache and signals pages.
+    void collectFees();
     //! The unlock held for the submit in flight.
     std::unique_ptr<WalletModel::UnlockContext> m_submit_unlock;
     //! Fee and reward the core returned for a submit refused on changed terms.
@@ -238,6 +282,8 @@ signals:
     void walletStatusChangedSignal();
     //! A submit ended; \p success is true if the request was sent.
     void submitFinished(bool success);
+    //! A batch of history fee splits landed in the cache; pages rebuild.
+    void blockFeesResolved();
 
 public slots:
     //!
