@@ -356,7 +356,7 @@ class GridcoinTestFramework(metaclass=GridcoinTestMetaClass):
                 try:
                     self.stop_nodes()
                 except Exception:
-                    self.log.exception("stop_nodes() failed during shutdown")
+                    self.log.error("stop_nodes() failed during shutdown; failing the test")
                     self.success = TestStatus.FAILED
                 finally:
                     self._check_lock_order_reports()
