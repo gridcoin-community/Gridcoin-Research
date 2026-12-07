@@ -141,17 +141,6 @@ std::string ProtocolEntry::StatusToString(const ProtocolEntryStatus& status, con
     return std::string{};
 }
 
-AppCacheEntryExt ProtocolEntry::GetLegacyProtocolEntry()
-{
-    AppCacheEntryExt entry;
-
-    entry.value = m_value;
-    entry.timestamp = m_timestamp;
-    entry.deleted = (m_status == ProtocolEntryStatus::DELETED);
-
-    return entry;
-}
-
 bool ProtocolEntry::operator==(ProtocolEntry b)
 {
     bool result = true;
@@ -232,79 +221,6 @@ ProtocolRegistry::ProtocolEntryMap ProtocolRegistry::ProtocolEntries() const
     // Entries are immutable once published (mutations swap the pointer, never
     // mutate a live entry), so the snapshot is safe to use after the lock drops.
     return m_protocol_entries;
-}
-
-const AppCacheSection ProtocolRegistry::GetProtocolEntriesLegacy() const
-{
-    AppCacheSection protocol_entries;
-
-    // Only includes active protocol entries.
-    for (const auto& iter : GetProtocolEntriesLegacyExt(true)) {
-        AppCacheEntry entry;
-
-        entry.timestamp = iter.second.timestamp;
-        entry.value = iter.second.value;
-
-        protocol_entries[iter.first] = entry;
-    }
-
-    return protocol_entries;
-}
-
-const AppCacheSectionExt ProtocolRegistry::GetProtocolEntriesLegacyExt(const bool& active_only) const
-{
-    AppCacheSectionExt protocol_entries_ext;
-
-    LOCK(cs_lock);
-
-    for (const auto& entry : m_protocol_entries) {
-
-        const std::string& key = entry.first;
-        const std::string& value = entry.second->m_value;
-
-        switch (entry.second->m_status.Value()) {
-        case ProtocolEntryStatus::DELETED:
-            // Mark entry in protocol_entries_ext as deleted at the timestamp of the deletion.
-            if (!active_only) {
-                protocol_entries_ext[key] = AppCacheEntryExt {value, entry.second->m_timestamp, true};
-            }
-            break;
-
-        case ProtocolEntryStatus::ACTIVE:
-            protocol_entries_ext[key] = AppCacheEntryExt {value, entry.second->m_timestamp, false};
-            break;
-
-            // Ignore UNKNOWN and OUT_OF_BOUND.
-        case ProtocolEntryStatus::UNKNOWN:
-            [[fallthrough]];
-        case ProtocolEntryStatus::OUT_OF_BOUND:
-            break;
-        }
-    }
-
-    return protocol_entries_ext;
-}
-
-const AppCacheEntry ProtocolRegistry::GetProtocolEntryByKeyLegacy(std::string key) const
-{
-    AppCacheEntry entry;
-
-    entry.value = std::string {};
-    entry.timestamp = 0;
-
-    LOCK(cs_lock);
-
-    auto iter = m_protocol_entries.find(key);
-
-    // Only want to return entries that exist and are active. If not return an empty AppCacheEntry.
-    if (iter == m_protocol_entries.end() || iter->second->m_status != ProtocolEntryStatus::ACTIVE) {
-        return entry;
-    }
-
-    entry.value = iter->second->m_value;
-    entry.timestamp = iter->second->m_timestamp;
-
-    return entry;
 }
 
 ProtocolEntryOption ProtocolRegistry::Try(const std::string& key) const
