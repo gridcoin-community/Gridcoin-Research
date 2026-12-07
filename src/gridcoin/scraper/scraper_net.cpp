@@ -30,7 +30,7 @@ std::map<uint256, std::pair<int64_t, std::shared_ptr<CScraperManifest>>> CScrape
 extern unsigned int SCRAPER_MISBEHAVING_NODE_BANSCORE;
 extern int64_t SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
 extern int64_t SCRAPER_CMANIFEST_RETENTION_TIME;
-extern double CONVERGENCE_BY_PROJECT_RATIO;
+extern std::atomic<double> CONVERGENCE_BY_PROJECT_RATIO;
 extern CCriticalSection cs_ScraperGlobals;
 extern unsigned int nScraperSleep;
 extern std::atomic<int64_t> g_nTimeBestReceived;
@@ -645,7 +645,7 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest)
     {
         LOCK(cs_ScraperGlobals);
 
-        nGracePeriodEnd = std::max<int64_t>(g_nTimeBestReceived, nLastFalseEntryTime)
+        nGracePeriodEnd = std::max<int64_t>(g_nTimeBestReceived.load(), nLastFalseEntryTime)
                 + SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
 
         // If the current time is past the grace period end then set SCRAPER_MISBEHAVING_NODE_BANSCORE, otherwise 0.
@@ -923,20 +923,14 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest, CSplitBlob::cs_manife
     // means the loosest limit that is allowed is essentially 2 * whitelist + 2.
 
     // Note that the whitelist size is taken from the snapshot including all projects but deleted.
-    unsigned int nMaxProjects = 0;
-
-    {
-        LOCK(cs_ScraperGlobals);
-
-        // GreylistState::NONE: this is a pure ALL_BUT_DELETED membership COUNT (the overlay
-        // rewrites status, never membership of this filter, so the integer is identical
-        // either way) -- and it removes a live greylist-cache dependency from a path that
-        // feeds a peer-banning decision.
-        nMaxProjects = static_cast<unsigned int>(
-            std::ceil(static_cast<double>(GRC::GetWhitelist().Snapshot(GRC::GreylistState::NONE,
-                          GRC::ProjectEntry::ProjectFilterFlag::ALL_BUT_DELETED).size()) /
-                      std::max(0.5, CONVERGENCE_BY_PROJECT_RATIO)) + 2);
-    }
+    // GreylistState::NONE: this is a pure ALL_BUT_DELETED membership COUNT (the overlay
+    // rewrites status, never membership of this filter, so the integer is identical
+    // either way) -- and it removes a live greylist-cache dependency from a path that
+    // feeds a peer-banning decision.
+    const unsigned int nMaxProjects = static_cast<unsigned int>(
+        std::ceil(static_cast<double>(GRC::GetWhitelist().Snapshot(GRC::GreylistState::NONE,
+                      GRC::ProjectEntry::ProjectFilterFlag::ALL_BUT_DELETED).size()) /
+                  std::max(0.5, CONVERGENCE_BY_PROJECT_RATIO.load())) + 2);
 
     // The two sides of this comparison count different things, and at v15 they
     // stop doing so.
@@ -1104,7 +1098,7 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest)
 
         mapManifest.erase(nHash);
 
-        ++nManifestGeneration;
+        nManifestGeneration.fetch_add(1);
 
         // lock cs_ConvergedScraperStatsCache and mark ConvergedScraperStatsCache dirty because a manifest has been deleted
         // that could have been used in the cached convergence, so the convergence may change.
@@ -1155,7 +1149,7 @@ CScraperManifest::DeleteManifest(std::map<uint256, std::shared_ptr<CScraperManif
 
     iter = mapManifest.erase(iter);
 
-    ++nManifestGeneration;
+    nManifestGeneration.fetch_add(1);
 
     // lock cs_ConvergedScraperStatsCache and mark ConvergedScraperStatsCache dirty because a manifest has been deleted
     // that could have been used in the cached convergence, so the convergence may change. This is not conditional, because
@@ -1396,7 +1390,7 @@ void CScraperManifest::Complete() EXCLUSIVE_LOCKS_REQUIRED(CSplitBlob::cs_manife
 
     // The manifest is now one that a convergence is formed from. Nothing marks ConvergedScraperStatsCache dirty here,
     // because its lock is taken before cs_mapParts. The count tells the cache that the manifests have changed.
-    ++nManifestGeneration;
+    nManifestGeneration.fetch_add(1);
 
     // phash may legitimately be null here: a manifest built/completed locally can reach
     // Complete() before it is inserted into mapManifest and has phash repointed at the
