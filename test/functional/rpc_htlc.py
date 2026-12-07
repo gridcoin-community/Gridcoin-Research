@@ -11,14 +11,20 @@ version 15 active from block 1. On each:
     hash, timeout) tuple, echoing the hash/timeout back;
   - the P2SH address validates;
   - decodescript on the redeem script exposes Gridcoin's "htlc" detail object,
-    whose hash/timeout/pubkeys match what createhtlc produced;
+    whose hash/timeout/pubkeys match what createhtlc produced, with the size
+    of the preimage the contract takes (32 bytes);
+  - claimhtlc refuses a preimage of another size for that contract;
   - a funded contract is claimed with the preimage: the node's memory pool
     takes the claim and a block confirms it;
   - a funded contract is refunded, once with a lock that is a height and once
     with a lock that is a time: before the lock refundhtlc refuses, and from
     the first block or second it allows the memory pool takes the refund and a
     block confirms it;
-  - createhtlc refuses a timeout below 17 and a timeout above the 32-bit maximum.
+  - createhtlc refuses a timeout below 17 and a timeout above the 32-bit maximum;
+  - a contract in the form earlier versions wrote, which has no size check on
+    the preimage, is loaded with addredeemscript and funded: decodescript shows
+    it without a preimage size, it is claimed with a preimage of 6 bytes, and
+    another one is refunded.
 """
 
 import hashlib
@@ -31,6 +37,10 @@ LOCK_BLOCKS = 5
 
 # The lock of the refund by time, in seconds after the time at which its contract is made.
 LOCK_SECONDS = 600
+
+# The size check at the start of the claim branch of the contract createhtlc writes, in hex:
+# OP_SIZE <32> OP_EQUALVERIFY.
+SIZE_CHECK = "82012088"
 
 
 class RpcHtlcTest(GridcoinTestFramework):
@@ -59,6 +69,23 @@ class RpcHtlcTest(GridcoinTestFramework):
         self.mine(node, sink)
         assert node.getrawtransaction(htlc["txid"], 1)["confirmations"] >= 1
         return htlc["txid"], vout[0]
+
+    def earlier_form(self, redeem_script):
+        """The contract in the form earlier versions wrote: the same script without the size check."""
+        assert_equal(redeem_script[:2], "63")  # OP_IF
+        assert_equal(redeem_script[2:10], SIZE_CHECK)
+        return redeem_script[:2] + redeem_script[10:]
+
+    def fund_script(self, node, sink, redeem_script):
+        """Load a redeem script, pay 10 GRC to it, confirm the payment, and return its txid and output index."""
+        address = node.addredeemscript(redeem_script)
+        txid = node.sendtoaddress(address, 10)
+        tx = node.getrawtransaction(txid, 1)
+        vout = [o["n"] for o in tx["vout"] if address in o["scriptPubKey"].get("addresses", [])]
+        assert_equal(len(vout), 1)
+        self.mine(node, sink)
+        assert node.getrawtransaction(txid, 1)["confirmations"] >= 1
+        return txid, vout[0]
 
     def confirm_spend(self, node, sink, spend):
         """The memory pool holds the spend, and the next block confirms it."""
@@ -96,10 +123,18 @@ class RpcHtlcTest(GridcoinTestFramework):
         assert_equal(terms["timeout"], timeout)
         assert_equal(terms["receiver_pubkey"], htlc["receiver_pubkey"])
         assert_equal(terms["sender_pubkey"], htlc["sender_pubkey"])
+        assert_equal(terms["preimage_size"], 32)
         self.log.info("decodescript HTLC terms match createhtlc output")
 
         # --- claim: the preimage and the receiver's signature ---
         txid, vout = self.fund(node, sink, receiver, sender, digest, timeout)
+
+        # The contract takes a preimage of 32 bytes and no other size.
+        for size in (31, 33):
+            assert_raises_rpc_error(-8, "The preimage must be 32 bytes for this contract",
+                                    node.claimhtlc, txid, vout, bytes(range(size)).hex(), node.getnewaddress())
+        assert_equal(node.getrawmempool(), [])
+
         claim = node.claimhtlc(txid, vout, preimage.hex(), node.getnewaddress())
         self.confirm_spend(node, sink, claim)
         self.log.info("claimhtlc confirmed in a block")
@@ -139,6 +174,32 @@ class RpcHtlcTest(GridcoinTestFramework):
         assert_raises_rpc_error(-8, "Timeout must be at most 4294967295",
                                 node.createhtlc, receiver, sender, digest, 2**32)
         assert node.createhtlc(receiver, sender, digest, 2**32 - 1).get("p2sh_address")
+
+        # --- a contract in the form earlier versions wrote: claim with a preimage that is not 32 bytes ---
+        short_preimage = b"secret"
+        short_digest = hashlib.sha256(short_preimage).hexdigest()
+        timeout = node.getblockcount() + 100
+        script = self.earlier_form(node.createhtlc(receiver, sender, short_digest, timeout)["redeem_script"])
+
+        terms = node.decodescript(script)["htlc"]
+        assert_equal(terms["hash"], short_digest)
+        assert_equal(terms["timeout"], timeout)
+        assert "preimage_size" not in terms, terms
+
+        txid, vout = self.fund_script(node, sink, script)
+        claim = node.claimhtlc(txid, vout, short_preimage.hex(), node.getnewaddress())
+        self.confirm_spend(node, sink, claim)
+        self.log.info("claimhtlc of a contract in the earlier form, with a 6-byte preimage, confirmed in a block")
+
+        # --- a contract in the form earlier versions wrote: refund ---
+        lock = node.getblockcount() + LOCK_BLOCKS
+        script = self.earlier_form(node.createhtlc(receiver, sender, short_digest, lock)["redeem_script"])
+        txid, vout = self.fund_script(node, sink, script)
+        self.mine(node, sink, lock - node.getblockcount())
+        assert_equal(node.getblockcount(), lock)
+        refund = node.refundhtlc(txid, vout, node.getnewaddress())
+        self.confirm_spend(node, sink, refund)
+        self.log.info("refundhtlc of a contract in the earlier form confirmed in a block")
 
     def run_test(self):
         for index, rules in enumerate(("rules of the chain's start", "block version 15 from block 1")):

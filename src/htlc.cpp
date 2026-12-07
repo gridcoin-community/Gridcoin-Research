@@ -5,15 +5,28 @@
 #include "htlc.h"
 #include "key.h"
 
+// CreateHTLCScript() pushes the size as a script number, and ParseHTLCScript() reads it as one byte pushed by the
+// opcode that pushes one byte. A size of 17 to 127 has that encoding, and it is the minimal push that the script
+// rules of block version 15 require.
+static_assert(HTLC_PREIMAGE_SIZE > 16 && HTLC_PREIMAGE_SIZE < 128, "HTLC_PREIMAGE_SIZE must be from 17 to 127");
+
 CScript CreateHTLCScript(
     const std::vector<unsigned char>& hash,
     const CPubKey& receiver_pubkey,
     const CPubKey& sender_pubkey,
-    int64_t timeout)
+    int64_t timeout,
+    HTLCForm form)
 {
     CScript script;
 
     script << OP_IF;
+
+    if (form == HTLCForm::SECRET_32) {
+        script << OP_SIZE;
+        script << CScriptNum(static_cast<int64_t>(HTLC_PREIMAGE_SIZE));
+        script << OP_EQUALVERIFY;
+    }
+
     script << OP_SHA256;
     script << hash;
     script << OP_EQUALVERIFY;
@@ -67,14 +80,17 @@ bool ParseHTLCScript(
     std::vector<unsigned char>& hash_out,
     CPubKey& receiver_out,
     CPubKey& sender_out,
-    int64_t& timeout_out)
+    int64_t& timeout_out,
+    HTLCForm& form_out)
 {
     // Expected structure:
     //   OP_IF
-    //     OP_SHA256 <hash:32> OP_EQUALVERIFY <receiver_pubkey> OP_CHECKSIG
+    //     [OP_SIZE <32> OP_EQUALVERIFY] OP_SHA256 <hash:32> OP_EQUALVERIFY <receiver_pubkey> OP_CHECKSIG
     //   OP_ELSE
     //     <timeout> OP_CHECKLOCKTIMEVERIFY OP_DROP <sender_pubkey> OP_CHECKSIG
     //   OP_ENDIF
+    //
+    // The SECRET_32 form has the three items in brackets. The ANY_SECRET_SIZE form does not.
 
     CScript::const_iterator pc = script.begin();
     opcodetype opcode;
@@ -84,8 +100,28 @@ bool ParseHTLCScript(
     if (!script.GetOp(pc, opcode) || opcode != OP_IF)
         return false;
 
+    if (!script.GetOp(pc, opcode))
+        return false;
+
+    // OP_SIZE <32> OP_EQUALVERIFY, which the SECRET_32 form has before OP_SHA256. The size is the one byte 0x20,
+    // pushed by the opcode that pushes one byte.
+    if (opcode == OP_SIZE) {
+        if (!script.GetOp(pc, opcode, data) || opcode != 0x01 || data[0] != HTLC_PREIMAGE_SIZE)
+            return false;
+
+        if (!script.GetOp(pc, opcode) || opcode != OP_EQUALVERIFY)
+            return false;
+
+        if (!script.GetOp(pc, opcode))
+            return false;
+
+        form_out = HTLCForm::SECRET_32;
+    } else {
+        form_out = HTLCForm::ANY_SECRET_SIZE;
+    }
+
     // 2. OP_SHA256
-    if (!script.GetOp(pc, opcode) || opcode != OP_SHA256)
+    if (opcode != OP_SHA256)
         return false;
 
     // 3. <hash> (32 bytes)
@@ -161,13 +197,14 @@ int HTLCScriptSigArgsExpected(
     CPubKey receiver;
     CPubKey sender;
     int64_t timeout;
+    HTLCForm form;
 
-    if (!ParseHTLCScript(redeem_script, hash, receiver, sender, timeout)) {
+    if (!ParseHTLCScript(redeem_script, hash, receiver, sender, timeout, form)) {
         return -1;
     }
 
-    // The redeem script must be the one CreateHTLCScript() writes for the fields.
-    if (redeem_script != CreateHTLCScript(hash, receiver, sender, timeout)) {
+    // The redeem script must be the one CreateHTLCScript() writes for the fields and the form.
+    if (redeem_script != CreateHTLCScript(hash, receiver, sender, timeout, form)) {
         return -1;
     }
 

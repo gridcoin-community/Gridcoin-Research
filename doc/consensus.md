@@ -727,6 +727,12 @@ Hash Time-Locked Contracts enabled via `createhtlc`, `claimhtlc`, and
 `refundhtlc` RPC commands. These use the newly-activated CLTV and CSV opcodes
 for trustless atomic operations.
 
+The contract `createhtlc` writes takes a preimage of exactly 32 bytes: its
+claim branch starts with `OP_SIZE <32> OP_EQUALVERIFY`. The check is part of the
+contract's script, which nodes evaluate as they do any script. No consensus rule
+changes. A contract that an earlier version of `createhtlc` wrote has no such
+check, and `claimhtlc` and `refundhtlc` spend it as before.
+
 ### 10.6 V3 Beacons with BOINC Ownership Proof
 
 - Beacon payload version 3 adds RSA-SHA512 signature verification of BOINC

@@ -35,6 +35,11 @@ static const RPCHelpMan createhtlc_help{
     "Give a public key in the form validateaddress shows in the wallet that holds the key, because claimhtlc and "
     "refundhtlc find a key by that form. To fund the contract, the wallet must hold the sender's key.\n"
     "\n"
+    "The contract takes a preimage of 32 bytes and no other size, so make the hash from a preimage of 32 bytes. A "
+    "contract on another chain that is made for the same hash must take a preimage of 32 bytes and no other size "
+    "too. For the same receiver, sender, hash and timeout, the address differs from the one an earlier version "
+    "gave. claimhtlc and refundhtlc spend a contract an earlier version made as before.\n"
+    "\n"
     "Before relying on a contract another wallet made or funded, make it in this wallet with the same receiver, "
     "sender, hash and timeout, and compare the address. Keep the redeem script with the wallet's backups. claimhtlc "
     "and refundhtlc need it in the wallet, and addredeemscript loads it.\n"
@@ -43,7 +48,7 @@ static const RPCHelpMan createhtlc_help{
     {
         {"receiver", RPCArg::Type::STR, RPCArg::Optional::NO, "Address or public key in hex of the receiver (claim path)."},
         {"sender", RPCArg::Type::STR, RPCArg::Optional::NO, "Address or public key in hex of the sender (refund path)."},
-        {"hash_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256 hash of the preimage (64 hex chars)."},
+        {"hash_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "SHA256 hash of the 32-byte preimage (64 hex chars)."},
         {"timeout", RPCArg::Type::NUM, RPCArg::Optional::NO, "Absolute locktime for the refund path, from 17 to 4294967295."},
         {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::OMITTED, "Amount in GRC to fund the HTLC."},
     },
@@ -129,7 +134,7 @@ UniValue createhtlc(const UniValue& params)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Timeout must be at most 4294967295");
 
     // Create the HTLC redeem script
-    CScript redeemScript = CreateHTLCScript(hash, receiver_pubkey, sender_pubkey, timeout);
+    CScript redeemScript = CreateHTLCScript(hash, receiver_pubkey, sender_pubkey, timeout, HTLCForm::SECRET_32);
 
     // Import the redeem script into the wallet
     CScriptID scriptID = redeemScript.GetID();
@@ -173,6 +178,10 @@ UniValue createhtlc(const UniValue& params)
 static const RPCHelpMan claimhtlc_help{
     "claimhtlc",
     "Claim an HTLC output using the preimage.\n"
+    "\n"
+    "A contract createhtlc makes takes a preimage of 32 bytes and no other size, which decodescript shows as "
+    "preimage_size. A contract an earlier version made has no preimage_size, and its script does not check the "
+    "size of the preimage.\n"
     "\n"
     "If the wallet is encrypted, it must be unlocked with walletpassphrase first (not for staking only), or the request must carry the passphrase (the client's -stdinelevate option).",
     {
@@ -254,8 +263,13 @@ UniValue claimhtlc(const UniValue& params)
     vector<unsigned char> htlc_hash;
     CPubKey receiver_pubkey, sender_pubkey;
     int64_t timeout;
-    if (!ParseHTLCScript(redeemScript, htlc_hash, receiver_pubkey, sender_pubkey, timeout))
+    HTLCForm form;
+    if (!ParseHTLCScript(redeemScript, htlc_hash, receiver_pubkey, sender_pubkey, timeout, form))
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Script is not a valid HTLC");
+
+    // The script verification below refuses a preimage of another size for this form too. This states the reason.
+    if (form == HTLCForm::SECRET_32 && preimage.size() != HTLC_PREIMAGE_SIZE)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "The preimage must be 32 bytes for this contract");
 
     // Get the receiver's private key
     CKey receiver_key;
@@ -404,7 +418,8 @@ UniValue refundhtlc(const UniValue& params)
     vector<unsigned char> htlc_hash;
     CPubKey receiver_pubkey, sender_pubkey;
     int64_t timeout;
-    if (!ParseHTLCScript(redeemScript, htlc_hash, receiver_pubkey, sender_pubkey, timeout))
+    HTLCForm form;
+    if (!ParseHTLCScript(redeemScript, htlc_hash, receiver_pubkey, sender_pubkey, timeout, form))
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Script is not a valid HTLC");
 
     // Check that the timeout has passed
