@@ -5,6 +5,7 @@
 #include "chain.h"
 #include "gridcoin/contract/contract.h"
 #include "gridcoin/project.h"
+#include "gridcoin/protocol.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/scraper/scraper.h"
 #include "gridcoin/scraper/scraper_net.h"
@@ -58,6 +59,7 @@ extern mmCSManifestsBinnedByScraper ScraperCullAndBinCScraperManifests();
 extern bool ScraperConstructConvergedManifestByProject(const GRC::WhitelistSnapshot& projectWhitelist,
                                                        mmCSManifestsBinnedByScraper& mMapCSManifestsBinnedByScraper,
                                                        ConvergedManifest& StructConvergedManifest);
+extern void ScraperApplyAppCacheEntries();
 
 namespace {
 
@@ -197,6 +199,87 @@ public:
 private:
     double m_saved{0.0};
 };
+
+//! Puts back, at the end of its scope, the scraper settings that a protocol entry case can change.
+class ScraperSettingsGuard
+{
+public:
+    ScraperSettingsGuard()
+        : m_active_before_sb(nActiveBeforeSB.load())
+        , m_retain_noncurrent_files(SCRAPER_RETAIN_NONCURRENT_FILES.load())
+        , m_file_retention_time(SCRAPER_FILE_RETENTION_TIME.load())
+        , m_explorer_extended_file_retention_time(EXPLORER_EXTENDED_FILE_RETENTION_TIME.load())
+        , m_cmanifest_retain_noncurrent(SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load())
+        , m_convergence_by_project_ratio(CONVERGENCE_BY_PROJECT_RATIO.load())
+        , m_allow_nonscraper_node_stats_download(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load())
+        , m_require_team_whitelist_membership(REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())
+        , m_mag_round(MAG_ROUND.load())
+        , m_network_magnitude(NETWORK_MAGNITUDE.load())
+    {
+        LOCK(cs_ScraperGlobals);
+
+        m_scraper_sleep = nScraperSleep;
+        m_convergence_minimum = SCRAPER_CONVERGENCE_MINIMUM;
+        m_team_whitelist = TEAM_WHITELIST;
+    }
+
+    ~ScraperSettingsGuard()
+    {
+        nActiveBeforeSB.store(m_active_before_sb);
+        SCRAPER_RETAIN_NONCURRENT_FILES.store(m_retain_noncurrent_files);
+        SCRAPER_FILE_RETENTION_TIME.store(m_file_retention_time);
+        EXPLORER_EXTENDED_FILE_RETENTION_TIME.store(m_explorer_extended_file_retention_time);
+        SCRAPER_CMANIFEST_RETAIN_NONCURRENT.store(m_cmanifest_retain_noncurrent);
+        CONVERGENCE_BY_PROJECT_RATIO.store(m_convergence_by_project_ratio);
+        ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.store(m_allow_nonscraper_node_stats_download);
+        REQUIRE_TEAM_WHITELIST_MEMBERSHIP.store(m_require_team_whitelist_membership);
+        MAG_ROUND.store(m_mag_round);
+        NETWORK_MAGNITUDE.store(m_network_magnitude);
+
+        LOCK(cs_ScraperGlobals);
+
+        nScraperSleep = m_scraper_sleep;
+        SCRAPER_CONVERGENCE_MINIMUM = m_convergence_minimum;
+        TEAM_WHITELIST = m_team_whitelist;
+    }
+
+    const unsigned int m_active_before_sb;
+    const bool m_retain_noncurrent_files;
+    const int64_t m_file_retention_time;
+    const int64_t m_explorer_extended_file_retention_time;
+    const bool m_cmanifest_retain_noncurrent;
+    const double m_convergence_by_project_ratio;
+    const bool m_allow_nonscraper_node_stats_download;
+    const bool m_require_team_whitelist_membership;
+    const double m_mag_round;
+    const double m_network_magnitude;
+    unsigned int m_scraper_sleep{0};
+    unsigned int m_convergence_minimum{0};
+    std::string m_team_whitelist;
+};
+
+//! Adds a protocol entry contract (post-V13 form) to the protocol registry, the way the protocol tests do. A REMOVE
+//! contract marks the key deleted.
+void AddProtocolContract(const GRC::ContractAction action, const std::string& key, const std::string& value,
+                         const CBlockIndex& index)
+{
+    const GRC::Contract contract = GRC::MakeContract<GRC::ProtocolEntryPayload>(
+        uint32_t {3}, // Contract version (post v13)
+        action,
+        uint32_t {2}, // Protocol payload version (post v13)
+        key,
+        value,
+        action == GRC::ContractAction::REMOVE ? GRC::ProtocolEntryStatus::DELETED : GRC::ProtocolEntryStatus::ACTIVE);
+
+    CMutableTransaction mtx;
+    mtx.nTime = index.nTime;
+    mtx.vContracts.push_back(contract);
+
+    const CTransaction tx(mtx);
+
+    LOCK(cs_main);
+    GRC::GetProtocolRegistry().Add({contract, tx, &index});
+}
 
 //! Gzip of the text, as a scraper compresses the files it publishes.
 std::string Gzip(const std::string& text)
@@ -1977,6 +2060,100 @@ BOOST_AUTO_TEST_CASE(the_scraper_stays_quiet_until_activebeforesb_seconds_before
     BOOST_CHECK(ScraperQuiet(0, 86400));
     BOOST_CHECK(!ScraperQuiet(1, 86400));
     BOOST_CHECK(!ScraperQuiet(0, 86401));
+}
+
+BOOST_AUTO_TEST_CASE(active_protocol_entries_set_the_scraper_settings_and_bad_values_are_ignored)
+{
+    // The block indexes must outlive the registry reset, which runs when the case ends.
+    CBlockIndex index;
+    index.nHeight = 1;
+    index.nTime = 1;
+
+    CBlockIndex later_index;
+    later_index.nHeight = 2;
+    later_index.nTime = 2;
+
+    grc_test::RegistryReset registry_reset({GRC::ContractType::PROTOCOL});
+    ScraperSettingsGuard settings_guard;
+    ScraperLogInDataDir log_in_data_dir;
+
+    // A value of each type that parses.
+    AddProtocolContract(GRC::ContractAction::ADD, "activebeforesb", "7200", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_FILE_RETENTION_TIME", "3600", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "CONVERGENCE_BY_PROJECT_RATIO", "0.5", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_RETAIN_NONCURRENT_FILES", "0", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "TEAM_WHITELIST", "Team A<>Team B", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "MAG_ROUND", "0.02", index);
+
+    // Values that leave the setting as it was: not a number, not a boolean, zero for a magnitude setting, and an
+    // entry that has been deleted. Of the two booleans, one is false and one is true before the case.
+    AddProtocolContract(GRC::ContractAction::ADD, "scrapersleep", "soon", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", "yes", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CMANIFEST_RETAIN_NONCURRENT", "maybe", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "NETWORK_MAGNITUDE", "0", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "5", index);
+    AddProtocolContract(GRC::ContractAction::REMOVE, "SCRAPER_CONVERGENCE_MINIMUM", "5", later_index);
+
+    ScraperApplyAppCacheEntries();
+
+    BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
+    BOOST_CHECK_EQUAL(SCRAPER_FILE_RETENTION_TIME.load(), 3600);
+    BOOST_CHECK_EQUAL(CONVERGENCE_BY_PROJECT_RATIO.load(), 0.5);
+    BOOST_CHECK(!SCRAPER_RETAIN_NONCURRENT_FILES.load());
+    BOOST_CHECK(REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load());
+    BOOST_CHECK_EQUAL(MAG_ROUND.load(), 0.02);
+
+    BOOST_CHECK_EQUAL(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load(), settings_guard.m_allow_nonscraper_node_stats_download);
+    BOOST_CHECK_EQUAL(SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load(), settings_guard.m_cmanifest_retain_noncurrent);
+    BOOST_CHECK_EQUAL(NETWORK_MAGNITUDE.load(), settings_guard.m_network_magnitude);
+
+    // A setting with no entry keeps its value.
+    BOOST_CHECK_EQUAL(EXPLORER_EXTENDED_FILE_RETENTION_TIME.load(), settings_guard.m_explorer_extended_file_retention_time);
+
+    LOCK(cs_ScraperGlobals);
+
+    BOOST_CHECK_EQUAL(TEAM_WHITELIST, "Team A<>Team B");
+    BOOST_CHECK_EQUAL(nScraperSleep, settings_guard.m_scraper_sleep);
+    BOOST_CHECK_EQUAL(SCRAPER_CONVERGENCE_MINIMUM, settings_guard.m_convergence_minimum);
+}
+
+BOOST_AUTO_TEST_CASE(a_setting_keeps_the_value_of_an_entry_that_is_deleted_after_it_was_applied)
+{
+    // The block indexes must outlive the registry reset, which runs when the case ends.
+    CBlockIndex index;
+    index.nHeight = 1;
+    index.nTime = 1;
+
+    CBlockIndex later_index;
+    later_index.nHeight = 2;
+    later_index.nTime = 2;
+
+    grc_test::RegistryReset registry_reset({GRC::ContractType::PROTOCOL});
+    ScraperSettingsGuard settings_guard;
+    ScraperLogInDataDir log_in_data_dir;
+
+    // One setting of each kind: guarded, atomic, and one of the three magnitude settings.
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "5", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "activebeforesb", "7200", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "MAG_ROUND", "0.02", index);
+
+    ScraperApplyAppCacheEntries();
+
+    BOOST_CHECK_EQUAL(WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CONVERGENCE_MINIMUM), 5U);
+    BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
+    BOOST_CHECK_EQUAL(MAG_ROUND.load(), 0.02);
+
+    AddProtocolContract(GRC::ContractAction::REMOVE, "SCRAPER_CONVERGENCE_MINIMUM", "5", later_index);
+    AddProtocolContract(GRC::ContractAction::REMOVE, "activebeforesb", "7200", later_index);
+    AddProtocolContract(GRC::ContractAction::REMOVE, "MAG_ROUND", "0.02", later_index);
+
+    ScraperApplyAppCacheEntries();
+
+    // A deleted entry is not applied, so each setting keeps the value its entry gave it until the node restarts.
+    BOOST_CHECK_EQUAL(WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CONVERGENCE_MINIMUM), 5U);
+    BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
+    BOOST_CHECK_EQUAL(MAG_ROUND.load(), 0.02);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

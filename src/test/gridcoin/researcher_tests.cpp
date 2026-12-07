@@ -215,6 +215,32 @@ void AddProtocolEntry(const uint32_t& payload_version, const std::string& key, c
     CTransaction ctx_tx(dummy_tx);
     registry.Add({contract, ctx_tx, &dummy_index});
 }
+
+//! Deletes a protocol entry with a post-V13 REMOVE contract. The contract carries the entry's last value, so the
+//! registry still holds that value under a DELETED status.
+void DeleteProtocolEntry(const std::string& key, const std::string& value, const int& height) NO_THREAD_SAFETY_ANALYSIS
+{
+    CMutableTransaction dummy_tx;
+    CBlockIndex dummy_index = CBlockIndex {};
+    dummy_index.nHeight = height;
+
+    // Use time = height for these tests.
+    dummy_index.nTime = height;
+    dummy_tx.nTime = height;
+
+    const GRC::Contract contract = GRC::MakeContract<GRC::ProtocolEntryPayload>(
+                uint32_t {3}, // Contract version (post v13)
+                GRC::ContractAction::REMOVE,
+                uint32_t {2}, // Protocol payload version (post v13)
+                key,
+                value,
+                GRC::ProtocolEntryStatus::DELETED);
+
+    dummy_tx.vContracts.push_back(contract);
+
+    CTransaction ctx_tx(dummy_tx);
+    GRC::GetProtocolRegistry().Add({contract, ctx_tx, &dummy_index});
+}
 } // anonymous namespace
 
 // -----------------------------------------------------------------------------
@@ -1833,6 +1859,60 @@ BOOST_AUTO_TEST_CASE(it_applies_the_team_whitelist_when_set_by_the_protocol)
     // Clean up:
     gArgs.ForceSetArg("email", "");
     //DeleteCache(Section::PROTOCOL, "TEAM_WHITELIST");
+    GRC::Researcher::Reload(GRC::MiningProjectMap());
+}
+
+BOOST_AUTO_TEST_CASE(it_falls_back_to_the_gridcoin_team_when_the_team_whitelist_is_deleted)
+{
+    // External CPIDs generated with this email address:
+    gArgs.ForceSetArg("email", "researcher@example.com");
+
+    // The registry keeps a deleted entry's last value. The team whitelist must not use it.
+    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, true);
+    DeleteProtocolEntry("TEAM_WHITELIST", "team 1|Team 2", 2);
+
+    GRC::Researcher::Reload(GRC::MiningProjectMap::Parse({
+        R"XML(
+        <project>
+          <master_url>https://example.com/</master_url>
+          <project_name>Project Name 1</project_name>
+          <team_name>Gridcoin</team_name>
+          <user_expavg_credit>1.1</user_expavg_credit>
+          <cross_project_id>XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</cross_project_id>
+          <external_cpid>f5d8234352e5a5ae3915debba7258294</external_cpid>
+        </project>
+        )XML",
+        R"XML(
+        <project>
+          <master_url>https://example.com/</master_url>
+          <project_name>Project Name 2</project_name>
+          <team_name>Team 1</team_name>
+          <user_expavg_credit>0</user_expavg_credit>
+          <cross_project_id>XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</cross_project_id>
+          <external_cpid>f5d8234352e5a5ae3915debba7258294</external_cpid>
+        </project>
+        )XML",
+    }));
+
+    const GRC::MiningProjectMap& projects = GRC::Researcher::Get()->Projects();
+    BOOST_CHECK(projects.size() == 2);
+
+    if (const GRC::ProjectOption project1 = projects.Try("project name 1")) {
+        BOOST_CHECK(project1->m_error == GRC::MiningProject::Error::NONE);
+        BOOST_CHECK(project1->Eligible() == true);
+    } else {
+        BOOST_FAIL("Project 1 does not exist in the mining project map.");
+    }
+
+    if (const GRC::ProjectOption project2 = projects.Try("project name 2")) {
+        BOOST_CHECK(project2->m_error == GRC::MiningProject::Error::INVALID_TEAM);
+        BOOST_CHECK(project2->Eligible() == false);
+    } else {
+        BOOST_FAIL("Project 2 does not exist in the mining project map.");
+    }
+
+    // Clean up:
+    gArgs.ForceSetArg("email", "");
     GRC::Researcher::Reload(GRC::MiningProjectMap());
 }
 
