@@ -7,6 +7,7 @@
 #include "qt/guilog.h"
 #include "interfaces/mrc.h"
 #include "mrcmodel.h"
+#include "mrchistoryrows.h"
 #include "walletmodel.h"
 #include "clientmodel.h"
 #include "guistatecache.h"
@@ -18,8 +19,14 @@
 #include <QMetaObject>
 #include <QtConcurrentRun>
 
+#include <algorithm>
 #include <exception>
 #include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 //! The wait after the last fee boost edit before the core is asked for a quote.
@@ -70,6 +77,10 @@ MRCModel::MRCModel(interfaces::MRC& mrc, interfaces::GuiState& gui_state, Wallet
 
     connect(&m_submit_watcher, &QFutureWatcher<interfaces::MRCSubmitResult>::finished, this, &MRCModel::finishSubmit);
 
+    connect(&m_fees_watcher,
+            &QFutureWatcher<std::vector<std::pair<std::string, interfaces::MRCBlockFees>>>::finished,
+            this, &MRCModel::collectFees);
+
     // The pushed state drives the model: the cache emits when the core pushes a
     // new one. One already computed when the cache was built emits nothing, so
     // it is read once here.
@@ -95,6 +106,21 @@ MRCModel::~MRCModel()
 
     unsubscribeFromQuotes();
     waitForSubmit();
+
+    // The fee worker holds this pointer through the seam call; join it or
+    // the future can outlive the model. Reading Qt (5.15 and 6.9):
+    // QFutureWatcher::waitForFinished() only waits on the future, and the
+    // watcher's finished signal reaches the model as an event through the
+    // event loop - so collectFees does not run from inside this destructor.
+    // The flag is set before the join for what it does bound: it refuses
+    // any relaunch of a queued batch and any new request, and, atomic, it
+    // is the interruption check the worker loop reads between lookups, so
+    // the join waits for no more than the lookup in flight.
+    m_fees_shutdown = true;
+
+    if (m_fees_watcher.isRunning()) {
+        m_fees_watcher.waitForFinished();
+    }
 
     // The submit's finished signal may never be delivered now, so release the
     // unlock here, or a wallet unlocked or elevated for it stays so (the node
@@ -286,6 +312,127 @@ bool MRCModel::submitMRC(MRCRequestStatus& s, QString& e, CAmount confirmed_fee,
     emit mrcChanged();
 
     return true;
+}
+
+std::optional<interfaces::MRCBlockFees> MRCModel::cachedBlockFees(const uint256& txid,
+                                                                  unsigned int vout) const
+{
+    const auto found = m_fees_cache.find(MrcFeesCacheKey(txid, vout));
+
+    if (found == m_fees_cache.end()) {
+        return std::nullopt;
+    }
+
+    return found->second;
+}
+
+void MRCModel::requestBlockFees(const std::vector<std::pair<uint256, unsigned int>>& keys)
+{
+    if (m_fees_shutdown) {
+        return;
+    }
+
+    bool added = false;
+
+    for (const auto& [txid, vout] : keys) {
+        const std::string key = MrcFeesCacheKey(txid, vout);
+
+        if (m_fees_cache.count(key) || m_fees_queued.count(key)) {
+            continue;
+        }
+
+        m_fees_queued.insert(key);
+        m_fees_keys.emplace_back(txid, vout);
+        added = true;
+    }
+
+    if (!added || m_fees_running) {
+        return;
+    }
+
+    startFeesBatch();
+}
+
+void MRCModel::startFeesBatch()
+{
+    if (m_fees_shutdown) {
+        return;
+    }
+
+    m_fees_running = true;
+
+    std::vector<std::pair<uint256, unsigned int>> batch;
+    batch.swap(m_fees_keys);
+
+    // A block's claims all pay from the one staking transaction, so sorting
+    // the batch by txid puts a block's claims back to back: the node's
+    // per-block parse memo then serves every claim of a block from its one
+    // disk read. (The seam answers one claim per call by design, so the
+    // batch still asks per claim; the grouping removes the repeated parses,
+    // not the questions.)
+    std::sort(batch.begin(), batch.end(),
+              [](const std::pair<uint256, unsigned int>& a,
+                 const std::pair<uint256, unsigned int>& b) {
+                  return a.first < b.first;
+              });
+
+    // getBlockMrcFees takes cs_main and reads a block from disk in the core,
+    // so the lookups run off the GUI thread - the same reason submitConfirmed
+    // does. An exception (a lost connection to a separate node process) must
+    // not escape into the future, where the join would rethrow it; that key
+    // simply stays unresolved (the page shows N/A).
+    m_fees_watcher.setFuture(QtConcurrent::run([this, batch]() {
+        std::vector<std::pair<std::string, interfaces::MRCBlockFees>> answers;
+        answers.reserve(batch.size());
+
+        for (const auto& [txid, vout] : batch) {
+            // The destructor cannot cancel this batch; it bounds it: once
+            // shutdown begins, leave before the next lookup so the join
+            // waits for no more than the one in flight. The keys not looked
+            // up stay out of the cache, as any unresolved key does.
+            if (m_fees_shutdown.load()) {
+                break;
+            }
+
+            interfaces::MRCBlockFees fees;
+
+            try {
+                fees = m_mrc.getBlockMrcFees(txid, vout);
+            } catch (...) {
+                fees.found = false;
+            }
+
+            answers.emplace_back(MrcFeesCacheKey(txid, vout), fees);
+        }
+
+        return answers;
+    }));
+}
+
+void MRCModel::collectFees()
+{
+    bool any_found = false;
+
+    for (const auto& [key, fees] : m_fees_watcher.result()) {
+        m_fees_queued.erase(key);
+
+        // Only resolutions are cached: a miss may resolve after a reorg or a
+        // rescan, and the next rebuild may ask again.
+        if (fees.found) {
+            m_fees_cache.emplace(key, fees);
+            any_found = true;
+        }
+    }
+
+    m_fees_running = false;
+
+    if (any_found) {
+        emit blockFeesResolved();
+    }
+
+    if (!m_fees_keys.empty()) {
+        startFeesBatch();
+    }
 }
 
 void MRCModel::finishSubmit()

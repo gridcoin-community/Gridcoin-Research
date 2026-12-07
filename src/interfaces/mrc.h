@@ -8,6 +8,7 @@
 #include "interfaces/marshal.h"
 
 #include "amount.h"
+#include "uint256.h"
 
 #include <functional>
 #include <memory>
@@ -117,6 +118,21 @@ struct MRCSubmitResult
     CAmount fresh_reward = 0;
 };
 
+//! The MRC fee split of ONE claim of a block, computed node-side from the
+//! block's MRC contracts. The claim is identified exactly - never by amount,
+//! which is not unique when a block pays several claims - so a wallet that
+//! received or paid one claim of a multi-claim block sees that claim's fee
+//! split, not the block's aggregate over every researcher.
+struct MRCBlockFees
+{
+    //! True when the transaction and the claim's contract both resolved; the
+    //! fields below are meaningless when they did not (the caller shows N/A).
+    bool found = false;
+
+    CAmount foundation_fees = 0;
+    CAmount staker_fees = 0;
+    CAmount net_paid_to_researchers = 0;
+};
 //! Called when the node's pending-MRC set changes (uiInterface.MRCChanged).
 using MRCChangedFn = std::function<void()>;
 
@@ -163,6 +179,20 @@ public:
     //! block or MRCChanged event: the GUI's status display queries it on demand
     //! so it never reports VALID while the node has aged out of sync.
     virtual bool isOutOfSync() = 0;
+
+    //! Resolve a payment row of the MRC history to its claim's fee split.
+    //! \p txid is the staking transaction and \p vout the output index the
+    //! row's record carries. A block pays its claims from a tail of the
+    //! staking transaction's outputs; which claim an output of that tail
+    //! pays is answered by payout destination, never by position into a list
+    //! and never by amount: the node re-derives each of the block's MRC
+    //! contracts' payout address from the contract's own CPID beacon and
+    //! matches it to the output (GRC::MRCClaimPaidByOutput holds the rule
+    //! and its deterministic same-address tie-break). Found = false when the
+    //! transaction, its block, or the contract does not resolve (the caller
+    //! shows N/A); the split exists for every MRC-paying block regardless of
+    //! which wallet staked it.
+    virtual MRCBlockFees getBlockMrcFees(const uint256& txid, unsigned int vout) = 0;
 
     //! Subscribe to the node's MRCChanged notification (the mempool MRC set
     //! changed) — the GUI re-snapshots on it.

@@ -26,6 +26,7 @@ interface MRC $Proxy.wrap("interfaces::MRC") {
     isOutOfSync @3 (context :Proxy.Context) -> (result :Bool);
     handleMRCChanged @4 (context :Proxy.Context, callback :Node.VoidCallback) -> (result :Handler.Handler);
     submitConfirmed @5 (context :Proxy.Context, feeBoost :Int64, walletLocked :Bool, confirmedFee :Int64, confirmedNet :Int64) -> (result :MRCSubmitResult);
+    getBlockMrcFees @6 (context :Proxy.Context, txid :Data, vout :UInt32) -> (result :MRCBlockFees);
 }
 
 struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {
@@ -57,4 +58,11 @@ struct MRCSubmitResult $Proxy.wrap("interfaces::MRCSubmitResult") {
     termsChanged @4 :Bool $Proxy.name("terms_changed");
     freshFee @5 :Int64 $Proxy.name("fresh_fee");
     freshReward @6 :Int64 $Proxy.name("fresh_reward");
+}
+
+struct MRCBlockFees $Proxy.wrap("interfaces::MRCBlockFees") {
+    found @0 :Bool;
+    foundationFees @1 :Int64 $Proxy.name("foundation_fees");
+    stakerFees @2 :Int64 $Proxy.name("staker_fees");
+    netPaidToResearchers @3 :Int64 $Proxy.name("net_paid_to_researchers");
 }

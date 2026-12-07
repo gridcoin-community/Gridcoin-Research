@@ -12,8 +12,11 @@
 #include "gridcoin/beacon.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "primitives/block.h"
 #include "util.h"
 #include "wallet/wallet.h"
+
+#include <map>
 
 using namespace GRC;
 
@@ -440,4 +443,105 @@ void GRC::CreateMRC(CBlockIndex* pindex,
                 mrc.m_magnitude,
                 FormatMoney(mrc.m_research_subsidy),
                 FormatMoney(mrc.m_fee));
+}
+
+std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
+                                             const CTransaction& payout_tx,
+                                             unsigned int vout,
+                                             size_t tail_begin)
+{
+    if (vout < tail_begin || vout >= payout_tx.vout.size()) {
+        return std::nullopt; // outside the block's payout tail
+    }
+
+    const CScript& paid_to = payout_tx.vout[vout].scriptPubKey;
+
+    // The output's ordinal among the tail outputs carrying this same script:
+    // the k of the deterministic tie-break documented with the declaration.
+    size_t ordinal = 0;
+
+    for (size_t i = tail_begin; i < vout; ++i) {
+        if (payout_tx.vout[i].scriptPubKey == paid_to) {
+            ++ordinal;
+        }
+    }
+
+    // The block's MRC contracts that derive this payout script, keyed by
+    // CPID: a block carries one MRC per CPID by construction, so the map's
+    // order is the CPID order the tie-break pairs with. The derivation is
+    // the miner's, read from each contract's own record: the CPID's beacon
+    // active at the contract's last block. Every contract of the block
+    // is collected alongside, for the fallback documented below it.
+    std::map<Cpid, MRC> candidates;
+    std::map<Cpid, MRC> all_contracts;
+
+    for (const CTransaction& tx : block.vtx) {
+        for (const Contract& contract : tx.GetContracts()) {
+            if (contract.m_type != ContractType::MRC) {
+                continue;
+            }
+
+            const MRC mrc = contract.CopyPayloadAs<MRC>();
+
+            const CpidOption cpid = mrc.m_mining_id.TryCpid();
+
+            if (!cpid) {
+                continue;
+            }
+
+            all_contracts.emplace(*cpid, mrc);
+
+            const auto index_iter = mapBlockIndex.find(mrc.m_last_block_hash);
+
+            if (index_iter == mapBlockIndex.end()) {
+                continue; // anchored on no known block: no time to date by
+            }
+
+            const BeaconOption mrc_beacon =
+                GetBeaconRegistry().TryActive(*cpid, index_iter->second->nTime);
+
+            if (!mrc_beacon) {
+                continue; // no current beacon to derive an address from
+            }
+
+            CScript script;
+            script.SetDestination(mrc_beacon->GetAddress());
+
+            if (script == paid_to) {
+                candidates.emplace(*cpid, mrc);
+            }
+        }
+    }
+
+    if (!candidates.empty()) {
+        if (ordinal >= candidates.size()) {
+            return std::nullopt; // more outputs on this script than claims for it
+        }
+
+        return std::next(candidates.begin(), ordinal)->second;
+    }
+
+    // Nothing in the block re-derives to this output. That is the shape
+    // of the registry, not of the payout: it holds only each CPID's
+    // CURRENT beacon, so once a researcher renews to a fresh address,
+    // the payouts the old address received can never be re-derived -
+    // TryActive hands back the newer beacon, whose script matches
+    // nothing here. Which claim a tail output pays has one more source
+    // that needs no beacon state to replay: CreateMRCRewards emits the
+    // payments iterating a std::map keyed by CPID, so tail output k
+    // pays the block's contracts sorted by CPID, the k-th. Take that
+    // pairing only when the counts stand one for one - the caller
+    // sized this range from the block index context count, which
+    // validation fills with one context per paid claim - and stay
+    // unresolved rather than guess when a block is odd enough for the
+    // two to differ.
+    if (all_contracts.size() != payout_tx.vout.size() - tail_begin) {
+        return std::nullopt;
+    }
+
+    // vout already stands inside the tail, so this ordinal is inside
+    // the map the equality above just matched to the tail's length.
+    const size_t index = vout - tail_begin;
+
+    return std::next(all_contracts.begin(), index)->second;
 }

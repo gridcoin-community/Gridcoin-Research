@@ -43,6 +43,7 @@
 #include "chain.h"
 #include "net_processing.h"
 #include "node/access_policy.h"
+#include "node/blockstorage.h"
 #include "node/psgt_pool.h"
 #include "node/ui_interface.h"
 #include "psgt.h"
@@ -51,6 +52,7 @@
 #include "streams.h"
 #include "sync.h"
 #include "txmempool.h"
+#include "util/fraction.h"
 #include "util/strencodings.h"
 #include "util/string.h"
 #include "validation.h"
@@ -330,6 +332,100 @@ public:
         return OutOfSyncByAge();
     }
 
+    MRCBlockFees getBlockMrcFees(const uint256& txid, unsigned int vout) override
+    {
+        LOCK(cs_main);
+
+        MRCBlockFees split;
+
+        CTransaction tx;
+        uint256 hashBlock;
+        if (!GetTransaction(txid, tx, hashBlock) || hashBlock.IsNull()) {
+            return split;
+        }
+
+        const auto it = mapBlockIndex.find(hashBlock);
+        if (it == mapBlockIndex.end()) {
+            return split;
+        }
+        const CBlockIndex* pindex = it->second;
+
+        // A block's claims ask this lookup one output at a time (the seam
+        // answers one claim per call) and their staking transaction is the
+        // same one, so memoize the last block parsed by its hash: a batch of
+        // claims of a block reads that block from disk once. Block data is
+        // immutable per hash, so the memo needs no invalidation, and every
+        // access here runs under the cs_main hold taken above.
+        if (hashBlock != m_fees_memo_hash || !m_fees_memo_block) {
+            CBlock read_block;
+
+            if (!ReadBlockFromDisk(read_block, pindex, Params().GetConsensus())) {
+                return split;
+            }
+
+            m_fees_memo_block = std::move(read_block);
+            m_fees_memo_hash = hashBlock;
+        }
+
+        const CBlock& block = *m_fees_memo_block;
+
+        // Whether an output is an MRC payment at all keeps the wallet's own
+        // count test: the payments are the block-index context count's worth
+        // of trailing outputs of the staking transaction (CWallet's
+        // generated-type classification), the foundation fee output sitting
+        // among the outputs before them.
+        //
+        // Which claim one of those outputs pays is NOT read from the order of
+        // a list: the miner emits the payments iterating a map keyed by CPID,
+        // so the outputs follow CPID order, while the block index fills
+        // m_mrc_researchers walking the block's transactions, so that list
+        // follows transaction order. In a block that pays two or more claims
+        // those orders differ, and a position into either list can name the
+        // wrong claim; amounts are not unique either. The match instead
+        // re-derives, from each contract's own record, where that claim is
+        // paid - the address of its CPID's beacon active at the contract's
+        // last block, the same derivation the miner pays by
+        // (CreateMRCRewards) and block validation checks
+        // (BlockRewardRules::CheckMRCRewards) - and takes the contract that
+        // derives this output's script. Where two claims share one payout
+        // address (only possible below block version 15, whose validation
+        // refuses it: MRCPaidAtNewAddress), a documented deterministic
+        // tie-break pairs the k-th output on the address with the k-th
+        // matching contract sorted by CPID: a stable answer for history, not
+        // an ordering assumption about either list. A renewal after a
+        // payout leaves the paid address no longer derivable: the
+        // registry keeps only current beacons. MRCClaimPaidByOutput's
+        // fallback, documented with it, then pairs tail outputs with
+        // the block's contracts by CPID order.
+        const auto& contexts = pindex->m_mrc_researchers;
+
+        if (contexts.empty() || vout < tx.vout.size() - contexts.size()) {
+            return split; // not an MRC payment output
+        }
+
+        const std::optional<GRC::MRC> paid = GRC::MRCClaimPaidByOutput(
+            block, tx, vout, tx.vout.size() - contexts.size());
+
+        if (!paid) {
+            return split; // no contract of the block pays this output
+        }
+
+        // The claim's fee splits into the foundation share
+        // (FoundationSideStakeAllocation = 4/5, integer floor) and the staker
+        // remainder; the net to its researcher is the paid research subsidy
+        // less the whole fee - the same arithmetic the miner and the getblock
+        // RPC use (src/rpc/blockchain.cpp), applied to this one contract.
+        const Fraction allocation = FoundationSideStakeAllocation();
+
+        split.foundation_fees = paid->m_fee * allocation.GetNumerator()
+                                / allocation.GetDenominator();
+        split.staker_fees = paid->m_fee - split.foundation_fees;
+        split.net_paid_to_researchers = paid->m_research_subsidy - paid->m_fee;
+        split.found = true;
+
+        return split;
+    }
+
     std::unique_ptr<Handler> handleMRCChanged(MRCChangedFn fn) override
     {
         return MakeSignalHandler(uiInterface.MRCChanged_connect(interfaces::ForwardNotify(std::move(fn))));
@@ -461,6 +557,12 @@ private:
         res.research_subsidy = mrc.m_research_subsidy;
         return res;
     }
+
+    //! getBlockMrcFees parse memo: the last block whose fees were resolved,
+    //! keyed by its hash (see the use in getBlockMrcFees). Read and written
+    //! only under cs_main, as every method of this class is.
+    uint256 m_fees_memo_hash;
+    std::optional<CBlock> m_fees_memo_block;
 
     CWallet* m_wallet;
     //! Whether the IPC connection this is served on has closed
