@@ -41,8 +41,10 @@
 #include <boost/date_time/gregorian/gregorian.hpp>
 #include <boost/date_time/gregorian/greg_date.hpp>
 #include <util/strencodings.h>
+#include <optional>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 #include <util/string.h>
 
 using namespace GRC;
@@ -1395,91 +1397,58 @@ public:
 };
 
 
+//! Reads the active protocol entry for a scraper setting and parses its value as a T. Returns nothing when there is no
+//! active entry, when its value is empty, or when the value does not parse. A value that does not parse is logged.
 template<typename T>
-void ApplyCache(const std::string& key, T& result)
+std::optional<T> ReadProtocolSetting(const std::string& key)
 {
-    // Local reference to avoid double lookup. This is changed from ReadCache with Section::PROTOCOL to
-    // the shunt call in ProtocolRegistry GetProtocolEntryByKeyLegacy.
-    // const auto& entry = ReadCache(Section::PROTOCOL, key);
-    const auto& entry = GetProtocolRegistry().GetProtocolEntryByKeyLegacy(key);
+    const ProtocolEntryOption entry = GetProtocolRegistry().TryActive(key);
 
-    // If the entry has an empty string (no value) then leave the original undisturbed.
-    if (entry.value.empty())
-        return;
+    if (!entry || entry->m_value.empty()) return std::nullopt;
 
-    try
-    {
-        if (std::is_same<T, double>::value)
-        {
-            double out = 0.0;
+    const std::string& value = entry->m_value;
+    std::optional<T> result;
 
-            if (!ParseDouble(entry.value, &out))
-            {
-                throw std::invalid_argument("Argument is not parseable as a double.");
-            }
-
-            // Have to do the copy here and below, because otherwise the compiler complains about putting &result directly
-            // above, since this is a template.
-            result = out;
+    if constexpr (std::is_same_v<T, double>) {
+        double out = 0.0;
+        if (ParseDouble(value, &out)) result = out;
+    } else if constexpr (std::is_same_v<T, int64_t>) {
+        int64_t out = 0;
+        if (ParseInt64(value, &out)) result = out;
+    } else if constexpr (std::is_same_v<T, unsigned int>) {
+        unsigned int out = 0;
+        if (ParseUInt32(value, &out)) result = out;
+    } else if constexpr (std::is_same_v<T, bool>) {
+        if (value == "false" || value == "0") {
+            result = false;
+        } else if (value == "true" || value == "1") {
+            result = true;
         }
-        else if (std::is_same<T, int64_t>::value)
-        {
-            int64_t out = 0;
-
-            if (!ParseInt64(entry.value, &out))
-            {
-                throw std::invalid_argument("Argument is not parseable as an int64_t.");
-            }
-
-            result = out;
-        }
-        else if (std::is_same<T, unsigned int>::value)
-        {
-            unsigned int out = 0;
-
-            if (!ParseUInt32(entry.value, &out))
-            {
-                throw std::invalid_argument("Argument is not parseable as an unsigned int.");
-            }
-
-            result = out;
-        }
-        else if (std::is_same<T, bool>::value)
-        {
-            if (entry.value == "false" || entry.value == "0")
-            {
-                result = false;
-            }
-            else if (entry.value == "true" || entry.value == "1")
-            {
-                result = true;
-            }
-            else
-            {
-                throw std::invalid_argument("Argument not true or false");
-            }
-        }
-        else
-        {
-            result = boost::lexical_cast<T>(entry.value);
-        }
+    } else {
+        static_assert(std::is_same_v<T, std::string>, "ReadProtocolSetting has no parse for this type");
+        result = value;
     }
-    catch (const std::exception&)
-    {
+
+    if (!result) {
         _log(logattribute::ERR, "ScraperApplyAppCacheEntries", tfm::strformat("Ignoring bad AppCache entry for %s.", key));
     }
+
+    return result;
 }
 
-//! Applies an AppCache entry to an atomic setting. The entry is parsed into a copy of the current value, so an empty
-//! or bad entry leaves the setting as it was, and the result is stored in one step.
+//! Applies the active protocol entry for key to a scraper setting. A missing, empty or bad entry leaves the setting
+//! as it was.
 template<typename T>
-void ApplyCache(const std::string& key, std::atomic<T>& result)
+void ApplyCache(const std::string& key, T& setting)
 {
-    T value = result.load();
+    if (const std::optional<T> value = ReadProtocolSetting<T>(key)) setting = *value;
+}
 
-    ApplyCache(key, value);
-
-    result.store(value);
+//! Applies the active protocol entry for key to a scraper setting that is an atomic, in one store.
+template<typename T>
+void ApplyCache(const std::string& key, std::atomic<T>& setting)
+{
+    if (const std::optional<T> value = ReadProtocolSetting<T>(key)) setting.store(*value);
 }
 
 void ScraperApplyAppCacheEntries()
@@ -1500,23 +1469,21 @@ void ScraperApplyAppCacheEntries()
         ApplyCache("SCRAPER_CMANIFEST_RETENTION_TIME", SCRAPER_CMANIFEST_RETENTION_TIME);
         ApplyCache("SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES);
 
-        // These three use regular doubles in the ApplyCache, because an entry of zero or less must leave them as they
-        // are. A valid entry is then stored into the atomic variable. The purpose of the atomics is that the functions
-        // using the below are called many, many times in the scraper, and want to avoid the heavyweight LOCKs for these.
-        // The slight loss in atomicity in the transfer from the filled in local double to the store into the atomic is
-        // not important.
-        double mag_round = 0.0;
-        double network_magnitude = 0.0;
-        double cpid_mag_limit = 0.0;
+        // An entry of zero or less leaves these three as they are. They are atomics because the functions that use them
+        // are called many, many times in the scraper, and want to avoid the heavyweight LOCKs for these.
+        if (const auto mag_round = ReadProtocolSetting<double>("MAG_ROUND"); mag_round && *mag_round > 0.0) {
+            MAG_ROUND.store(*mag_round);
+        }
 
-        ApplyCache("MAG_ROUND", mag_round);
-        if (mag_round > 0.0) MAG_ROUND.store(mag_round);
+        if (const auto network_magnitude = ReadProtocolSetting<double>("NETWORK_MAGNITUDE");
+                network_magnitude && *network_magnitude > 0.0) {
+            NETWORK_MAGNITUDE.store(*network_magnitude);
+        }
 
-        ApplyCache("NETWORK_MAGNITUDE", network_magnitude);
-        if (network_magnitude > 0.0) NETWORK_MAGNITUDE.store(network_magnitude);
-
-        ApplyCache("CPID_MAG_LIMIT", cpid_mag_limit);
-        if (cpid_mag_limit > 0.0) CPID_MAG_LIMIT.store(cpid_mag_limit);
+        if (const auto cpid_mag_limit = ReadProtocolSetting<double>("CPID_MAG_LIMIT");
+                cpid_mag_limit && *cpid_mag_limit > 0.0) {
+            CPID_MAG_LIMIT.store(*cpid_mag_limit);
+        }
 
         ApplyCache("SCRAPER_CONVERGENCE_MINIMUM", SCRAPER_CONVERGENCE_MINIMUM);
         ApplyCache("SCRAPER_CONVERGENCE_RATIO", SCRAPER_CONVERGENCE_RATIO);

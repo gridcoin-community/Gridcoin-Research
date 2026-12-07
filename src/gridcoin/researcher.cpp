@@ -346,7 +346,9 @@ std::vector<std::string> FetchProjectsXml()
 //!
 bool ShouldEnforceTeamMembership()
 {
-    return GetProtocolRegistry().GetProtocolEntryByKeyLegacy("REQUIRE_TEAM_WHITELIST_MEMBERSHIP").value != "false";
+    const ProtocolEntryOption entry = GetProtocolRegistry().TryActive("REQUIRE_TEAM_WHITELIST_MEMBERSHIP");
+
+    return !entry || entry->m_value != "false";
 }
 
 //!
@@ -362,21 +364,22 @@ std::set<std::string> GetTeamWhitelist()
         return { };
     }
 
-    const AppCacheEntry entry = GetProtocolRegistry().GetProtocolEntryByKeyLegacy("TEAM_WHITELIST");
+    const ProtocolEntryOption entry = GetProtocolRegistry().TryActive("TEAM_WHITELIST");
 
-    if (entry.value.empty()) {
+    if (!entry || entry->m_value.empty()) {
         return { "gridcoin" };
     }
 
+    const std::string& value = entry->m_value;
     std::set<std::string> teams;
     std::string delimiter = "<>";
 
     // Handle the transition of the team whitelist delimiter from "|" to "<>":
-    if (entry.value.find(delimiter) == std::string::npos) {
+    if (value.find(delimiter) == std::string::npos) {
         delimiter = "|";
     }
 
-    for (auto&& team_name : split(entry.value, delimiter)) {
+    for (auto&& team_name : split(value, delimiter)) {
         if (team_name.empty()) {
             continue;
         }
