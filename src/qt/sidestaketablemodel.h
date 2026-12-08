@@ -39,13 +39,21 @@ public:
         Address,
         Allocation,
         Description,
-        Status
+        Status,
+        // Append new columns at the end: the Options dialog's column-width
+        // bookkeeping and existing call sites index these values.
+        Remainder,
+        StartDate,
+        EndDate
     };
 
     static constexpr std::initializer_list<ColumnIndex> all_ColumnIndex = {Address,
                                                                            Allocation,
                                                                            Description,
-                                                                           Status};
+                                                                           Status,
+                                                                           Remainder,
+                                                                           StartDate,
+                                                                           EndDate};
 
     /** Return status of edit/insert operation */
     enum EditStatus {
@@ -55,7 +63,9 @@ public:
         DUPLICATE_ADDRESS,      /**< Address already in sidestake registry */
         INVALID_ALLOCATION,     /**< Allocation is invalid (i.e. not parseable or not between 0.0 and 100.0) */
         INVALID_DESCRIPTION,    /**< Description contains an invalid character */
-        ELEVATION_REQUIRED      /**< Not saved: changing side stakes needs the wallet passphrase */
+        ELEVATION_REQUIRED,     /**< Not saved: changing side stakes needs the wallet passphrase */
+        INVALID_WINDOW,         /**< Window cannot be applied (negative epoch, or end before start) */
+        DUPLICATE_REMAINDER     /**< Wallet already has a remainder rule; only one is allowed */
     };
 
     /** @name Methods overridden from QAbstractTableModel
@@ -73,8 +83,15 @@ public:
 
     /** Add a sidestake to the model.
        Returns the added address on success, and an empty string otherwise.
+
+       The remainder flag and the date window travel as follow-up commands:
+       the interface's addLocal carries neither by design. \p start_time and
+       \p end_time are UTC epoch seconds, 0 meaning that side is unconstrained.
+       A remainder rule stores no percentage, so \p allocation is not parsed
+       (the add takes 0.0) when \p remainder is set.
      */
-    QString addRow(const QString &address, const QString &allocation, const QString description);
+    QString addRow(const QString &address, const QString &allocation, const QString description,
+                   bool remainder = false, int64_t start_time = 0, int64_t end_time = 0);
 
     EditStatus getEditStatus() const;
 

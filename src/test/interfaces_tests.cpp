@@ -2076,20 +2076,27 @@ BOOST_AUTO_TEST_CASE(sidestake_edits_need_a_settings_elevation)
     *(hash.begin()) = 0x61;
     const CTxDestination dest = CKeyID(hash);
     const std::string address = EncodeDestination(dest);
+    uint160 hash2;
+    *(hash2.begin()) = 0x62;
+    const CTxDestination dest2 = CKeyID(hash2);
+    const std::string address2 = EncodeDestination(dest2);
 
     // Start and end with no entry for the address and no side-stake keys stored.
     struct Cleanup {
         GRC::SideStakeRegistry& registry;
         CTxDestination dest;
+        CTxDestination dest2;
         void Run() const
         {
             registry.NonContractDelete(dest, /*save_to_file=*/false);
+            registry.NonContractDelete(dest2, /*save_to_file=*/false);
             BOOST_CHECK(updateRwSettings({{"sidestakeaddresses", util::SettingsValue{}},
                                           {"sidestakeallocations", util::SettingsValue{}},
-                                          {"sidestakedescriptions", util::SettingsValue{}}}));
+                                          {"sidestakedescriptions", util::SettingsValue{}},
+                                          {"sidestakenewrules", util::SettingsValue{}}}));
         }
         ~Cleanup() { Run(); }
-    } cleanup{registry, dest};
+    } cleanup{registry, dest, dest2};
     cleanup.Run();
 
     grc_test::EncryptedWalletSwap swap;
@@ -2124,6 +2131,9 @@ BOOST_AUTO_TEST_CASE(sidestake_edits_need_a_settings_elevation)
     BOOST_CHECK(sidestakes->setAllocation(address, 20).status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
     BOOST_CHECK(sidestakes->setDescription(address, "b").status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
     BOOST_CHECK(sidestakes->deleteLocal(address).status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
+    BOOST_CHECK(sidestakes->setStartDate(address, 1000).status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
+    BOOST_CHECK(sidestakes->setEndDate(address, 2000).status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
+    BOOST_CHECK(sidestakes->setRemainder(address, true).status == interfaces::SideStakeEditStatus::INVALID_ADDRESS);
     BOOST_CHECK(addresses() == before);
 
     BOOST_REQUIRE(wallet->beginElevation(grc_test::EncryptedWalletSwap::Passphrase(), CapabilityKind::Settings));
@@ -2141,18 +2151,55 @@ BOOST_AUTO_TEST_CASE(sidestake_edits_need_a_settings_elevation)
 
     BOOST_CHECK(sidestakes->setAllocation(address, 20).status == interfaces::SideStakeEditStatus::ELEVATION_REQUIRED);
     BOOST_CHECK(sidestakes->deleteLocal(address).status == interfaces::SideStakeEditStatus::ELEVATION_REQUIRED);
+
+    // The window and remainder commands answer no-change and invalid input without
+    // the passphrase, then demand it for anything real.
+    BOOST_CHECK(sidestakes->setStartDate(address, 0).status == interfaces::SideStakeEditStatus::NO_CHANGES);
+    BOOST_CHECK(sidestakes->setEndDate(address, 0).status == interfaces::SideStakeEditStatus::NO_CHANGES);
+    BOOST_CHECK(sidestakes->setRemainder(address, false).status == interfaces::SideStakeEditStatus::NO_CHANGES);
+    BOOST_CHECK(sidestakes->setStartDate(address, -1).status == interfaces::SideStakeEditStatus::INVALID_WINDOW);
+    BOOST_CHECK(sidestakes->setEndDate(address, -5).status == interfaces::SideStakeEditStatus::INVALID_WINDOW);
+    BOOST_CHECK(sidestakes->setStartDate(address, 1000).status == interfaces::SideStakeEditStatus::ELEVATION_REQUIRED);
+    BOOST_CHECK(sidestakes->setEndDate(address, 2000).status == interfaces::SideStakeEditStatus::ELEVATION_REQUIRED);
+    BOOST_CHECK(sidestakes->setRemainder(address, true).status == interfaces::SideStakeEditStatus::ELEVATION_REQUIRED);
+
+    BOOST_REQUIRE(wallet->beginElevation(grc_test::EncryptedWalletSwap::Passphrase(), CapabilityKind::Settings));
+    BOOST_CHECK(sidestakes->setStartDate(address, 1000).status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->setEndDate(address, 500).status == interfaces::SideStakeEditStatus::INVALID_WINDOW);
+    BOOST_CHECK(sidestakes->setEndDate(address, 2000).status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->setStartDate(address, 1000).status == interfaces::SideStakeEditStatus::NO_CHANGES);
+
+    // One remainder rule per wallet: the flag lands once, the second holder is
+    // refused, and a remainder rule stores no percentage (setAllocation refuses it).
+    BOOST_CHECK(sidestakes->addLocal(address2, 5, "rest").status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->setRemainder(address2, true).status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->setRemainder(address2, true).status == interfaces::SideStakeEditStatus::NO_CHANGES);
+    BOOST_CHECK(sidestakes->setRemainder(address, true).status == interfaces::SideStakeEditStatus::DUPLICATE_REMAINDER);
+    BOOST_CHECK(sidestakes->setAllocation(address2, 7).status == interfaces::SideStakeEditStatus::INVALID_ALLOCATION);
+    wallet->endElevation();
+
     {
         const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
         BOOST_REQUIRE_EQUAL(entries.size(), 1u);
         BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 10.0, 1e-6);
         BOOST_CHECK_EQUAL(entries.front()->GetDescription(), "b");
+        BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 1000);
+        BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2000);
+        BOOST_CHECK(!entries.front()->GetIsRemainder());
+    }
+    {
+        const auto entries = registry.Try(dest2, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK(entries.front()->GetIsRemainder());
     }
 
     // A standing full unlock needs no capability.
     w.Lock();
     BOOST_REQUIRE(w.Unlock(grc_test::EncryptedWalletSwap::Passphrase()));
     BOOST_CHECK(sidestakes->deleteLocal(address).status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->deleteLocal(address2).status == interfaces::SideStakeEditStatus::OK);
     BOOST_CHECK(registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL).empty());
+    BOOST_CHECK(registry.Try(dest2, GRC::SideStake::FilterFlag::LOCAL).empty());
     w.Lock();
 }
 

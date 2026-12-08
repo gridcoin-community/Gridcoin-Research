@@ -4445,7 +4445,7 @@ static const RPCHelpMan listsidestakes_help{
         {
             {RPCResult::Type::ARR, "sidestake_entries", "Active sidestake entries.",
                 {
-                    {RPCResult::Type::ELISION, "", "sidestake entry; address, allocation, type, status, and contract metadata if mandatory"},
+                    {RPCResult::Type::ELISION, "", "sidestake entry; address, allocation, type, status, and contract metadata if mandatory; local entries additionally carry remainder, start_time, end_time (UTC epoch seconds, 0 = unset), *_utc renderings when set, and window_status (unbounded | live | not_yet_active | ended)"},
                 }},
         }},
     RPCExamples{
@@ -4483,6 +4483,40 @@ UniValue listsidestakes(const UniValue& params)
         entry.pushKV("type", sidestake->IsMandatory() ? "mandatory" : "local");
         entry.pushKV("description", sidestake->GetDescription());
         entry.pushKV("status", sidestake->StatusToString());
+
+        if (!sidestake->IsMandatory()) {
+            // The window is judged here only for display and accounting; the applied
+            // decision happens in the miner on candidate block time. The RPC answers
+            // out-of-window distinctly so a caller can tell "not stored inactive" from
+            // "stored active but outside its dates" right now.
+            entry.pushKV("remainder", sidestake->GetIsRemainder());
+
+            const int64_t start_time = sidestake->GetStartTime();
+            const int64_t end_time = sidestake->GetEndTime();
+
+            entry.pushKV("start_time", start_time);
+            entry.pushKV("end_time", end_time);
+
+            if (start_time != 0) {
+                entry.pushKV("start_time_utc", DateTimeStrFormat("%Y-%m-%dT%H:%M:%SZ", start_time));
+            }
+
+            if (end_time != 0) {
+                entry.pushKV("end_time_utc", DateTimeStrFormat("%Y-%m-%dT%H:%M:%SZ", end_time));
+            }
+
+            const int64_t now = GetAdjustedTime();
+
+            if (start_time != 0 && now < start_time) {
+                entry.pushKV("window_status", "not_yet_active");
+            } else if (end_time != 0 && now > end_time) {
+                entry.pushKV("window_status", "ended");
+            } else if (start_time == 0 && end_time == 0) {
+                entry.pushKV("window_status", "unbounded");
+            } else {
+                entry.pushKV("window_status", "live");
+            }
+        }
 
         if (sidestake->IsMandatory()) {
             entry.pushKV("tx_hash", sidestake->GetHash().ToString());
