@@ -3253,6 +3253,19 @@ UniValue addkey(const UniValue& params)
     }
     case GRC::ContractType::PROTOCOL:
     {
+        // An entry for a scraper setting must hold a value the scraper can use. From block version 15 a contract
+        // that adds one that does not is invalid, and addkey refuses it at any height.
+        if (action == GRC::ContractAction::ADD && GRC::IsScraperProtocolKey(params[2].get_str())) {
+            std::string reason;
+
+            if (!GRC::CheckScraperEntryValue(params[2].get_str(), params[3].get_str(), reason)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Protocol entry %s = %s refused: %s",
+                                                                    params[2].get_str(),
+                                                                    params[3].get_str(),
+                                                                    reason));
+            }
+        }
+
         if (block_v13_enabled) {
             GRC::ProtocolEntryStatus status = GRC::ProtocolEntryStatus::UNKNOWN;
 

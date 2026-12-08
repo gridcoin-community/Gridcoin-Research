@@ -100,6 +100,7 @@ consensus-critical at a specific block version activation height. The
 | `MaxMagnitudeWeightFactor` | 1 | `BlockV13Height` | Upper clamp for voting magnitude weight factor |
 | `StandardContractReplayLookback` | 180 days | `BlockV11Height` | Contract validity window for types without registry DB (not applicable v13+ for protocol entries) |
 | `PendingPoolRetention` | 28,800 blocks (~30 days at ~90s spacing) | `BlockV15Height` | PENDING pool registrations and POOL_APPROVE OPEN authorizations are query-time expired after this many blocks (issue #1783). Overridable on regtest (ignored on mainnet and testnet) via hidden `-pendingpoolretention`; consensus-affecting. See §11.3.1. |
+| `ScraperConvergenceMinimumFloor` | 2 (mainnet), 1 (testnet, regtest) | `BlockV15Height` | Least value of a `SCRAPER_CONVERGENCE_MINIMUM` protocol entry. On mainnet a lone scraper never forms a convergence; on a test network one may, for testing other than the convergence pipeline. `addkey` refuses a lower value at any height. See §11.11. |
 
 > **Source:** `CMainParams` (mainnet), `CTestNetParams`
 > (testnet) in `src/chainparams.cpp`
@@ -770,6 +771,7 @@ are inactive, until a mandatory release sets them.
 | The retarget is log-linear in the parent spacing, and the kernel target eases after a long gap | `BlockV15Height` | §11.10 |
 | A new mandatory sidestake allocation is positive and in basis points, and the total is judged on what the contract would leave | `BlockV15Height` | §11.11 |
 | A new `magnitudeunit` or `magnitudeweightfactor` protocol entry is validated on entry | `BlockV15Height` | §11.11 |
+| A new protocol entry for a scraper setting carries a value the scraper can use | `BlockV15Height` | §11.11 |
 | A transaction that carries a MESSAGE contract is invalid | `MessageContractDisableHeight` | §11.12 |
 | A poll's eligibility claim is version 2 | `PollMultiAddressHeight` | §11.13 |
 | A poll's eligibility claim names each address key and each output once | `BlockV15Height` | §11.13 |
@@ -1125,7 +1127,41 @@ maximum.
 A value outside the clamp ranges of §9.3 and §9.4 passes this check and is
 clamped where it is used.
 
-> **Source:** `SideStakeRegistry::ValidateAtHeight()` in `src/gridcoin/sidestake.cpp`; `ProtocolRegistry::ValidateAtHeight()`, `IsMagnitudeProtocolKey()` and `CheckMagnitudeEntryValue()` in `src/gridcoin/protocol.cpp`; `MAX_MAGNITUDE_ENTRY_TERM` in `src/gridcoin/protocol.h`.
+From `BlockV15Height` an ADD of a scraper setting's entry must also carry a
+value the scraper can use. The key must match exactly, and the value depends
+on the setting:
+
+- `scrapersleep`: a whole number from 60,000 to 600,000 (milliseconds), and
+  `activebeforesb`: a whole number from 300 to 86,400 (seconds), the ranges that
+  `-scrapersleep` (60 to 600 seconds) and `-activebeforesb` are clamped to.
+- `SCRAPER_CONVERGENCE_MINIMUM`: a whole number from
+  `ScraperConvergenceMinimumFloor` to 4,294,967,295. The floor is 2 on mainnet,
+  so a lone scraper never forms a convergence, and 1 on testnet and regtest,
+  where a single scraper may form convergences for testing other than the
+  convergence pipeline.
+- `SCRAPER_MISBEHAVING_NODE_BANSCORE`: a whole number from 0 to 100, the
+  default `-banscore`, at which a peer is banned at once.
+- `SCRAPER_FILE_RETENTION_TIME`, `EXPLORER_EXTENDED_FILE_RETENTION_TIME` and
+  `SCRAPER_CMANIFEST_RETENTION_TIME`: a whole number from 0 to
+  9,223,372,036,854,775,807.
+- `SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD`: a whole number from 60 to 600
+  (seconds), the range of `scrapersleep` in seconds, so housekeeping can clear
+  a deauthorized scraper's manifests before a node that relays one is
+  penalized.
+- `SCRAPER_RETAIN_NONCURRENT_FILES`, `SCRAPER_CMANIFEST_RETAIN_NONCURRENT`,
+  `SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES`,
+  `ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD` and `REQUIRE_TEAM_WHITELIST_MEMBERSHIP`:
+  `true`, `false`, `1` or `0`.
+- `MAG_ROUND`, `NETWORK_MAGNITUDE` and `CPID_MAG_LIMIT`: a number written with
+  digits, a sign, a decimal point and an exponent only, from 1e-6 to 1e12
+  (`MIN_SCRAPER_SETTING_DOUBLE`, `MAX_SCRAPER_SETTING_DOUBLE`).
+- `SCRAPER_CONVERGENCE_RATIO` and `CONVERGENCE_BY_PROJECT_RATIO`: such a number
+  from 1e-6 to 1.
+- `TEAM_WHITELIST` and `EXTERNAL_ADAPTER_PROJECTS`: any text that is not empty.
+
+The `addkey` RPC refuses such an ADD, with the reason, at any height.
+
+> **Source:** `SideStakeRegistry::ValidateAtHeight()` in `src/gridcoin/sidestake.cpp`; `ProtocolRegistry::ValidateAtHeight()`, `IsMagnitudeProtocolKey()`, `CheckMagnitudeEntryValue()`, `IsScraperProtocolKey()`, `CheckScraperEntryValue()` and `ParseScraperSettingValue()` in `src/gridcoin/protocol.cpp`; `MAX_MAGNITUDE_ENTRY_TERM`, `MIN_SCRAPER_SETTING_DOUBLE` and `MAX_SCRAPER_SETTING_DOUBLE` in `src/gridcoin/protocol.h`; `ScraperConvergenceMinimumFloor` in `src/consensus/params.h` and `src/chainparams.cpp`; `addkey` in `src/rpc/blockchain.cpp`.
 
 ### 11.12 MESSAGE Contracts Disabled
 
