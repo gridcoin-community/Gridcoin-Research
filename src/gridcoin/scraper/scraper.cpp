@@ -152,17 +152,46 @@ static std::string NormalizeProjectUrl(std::string url)
 * Global Defaults    *
 *********************/
 
-// These can be overridden by the GetArgs in init.cpp (i.e. config file or command line args) or ScraperApplyAppCacheEntries.
-// The appcache entries will take precedence over command line args.
+namespace {
+// The built-in default of each scraper setting that a protocol entry can set. Every setting starts at its default,
+// except that scrapersleep and activebeforesb take their arguments when given (ScraperApplyStartupArgs()). From block
+// version 15 a setting with no usable protocol entry goes back to the value it started with.
+constexpr unsigned int DEFAULT_SCRAPER_SLEEP = 300000;
+constexpr unsigned int DEFAULT_ACTIVE_BEFORE_SB = 14400;
+constexpr bool DEFAULT_SCRAPER_RETAIN_NONCURRENT_FILES = true;
+constexpr int64_t DEFAULT_SCRAPER_FILE_RETENTION_TIME = 48 * 3600;
+constexpr int64_t DEFAULT_EXPLORER_EXTENDED_FILE_RETENTION_TIME = 168 * 3600;
+constexpr bool DEFAULT_SCRAPER_CMANIFEST_RETAIN_NONCURRENT = true;
+constexpr int64_t DEFAULT_SCRAPER_CMANIFEST_RETENTION_TIME = 48 * 3600;
+constexpr bool DEFAULT_SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES = false;
+constexpr double DEFAULT_MAG_ROUND = 0.01;
+constexpr double DEFAULT_NETWORK_MAGNITUDE = 115000;
+constexpr double DEFAULT_CPID_MAG_LIMIT = GRC::Magnitude::MAX;
+constexpr unsigned int DEFAULT_SCRAPER_CONVERGENCE_MINIMUM = 2;
+constexpr double DEFAULT_SCRAPER_CONVERGENCE_RATIO = 0.6;
+constexpr double DEFAULT_CONVERGENCE_BY_PROJECT_RATIO = 0.75;
+constexpr bool DEFAULT_ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD = false;
+constexpr unsigned int DEFAULT_SCRAPER_MISBEHAVING_NODE_BANSCORE = 0;
+constexpr bool DEFAULT_REQUIRE_TEAM_WHITELIST_MEMBERSHIP = false;
+const std::string DEFAULT_TEAM_WHITELIST = "Gridcoin";
+const std::string DEFAULT_EXTERNAL_ADAPTER_PROJECTS {};
+constexpr int64_t DEFAULT_SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD = 300;
+} // anonymous namespace
+
+// scrapersleep and activebeforesb can be set from the config file or the command line (ScraperApplyStartupArgs()), and
+// every setting by a protocol entry (ScraperApplyAppCacheEntries()), which takes precedence.
 
 /** The amount of time to wait between scraper loop runs. This is in
  * milliseconds.
  */
-unsigned int nScraperSleep GUARDED_BY(cs_ScraperGlobals) = 300000;
+unsigned int nScraperSleep GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_SLEEP;
 /** The amount of time before SB is due to start scraping. This is in
  * seconds.
  */
-std::atomic<unsigned int> nActiveBeforeSB {14400};
+std::atomic<unsigned int> nActiveBeforeSB {DEFAULT_ACTIVE_BEFORE_SB};
+/** The values scrapersleep and activebeforesb started with: the defaults, or the arguments when given. */
+unsigned int nScraperSleepAtStartup GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_SLEEP;
+std::atomic<unsigned int> nActiveBeforeSBAtStartup {DEFAULT_ACTIVE_BEFORE_SB};
 
 /** Explorer mode flag. Only effective if scraper is active. */
 std::atomic<bool> fExplorer {false};
@@ -170,25 +199,25 @@ std::atomic<bool> fExplorer {false};
 // These can be overridden by ScraperApplyAppCacheEntries() and are likely consensus affecting parameters.
 
 /** The flag to control whether non-current statistics files are retained. */
-std::atomic<bool> SCRAPER_RETAIN_NONCURRENT_FILES {true};
+std::atomic<bool> SCRAPER_RETAIN_NONCURRENT_FILES {DEFAULT_SCRAPER_RETAIN_NONCURRENT_FILES};
 /** Define 48 hour retention time for stats files, current or not. */
-std::atomic<int64_t> SCRAPER_FILE_RETENTION_TIME {48 * 3600};
+std::atomic<int64_t> SCRAPER_FILE_RETENTION_TIME {DEFAULT_SCRAPER_FILE_RETENTION_TIME};
 /** Define extended file retention time for explorer mode. */
-std::atomic<int64_t> EXPLORER_EXTENDED_FILE_RETENTION_TIME {168 * 3600};
+std::atomic<int64_t> EXPLORER_EXTENDED_FILE_RETENTION_TIME {DEFAULT_EXPLORER_EXTENDED_FILE_RETENTION_TIME};
 /** Define whether prior CScraperManifests are kept. */
-std::atomic<bool> SCRAPER_CMANIFEST_RETAIN_NONCURRENT {true};
+std::atomic<bool> SCRAPER_CMANIFEST_RETAIN_NONCURRENT {DEFAULT_SCRAPER_CMANIFEST_RETAIN_NONCURRENT};
 /** Define CManifest scraper object retention time. */
-int64_t SCRAPER_CMANIFEST_RETENTION_TIME GUARDED_BY(cs_ScraperGlobals) = 48 * 3600;
+int64_t SCRAPER_CMANIFEST_RETENTION_TIME GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_CMANIFEST_RETENTION_TIME;
 /** Define whether non-current proj files are included published manifests. */
-std::atomic<bool> SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES {false};
+std::atomic<bool> SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES {DEFAULT_SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES};
 
 // These are atomics so no explicit locking required.
 /** Define significance level for magnitude rounding in the scraper. */
-std::atomic<double> MAG_ROUND = 0.01;
+std::atomic<double> MAG_ROUND = DEFAULT_MAG_ROUND;
 /** Define network-wide total magnitude */
-std::atomic<double> NETWORK_MAGNITUDE = 115000;
+std::atomic<double> NETWORK_MAGNITUDE = DEFAULT_NETWORK_MAGNITUDE;
 /** Define magnitude limit for CPID magnitude entry. */
-std::atomic<double> CPID_MAG_LIMIT = GRC::Magnitude::MAX;
+std::atomic<double> CPID_MAG_LIMIT = DEFAULT_CPID_MAG_LIMIT;
 
 // The settings below are consensus critical.
 /**
@@ -200,30 +229,30 @@ std::atomic<double> CPID_MAG_LIMIT = GRC::Magnitude::MAX;
  * cross checking, and is undesirable, because the scrapers are not supposed to be
  * trusted entities.
  */
-unsigned int SCRAPER_CONVERGENCE_MINIMUM GUARDED_BY(cs_ScraperGlobals) = 2;
+unsigned int SCRAPER_CONVERGENCE_MINIMUM GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_CONVERGENCE_MINIMUM;
 /** 0.6 seems like a reasonable standard for agreement. It will require...
  * 2 out of 3, 3 out of 4, 3 out of 5, 4 out of 6, 5 out of 7, 5 out of 8, etc.
  */
-double SCRAPER_CONVERGENCE_RATIO GUARDED_BY(cs_ScraperGlobals) = 0.6;
+double SCRAPER_CONVERGENCE_RATIO GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_CONVERGENCE_RATIO;
 /** By Project Fallback convergence rule as a ratio of projects converged vs whitelist.
  * For 20 whitelisted projects this means up to five can be excluded and a contract formed.
  */
-std::atomic<double> CONVERGENCE_BY_PROJECT_RATIO {0.75};
+std::atomic<double> CONVERGENCE_BY_PROJECT_RATIO {DEFAULT_CONVERGENCE_BY_PROJECT_RATIO};
 /** Allow non-scraper nodes to download stats */
-std::atomic<bool> ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD {false};
+std::atomic<bool> ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD {DEFAULT_ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD};
 /** Misbehaving scraper node banscore */
-unsigned int SCRAPER_MISBEHAVING_NODE_BANSCORE GUARDED_BY(cs_ScraperGlobals) = 0;
+unsigned int SCRAPER_MISBEHAVING_NODE_BANSCORE GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_MISBEHAVING_NODE_BANSCORE;
 /** Require team membership in team whitelist */
-std::atomic<bool> REQUIRE_TEAM_WHITELIST_MEMBERSHIP {false};
+std::atomic<bool> REQUIRE_TEAM_WHITELIST_MEMBERSHIP {DEFAULT_REQUIRE_TEAM_WHITELIST_MEMBERSHIP};
 /** Default team whitelist. Remember this will be overridden by appcache entries. */
-std::string TEAM_WHITELIST GUARDED_BY(cs_ScraperGlobals) = "Gridcoin";
+std::string TEAM_WHITELIST GUARDED_BY(cs_ScraperGlobals) = DEFAULT_TEAM_WHITELIST;
 /** This is a short term place to hold projects that require an external adapter for the scrapers. This will be retired after
   the block v13/superblock v3/project v4 mandatory */
-std::string EXTERNAL_ADAPTER_PROJECTS GUARDED_BY(cs_ScraperGlobals) = std::string{};
+std::string EXTERNAL_ADAPTER_PROJECTS GUARDED_BY(cs_ScraperGlobals) = DEFAULT_EXTERNAL_ADAPTER_PROJECTS;
 /** This is the period after the deauthorizing of a scraper in seconds before the nodes will start
  * to assign banscore to nodes sending unauthorized manifests.
  */
-int64_t SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD GUARDED_BY(cs_ScraperGlobals) = 300;
+int64_t SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD GUARDED_BY(cs_ScraperGlobals) = DEFAULT_SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
 
 mTeamIDs TeamIDMap GUARDED_BY(cs_TeamIDMap);
 
@@ -330,9 +359,19 @@ unsigned int NumScrapersForSupermajority(unsigned int nScraperCount)
  */
 AppCacheSection GetScrapersCache();
 /**
- * @brief Applies protocol app cache entries to the scraper globals
+ * @brief Applies the protocol entries to the scraper settings
+ * @param from_v15 Whether the chain tip is at or past block version 15 (ScraperTipAtV15()). Below it, a setting takes
+ * the value of its active entry when the value parses, and otherwise keeps the value it has. From it, a setting takes
+ * its newest usable entry (CheckScraperEntryValue()), or the value it started with when there is none.
  */
-void ScraperApplyAppCacheEntries();
+void ScraperApplyAppCacheEntries(bool from_v15);
+/**
+ * @brief Whether the chain tip is at or past block version 15, which decides how the protocol entries set the scraper
+ * settings. It takes cs_main briefly, so call it before taking cs_Scraper, cs_ScraperGlobals or
+ * CScraperManifest::cs_mapManifest. The staking miner holds cs_main when it runs the scraper, so cs_main must never be
+ * taken under those.
+ */
+bool ScraperTipAtV15() LOCKS_EXCLUDED(cs_Scraper, cs_ScraperGlobals, CScraperManifest::cs_mapManifest);
 /**
  * @brief The scraper "main". This function is the main loop for scraper operation.
  * @param bSingleShot. Set true for a singleshot pass at statistics collection, false (default) for normal, while loop
@@ -361,7 +400,7 @@ bool UserpassPopulated() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper);
  * the VerifiedBeacons from disk.
  * @return
  */
-bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper);
+bool ScraperDirectoryAndConfigSanity(bool from_v15) EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper);
 /**
  * @brief Stores the current beacon map to the provided file path
  * @param file
@@ -1436,22 +1475,80 @@ std::optional<T> ReadProtocolSetting(const std::string& key)
     return result;
 }
 
-//! Applies the active protocol entry for key to a scraper setting. A missing, empty or bad entry leaves the setting
-//! as it was.
+//! Reads the newest usable protocol entry for a scraper setting (ProtocolRegistry::TryLastUsableScraperEntry()) and
+//! parses its value as a T. Returns nothing when the setting has no usable entry. A current entry that is not usable
+//! is logged with the reason.
 template<typename T>
-void ApplyCache(const std::string& key, T& setting)
+std::optional<T> ReadUsableProtocolSetting(const std::string& key)
 {
-    if (const std::optional<T> value = ReadProtocolSetting<T>(key)) setting = *value;
+    ProtocolRegistry& registry = GetProtocolRegistry();
+
+    if (const ProtocolEntryOption current = registry.TryActive(key)) {
+        std::string reason;
+
+        if (!CheckScraperEntryValue(key, current->m_value, reason)) {
+            _log(logattribute::ERR, "ScraperApplyAppCacheEntries",
+                 tfm::strformat("Ignoring bad AppCache entry for %s: %s.", key, reason));
+        }
+    }
+
+    const ProtocolEntryOption entry = registry.TryLastUsableScraperEntry(key);
+    T value {};
+
+    if (!entry || !ParseScraperSettingValue(entry->m_value, value)) return std::nullopt;
+
+    return value;
 }
 
-//! Applies the active protocol entry for key to a scraper setting that is an atomic, in one store.
+//! Applies the protocol entries for key to a scraper setting. Below v15 the active entry is applied when its value
+//! parses, and a missing or bad entry leaves the setting as it was. From v15 the setting takes its newest usable entry,
+//! or its startup value when there is none, so a deleted entry no longer leaves its value behind.
 template<typename T>
-void ApplyCache(const std::string& key, std::atomic<T>& setting)
+void ApplyCache(const std::string& key, T& setting, const T& startup, const bool from_v15)
 {
-    if (const std::optional<T> value = ReadProtocolSetting<T>(key)) setting.store(*value);
+    if (from_v15) {
+        setting = ReadUsableProtocolSetting<T>(key).value_or(startup);
+    } else if (const std::optional<T> value = ReadProtocolSetting<T>(key)) {
+        setting = *value;
+    }
 }
 
-void ScraperApplyAppCacheEntries()
+//! The same for a scraper setting that is an atomic, in one store.
+template<typename T>
+void ApplyCache(const std::string& key, std::atomic<T>& setting, const T& startup, const bool from_v15)
+{
+    if (from_v15) {
+        setting.store(ReadUsableProtocolSetting<T>(key).value_or(startup));
+    } else if (const std::optional<T> value = ReadProtocolSetting<T>(key)) {
+        setting.store(*value);
+    }
+}
+
+void ScraperApplyStartupArgs()
+{
+    // Default to 300 sec (5 min), clamp to 60 minimum, 600 maximum - converted to milliseconds.
+    const unsigned int scraper_sleep = std::clamp<int64_t>(gArgs.GetArg("-scrapersleep", 300), 60, 600) * 1000;
+
+    // Default to 14400 sec (4 hrs), clamp to 300 minimum, 86400 maximum (meaning active all of the time).
+    const unsigned int active_before_sb = std::clamp<int64_t>(gArgs.GetArg("-activebeforesb", 14400), 300, 86400);
+
+    {
+        LOCK(cs_ScraperGlobals);
+
+        nScraperSleep = scraper_sleep;
+        nScraperSleepAtStartup = scraper_sleep;
+    }
+
+    nActiveBeforeSB.store(active_before_sb);
+    nActiveBeforeSBAtStartup.store(active_before_sb);
+}
+
+bool ScraperTipAtV15()
+{
+    return WITH_LOCK(cs_main, return IsV15Enabled(nBestHeight));
+}
+
+void ScraperApplyAppCacheEntries(const bool from_v15)
 {
     {
         LOCK(cs_ScraperGlobals);
@@ -1459,41 +1556,62 @@ void ScraperApplyAppCacheEntries()
         // If there are AppCache entries for the defaults in scraper.h override them. For the first two, this will also
         // override any GetArgs supplied from the command line, which is appropriate as network policy should take precedence.
 
-        ApplyCache("scrapersleep", nScraperSleep);
-        ApplyCache("activebeforesb", nActiveBeforeSB);
+        ApplyCache("scrapersleep", nScraperSleep, nScraperSleepAtStartup, from_v15);
+        ApplyCache("activebeforesb", nActiveBeforeSB, nActiveBeforeSBAtStartup.load(), from_v15);
 
-        ApplyCache("SCRAPER_RETAIN_NONCURRENT_FILES", SCRAPER_RETAIN_NONCURRENT_FILES);
-        ApplyCache("SCRAPER_FILE_RETENTION_TIME", SCRAPER_FILE_RETENTION_TIME);
-        ApplyCache("EXPLORER_EXTENDED_FILE_RETENTION_TIME", EXPLORER_EXTENDED_FILE_RETENTION_TIME);
-        ApplyCache("SCRAPER_CMANIFEST_RETAIN_NONCURRENT", SCRAPER_CMANIFEST_RETAIN_NONCURRENT);
-        ApplyCache("SCRAPER_CMANIFEST_RETENTION_TIME", SCRAPER_CMANIFEST_RETENTION_TIME);
-        ApplyCache("SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES);
+        ApplyCache("SCRAPER_RETAIN_NONCURRENT_FILES", SCRAPER_RETAIN_NONCURRENT_FILES,
+                   DEFAULT_SCRAPER_RETAIN_NONCURRENT_FILES, from_v15);
+        ApplyCache("SCRAPER_FILE_RETENTION_TIME", SCRAPER_FILE_RETENTION_TIME,
+                   DEFAULT_SCRAPER_FILE_RETENTION_TIME, from_v15);
+        ApplyCache("EXPLORER_EXTENDED_FILE_RETENTION_TIME", EXPLORER_EXTENDED_FILE_RETENTION_TIME,
+                   DEFAULT_EXPLORER_EXTENDED_FILE_RETENTION_TIME, from_v15);
+        ApplyCache("SCRAPER_CMANIFEST_RETAIN_NONCURRENT", SCRAPER_CMANIFEST_RETAIN_NONCURRENT,
+                   DEFAULT_SCRAPER_CMANIFEST_RETAIN_NONCURRENT, from_v15);
+        ApplyCache("SCRAPER_CMANIFEST_RETENTION_TIME", SCRAPER_CMANIFEST_RETENTION_TIME,
+                   DEFAULT_SCRAPER_CMANIFEST_RETENTION_TIME, from_v15);
+        ApplyCache("SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES,
+                   DEFAULT_SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES, from_v15);
 
-        // An entry of zero or less leaves these three as they are. They are atomics because the functions that use them
-        // are called many, many times in the scraper, and want to avoid the heavyweight LOCKs for these.
-        if (const auto mag_round = ReadProtocolSetting<double>("MAG_ROUND"); mag_round && *mag_round > 0.0) {
-            MAG_ROUND.store(*mag_round);
+        // These three are atomics because the functions that use them are called many, many times in the scraper, and
+        // want to avoid the heavyweight LOCKs for these.
+        if (from_v15) {
+            // CheckScraperEntryValue() finds an entry of zero or less for these three not usable.
+            ApplyCache("MAG_ROUND", MAG_ROUND, DEFAULT_MAG_ROUND, from_v15);
+            ApplyCache("NETWORK_MAGNITUDE", NETWORK_MAGNITUDE, DEFAULT_NETWORK_MAGNITUDE, from_v15);
+            ApplyCache("CPID_MAG_LIMIT", CPID_MAG_LIMIT, DEFAULT_CPID_MAG_LIMIT, from_v15);
+        } else {
+            // An entry of zero or less leaves these three as they are.
+            if (const auto mag_round = ReadProtocolSetting<double>("MAG_ROUND"); mag_round && *mag_round > 0.0) {
+                MAG_ROUND.store(*mag_round);
+            }
+
+            if (const auto network_magnitude = ReadProtocolSetting<double>("NETWORK_MAGNITUDE");
+                    network_magnitude && *network_magnitude > 0.0) {
+                NETWORK_MAGNITUDE.store(*network_magnitude);
+            }
+
+            if (const auto cpid_mag_limit = ReadProtocolSetting<double>("CPID_MAG_LIMIT");
+                    cpid_mag_limit && *cpid_mag_limit > 0.0) {
+                CPID_MAG_LIMIT.store(*cpid_mag_limit);
+            }
         }
 
-        if (const auto network_magnitude = ReadProtocolSetting<double>("NETWORK_MAGNITUDE");
-                network_magnitude && *network_magnitude > 0.0) {
-            NETWORK_MAGNITUDE.store(*network_magnitude);
-        }
-
-        if (const auto cpid_mag_limit = ReadProtocolSetting<double>("CPID_MAG_LIMIT");
-                cpid_mag_limit && *cpid_mag_limit > 0.0) {
-            CPID_MAG_LIMIT.store(*cpid_mag_limit);
-        }
-
-        ApplyCache("SCRAPER_CONVERGENCE_MINIMUM", SCRAPER_CONVERGENCE_MINIMUM);
-        ApplyCache("SCRAPER_CONVERGENCE_RATIO", SCRAPER_CONVERGENCE_RATIO);
-        ApplyCache("CONVERGENCE_BY_PROJECT_RATIO", CONVERGENCE_BY_PROJECT_RATIO);
-        ApplyCache("ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD);
-        ApplyCache("SCRAPER_MISBEHAVING_NODE_BANSCORE", SCRAPER_MISBEHAVING_NODE_BANSCORE);
-        ApplyCache("REQUIRE_TEAM_WHITELIST_MEMBERSHIP", REQUIRE_TEAM_WHITELIST_MEMBERSHIP);
-        ApplyCache("TEAM_WHITELIST", TEAM_WHITELIST);
-        ApplyCache("EXTERNAL_ADAPTER_PROJECTS", EXTERNAL_ADAPTER_PROJECTS);
-        ApplyCache("SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD);
+        ApplyCache("SCRAPER_CONVERGENCE_MINIMUM", SCRAPER_CONVERGENCE_MINIMUM,
+                   DEFAULT_SCRAPER_CONVERGENCE_MINIMUM, from_v15);
+        ApplyCache("SCRAPER_CONVERGENCE_RATIO", SCRAPER_CONVERGENCE_RATIO,
+                   DEFAULT_SCRAPER_CONVERGENCE_RATIO, from_v15);
+        ApplyCache("CONVERGENCE_BY_PROJECT_RATIO", CONVERGENCE_BY_PROJECT_RATIO,
+                   DEFAULT_CONVERGENCE_BY_PROJECT_RATIO, from_v15);
+        ApplyCache("ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD,
+                   DEFAULT_ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD, from_v15);
+        ApplyCache("SCRAPER_MISBEHAVING_NODE_BANSCORE", SCRAPER_MISBEHAVING_NODE_BANSCORE,
+                   DEFAULT_SCRAPER_MISBEHAVING_NODE_BANSCORE, from_v15);
+        ApplyCache("REQUIRE_TEAM_WHITELIST_MEMBERSHIP", REQUIRE_TEAM_WHITELIST_MEMBERSHIP,
+                   DEFAULT_REQUIRE_TEAM_WHITELIST_MEMBERSHIP, from_v15);
+        ApplyCache("TEAM_WHITELIST", TEAM_WHITELIST, DEFAULT_TEAM_WHITELIST, from_v15);
+        ApplyCache("EXTERNAL_ADAPTER_PROJECTS", EXTERNAL_ADAPTER_PROJECTS, DEFAULT_EXTERNAL_ADAPTER_PROJECTS, from_v15);
+        ApplyCache("SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD,
+                   DEFAULT_SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD, from_v15);
 
         _log(logattribute::INFO, "ScraperApplyAppCacheEntries",
              "scrapersleep = " + ToString(nScraperSleep));
@@ -1638,9 +1756,11 @@ void Scraper(bool bSingleShot)
         // Now that we are in sync, refresh from the AppCache and check for proper directory/file structure.
         // Also delete any unauthorized CScraperManifests received before the wallet was in sync.
         {
+            const bool from_v15 = ScraperTipAtV15();
+
             LOCK(cs_Scraper);
 
-            ScraperDirectoryAndConfigSanity();
+            ScraperDirectoryAndConfigSanity(from_v15);
 
             // UnauthorizedCScraperManifests should only be seen on the first invocation after getting in sync
             // See the comment on the function.
@@ -1673,10 +1793,12 @@ void Scraper(bool bSingleShot)
 
                 // Take a lock on the whole scraper for this...
                 {
+                    const bool from_v15 = ScraperTipAtV15();
+
                     LOCK(cs_Scraper);
 
                     // The only things we do here while quiescent
-                    ScraperDirectoryAndConfigSanity();
+                    ScraperDirectoryAndConfigSanity(from_v15);
                     ScraperCullAndBinCScraperManifests();
                 }
 
@@ -1885,9 +2007,11 @@ void ScraperSubscriber()
         // ScraperHousekeeping items are only run in this thread if not handled by the Scraper() thread.
         if (!fScraperActive.load())
         {
+            const bool from_v15 = ScraperTipAtV15();
+
             LOCK(cs_Scraper);
 
-            ScraperDirectoryAndConfigSanity();
+            ScraperDirectoryAndConfigSanity(from_v15);
             // UnauthorizedCScraperManifests should only be seen on the first invocation after getting in sync
             // See the comment on the function.
 
@@ -1960,9 +2084,9 @@ bool ScraperHousekeeping() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
     return true;
 }
 
-bool ScraperDirectoryAndConfigSanity() EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
+bool ScraperDirectoryAndConfigSanity(const bool from_v15) EXCLUSIVE_LOCKS_REQUIRED(cs_Scraper)
 {
-    ScraperApplyAppCacheEntries();
+    ScraperApplyAppCacheEntries(from_v15);
 
     // Check to see if the Scraper directory exists and is a directory. If not create it.
     if (fs::exists(pathScraper))
@@ -4681,6 +4805,9 @@ std::string ToPlainFileNamePart(const std::string& str)
 
 bool ScraperSaveCScraperManifestToFiles(uint256 nManifestHash)
 {
+    // Read before cs_mapManifest is taken. See ScraperTipAtV15().
+    const bool from_v15 = ScraperTipAtV15();
+
     // Check to see if the hash exists in the manifest map, and if not, bail.
     LOCK(CScraperManifest::cs_mapManifest);
 
@@ -4699,7 +4826,7 @@ bool ScraperSaveCScraperManifestToFiles(uint256 nManifestHash)
     {
         LOCK(cs_Scraper);
 
-        ScraperDirectoryAndConfigSanity();
+        ScraperDirectoryAndConfigSanity(from_v15);
     }
 
     fs::path savepath = pathScraper / "manifest_dump";

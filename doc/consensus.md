@@ -801,6 +801,7 @@ are inactive, until a mandatory release sets them.
 | The scraper and superblock code treats the node as in sync until the block before the tip is one hour old | `BlockV15Height` | §11.23 |
 | The values in the statistics that make a superblock are finite and not negative | `BlockV15Height` | §11.24 |
 | A received scraper manifest's signature has the form that `CKey::Sign()` writes (a network rule) | `BlockV15Height`, at the receiver's tip | §11.25 |
+| A scraper setting with no usable protocol entry takes the value the node started with, and an unusable entry gives way to the newest usable one before it (a scraper rule) | `BlockV15Height`, at the scraper's tip | §11.26 |
 
 A rule gated on "block version 15" reads the version of the block being
 checked. A block's version follows from its height (§12.2), so on an accepted
@@ -1512,6 +1513,29 @@ or above `BlockV15Height`, a received manifest's signature must have the form
 that `CKey::Sign()` writes.
 
 > **Source:** `CScraperManifest::UnserializeCheck()` and `RecvManifest()` in `src/gridcoin/scraper/scraper_net.cpp`.
+
+### 11.26 Scraper Settings from Protocol Entries
+
+This is a rule of the scraper and superblock code, not of block validity.
+
+The scraper reads its settings from the protocol entries on each pass, by the
+rule for the chain tip it sees.
+
+- Below `BlockV15Height` a setting takes the value of its active entry when
+  the value parses, and otherwise keeps the value it has. `MAG_ROUND`,
+  `NETWORK_MAGNITUDE` and `CPID_MAG_LIMIT` also keep their value for an entry
+  of zero or less. An entry that is deleted, or that a reorganization takes
+  away, leaves its value in place until the node restarts.
+- At or above `BlockV15Height` a setting takes its newest usable entry, that
+  is, one whose value passes the check of §11.11. When the current entry is
+  not usable, the scraper walks back through the entries it replaced to the
+  newest usable one, and stops at a deletion. With no usable entry the setting
+  takes the value the node started with: its built-in default, or for
+  `scrapersleep` and `activebeforesb` the value set from `-scrapersleep` or
+  `-activebeforesb` at startup. A node that has run for a while and one that
+  has just started hold the same settings once each has made its first pass.
+
+> **Source:** `ScraperApplyAppCacheEntries()`, `ScraperApplyStartupArgs()` and `ScraperTipAtV15()` in `src/gridcoin/scraper/scraper.cpp`; `ProtocolRegistry::TryLastUsableScraperEntry()` in `src/gridcoin/protocol.cpp`.
 
 ---
 
