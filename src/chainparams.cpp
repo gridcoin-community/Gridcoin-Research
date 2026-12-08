@@ -209,6 +209,7 @@ public:
         consensus.MaxMagnitudeWeightFactor = Fraction(1);
         consensus.StandardContractReplayLookback = 180 * 24 * 60 * 60;
         consensus.ContractReplayFloorHeight = 164618;
+        consensus.ScraperConvergenceMinimumFloor = 2;
         consensus.powLimit = uint256S("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -342,6 +343,7 @@ public:
         consensus.MaxMagnitudeWeightFactor = Fraction(1);
         consensus.StandardContractReplayLookback = 180 * 24 * 60 * 60;
         consensus.ContractReplayFloorHeight = 1;
+        consensus.ScraperConvergenceMinimumFloor = 1;
         consensus.powLimit = uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
         pchMessageStart[0] = 0xcd;
@@ -449,6 +451,7 @@ public:
         consensus.MaxMagnitudeWeightFactor = Fraction(1);
         consensus.StandardContractReplayLookback = 180 * 24 * 60 * 60;
         consensus.ContractReplayFloorHeight = 0;
+        consensus.ScraperConvergenceMinimumFloor = 1;
         consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
         pchMessageStart[0] = 0xfa;

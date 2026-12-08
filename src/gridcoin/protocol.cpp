@@ -7,12 +7,121 @@
 #include "gridcoin/protocol.h"
 #include "node/ui_interface.h"
 #include "util/fraction.h"
+#include "util/strencodings.h"
+
+#include <cmath>
+#include <limits>
+#include <map>
 
 using namespace GRC;
 using LogFlags = BCLog::LogFlags;
 
 namespace {
 ProtocolRegistry g_protocol_entries;
+
+//! The type of a scraper setting's value.
+enum class ScraperSettingType
+{
+    UNSIGNED_INT,
+    INT64,
+    BOOL,
+    DOUBLE,
+    STRING,
+};
+
+//! A scraper setting's type, and the range of values its code runs with. A whole number (UNSIGNED_INT or INT64) must
+//! be from min to max. A DOUBLE must be more than zero and at most max_double.
+struct ScraperSettingRule
+{
+    ScraperSettingType type = ScraperSettingType::STRING;
+    int64_t min = 0;
+    int64_t max = 0;
+    double max_double = 0.0;
+};
+
+ScraperSettingRule UnsignedInt(int64_t min, int64_t max)
+{
+    return {ScraperSettingType::UNSIGNED_INT, min, max, 0.0};
+}
+
+ScraperSettingRule Int64(int64_t min, int64_t max)
+{
+    return {ScraperSettingType::INT64, min, max, 0.0};
+}
+
+ScraperSettingRule PositiveDouble(double max)
+{
+    return {ScraperSettingType::DOUBLE, 0, 0, max};
+}
+
+ScraperSettingRule Bool()
+{
+    return {ScraperSettingType::BOOL, 0, 0, 0.0};
+}
+
+ScraperSettingRule NonEmptyString()
+{
+    return {ScraperSettingType::STRING, 0, 0, 0.0};
+}
+
+//! The type and range of each scraper setting's value, by the key of its protocol entry. scrapersleep (milliseconds)
+//! and activebeforesb (seconds) take the ranges ScraperApplyStartupArgs() clamps their arguments to.
+//! SCRAPER_MISBEHAVING_NODE_BANSCORE goes up to 100, the default -banscore, at which a peer is banned at once.
+//! SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD takes the range of scrapersleep in seconds, so housekeeping can clear a
+//! deauthorized scraper's manifests before a node that relays one is penalized. The floor of
+//! SCRAPER_CONVERGENCE_MINIMUM is the network's, so the table is built on each call.
+std::map<std::string, ScraperSettingRule> ScraperSettingRules()
+{
+    constexpr int64_t MAX_UINT32 = std::numeric_limits<uint32_t>::max();
+    constexpr int64_t MAX_INT64 = std::numeric_limits<int64_t>::max();
+
+    const Consensus::Params& params = Params().GetConsensus();
+
+    return {
+        {"scrapersleep", UnsignedInt(60'000, 600'000)},
+        {"activebeforesb", UnsignedInt(300, 86'400)},
+        {"SCRAPER_RETAIN_NONCURRENT_FILES", Bool()},
+        {"SCRAPER_FILE_RETENTION_TIME", Int64(0, MAX_INT64)},
+        {"EXPLORER_EXTENDED_FILE_RETENTION_TIME", Int64(0, MAX_INT64)},
+        {"SCRAPER_CMANIFEST_RETAIN_NONCURRENT", Bool()},
+        {"SCRAPER_CMANIFEST_RETENTION_TIME", Int64(0, MAX_INT64)},
+        {"SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", Bool()},
+        {"MAG_ROUND", PositiveDouble(MAX_SCRAPER_SETTING_DOUBLE)},
+        {"NETWORK_MAGNITUDE", PositiveDouble(MAX_SCRAPER_SETTING_DOUBLE)},
+        {"CPID_MAG_LIMIT", PositiveDouble(MAX_SCRAPER_SETTING_DOUBLE)},
+        {"SCRAPER_CONVERGENCE_MINIMUM", UnsignedInt(params.ScraperConvergenceMinimumFloor, MAX_UINT32)},
+        {"SCRAPER_CONVERGENCE_RATIO", PositiveDouble(1.0)},
+        {"CONVERGENCE_BY_PROJECT_RATIO", PositiveDouble(1.0)},
+        {"ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", Bool()},
+        {"SCRAPER_MISBEHAVING_NODE_BANSCORE", UnsignedInt(0, 100)},
+        {"REQUIRE_TEAM_WHITELIST_MEMBERSHIP", Bool()},
+        {"TEAM_WHITELIST", NonEmptyString()},
+        {"EXTERNAL_ADAPTER_PROJECTS", NonEmptyString()},
+        {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", Int64(60, 600)},
+    };
+}
+
+//! Whether \p value parses as a scraper setting of type T.
+template<typename T>
+bool ParsesAs(const std::string& value)
+{
+    T out {};
+
+    return ParseScraperSettingValue(value, out);
+}
+
+//! Whether \p value parses as a whole number of type T from rule.min to rule.max.
+template<typename T>
+bool ParsesInRange(const std::string& value, const ScraperSettingRule& rule)
+{
+    T out {};
+
+    if (!ParseScraperSettingValue(value, out)) return false;
+
+    const int64_t whole = static_cast<int64_t>(out);
+
+    return whole >= rule.min && whole <= rule.max;
+}
 } // anonymous namespace
 
 // -----------------------------------------------------------------------------
@@ -53,6 +162,127 @@ bool GRC::CheckMagnitudeEntryValue(const std::string& value, std::string& error)
     }
 
     return true;
+}
+
+bool GRC::ParseScraperSettingValue(const std::string& value, unsigned int& out)
+{
+    uint32_t parsed = 0;
+
+    if (!ParseUInt32(value, &parsed)) return false;
+
+    out = parsed;
+
+    return true;
+}
+
+bool GRC::ParseScraperSettingValue(const std::string& value, int64_t& out)
+{
+    int64_t parsed = 0;
+
+    if (!ParseInt64(value, &parsed)) return false;
+
+    out = parsed;
+
+    return true;
+}
+
+bool GRC::ParseScraperSettingValue(const std::string& value, double& out)
+{
+    if (value.find_first_not_of("0123456789+-.eE") != std::string::npos) return false;
+
+    double parsed = 0.0;
+
+    if (!ParseDouble(value, &parsed)) return false;
+
+    // A zero must be written as zero. A value such as 1e-400 is not zero, and is far below the smallest value allowed.
+    if (parsed == 0.0 && value.substr(0, value.find_first_of("eE")).find_first_of("123456789") != std::string::npos) {
+        return false;
+    }
+
+    // Written so that a NaN fails as well.
+    const double size = std::fabs(parsed);
+
+    if (parsed != 0.0 && !(size >= MIN_SCRAPER_SETTING_DOUBLE && size <= MAX_SCRAPER_SETTING_DOUBLE)) return false;
+
+    out = parsed;
+
+    return true;
+}
+
+bool GRC::ParseScraperSettingValue(const std::string& value, bool& out)
+{
+    if (value == "true" || value == "1") {
+        out = true;
+        return true;
+    }
+
+    if (value == "false" || value == "0") {
+        out = false;
+        return true;
+    }
+
+    return false;
+}
+
+bool GRC::ParseScraperSettingValue(const std::string& value, std::string& out)
+{
+    if (value.empty()) return false;
+
+    out = value;
+
+    return true;
+}
+
+bool GRC::IsScraperProtocolKey(const std::string& key)
+{
+    return ScraperSettingRules().count(key) > 0;
+}
+
+bool GRC::CheckScraperEntryValue(const std::string& key, const std::string& value, std::string& error)
+{
+    const std::map<std::string, ScraperSettingRule> rules = ScraperSettingRules();
+    const auto iter = rules.find(key);
+
+    if (iter == rules.end()) {
+        error = "not a scraper setting";
+        return false;
+    }
+
+    const ScraperSettingRule& rule = iter->second;
+
+    switch (rule.type) {
+    case ScraperSettingType::UNSIGNED_INT:
+        if (ParsesInRange<unsigned int>(value, rule)) return true;
+        error = strprintf("not a whole number from %d to %d", rule.min, rule.max);
+        return false;
+    case ScraperSettingType::INT64:
+        if (ParsesInRange<int64_t>(value, rule)) return true;
+        error = strprintf("not a whole number from %d to %d", rule.min, rule.max);
+        return false;
+    case ScraperSettingType::BOOL:
+        if (ParsesAs<bool>(value)) return true;
+        error = "not true, false, 1 or 0";
+        return false;
+    case ScraperSettingType::DOUBLE:
+    {
+        double parsed = 0.0;
+
+        // The parse refuses a value other than zero whose absolute value is below MIN_SCRAPER_SETTING_DOUBLE, so a
+        // value more than zero is at least that.
+        if (ParseScraperSettingValue(value, parsed) && parsed > 0.0 && parsed <= rule.max_double) return true;
+
+        error = strprintf("not a number from %g to %g, written with digits, a sign, a point and an exponent only",
+                          MIN_SCRAPER_SETTING_DOUBLE, rule.max_double);
+        return false;
+    }
+    case ScraperSettingType::STRING:
+        if (ParsesAs<std::string>(value)) return true;
+        error = "empty";
+        return false;
+    }
+
+    error = "not a scraper setting";
+    return false;
 }
 
 // -----------------------------------------------------------------------------
@@ -303,6 +533,43 @@ ProtocolEntryOption ProtocolRegistry::TryLastBeforeTimestamp(const std::string& 
     }
 }
 
+ProtocolEntryOption ProtocolRegistry::TryLastUsableScraperEntry(const std::string& key)
+{
+    LOCK(cs_lock);
+
+    const auto iter = m_protocol_entries.find(key);
+
+    if (iter == m_protocol_entries.end()) {
+        return nullptr;
+    }
+
+    ProtocolEntry_ptr entry = iter->second;
+    std::string reason;
+
+    // A deleted entry ends the walk, as does the start of the history.
+    while (entry->m_status == ProtocolEntryStatus::ACTIVE) {
+        if (CheckScraperEntryValue(key, entry->m_value, reason)) {
+            return entry;
+        }
+
+        if (entry->m_previous_hash.IsNull()) {
+            return nullptr;
+        }
+
+        const HistoricalProtocolEntryMap::iterator hist_iter = m_protocol_db.find(entry->m_previous_hash);
+
+        // The history should never be broken, so say so. The caller takes no entry to mean the startup value.
+        if (hist_iter == m_protocol_db.end()) {
+            error("%s: The history of protocol key %s has no entry %s.", __func__, key, entry->m_previous_hash.GetHex());
+            return nullptr;
+        }
+
+        entry = hist_iter->second;
+    }
+
+    return nullptr;
+}
+
 void ProtocolRegistry::Reset() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     LOCK(cs_lock);
@@ -499,6 +766,19 @@ bool ProtocolRegistry::ValidateAtHeight(const Contract& contract, const int heig
         && contract.m_action == ContractAction::ADD
         && IsMagnitudeProtocolKey(payload->m_entry.m_key)
         && !CheckMagnitudeEntryValue(payload->m_entry.m_value, reason)) {
+        DoS = 25;
+        error("%s: Protocol entry %s = %s refused: %s",
+              __func__,
+              payload->m_entry.m_key,
+              payload->m_entry.m_value,
+              reason);
+        return false;
+    }
+
+    if (IsV15Enabled(height)
+        && contract.m_action == ContractAction::ADD
+        && IsScraperProtocolKey(payload->m_entry.m_key)
+        && !CheckScraperEntryValue(payload->m_entry.m_key, payload->m_entry.m_value, reason)) {
         DoS = 25;
         error("%s: Protocol entry %s = %s refused: %s",
               __func__,
