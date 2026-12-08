@@ -69,6 +69,13 @@ extern std::string TEAM_WHITELIST GUARDED_BY(cs_ScraperGlobals);
 extern std::string EXTERNAL_ADAPTER_PROJECTS GUARDED_BY(cs_ScraperGlobals);
 extern int64_t SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD GUARDED_BY(cs_ScraperGlobals);
 
+/**
+ * @brief Sets scrapersleep and activebeforesb from the -scrapersleep and -activebeforesb arguments, clamped, and keeps
+ * these values as the two settings' startup values. The other settings start at their built-in defaults. From block
+ * version 15 a setting with no usable protocol entry takes its startup value.
+ */
+void ScraperApplyStartupArgs();
+
 /** Enum for scraper log attributes */
 enum class logattribute
 {
