@@ -30,8 +30,10 @@
 #
 # Still deliberately NOT pinned: ca-certificates (pinning a CA bundle freezes
 # trust roots, which is a security decision and not ours to make silently),
-# gumbo-parser, jpeg-turbo, json-c, litehtml and lz4 (source-built, never
-# bundled), and cmake and ccache (build tools, not linked into anything).
+# gumbo-parser, jpeg-turbo, json-c, litehtml and lz4 (never bundled), and cmake
+# and ccache (build tools, not linked into anything). The restore script
+# installs none of these unless its caller names one: the build takes what the
+# machine has.
 #
 # So do not treat this file as derivable from `brew deps`. It is derived from
 # what the bundle actually contains, and the check that keeps it honest is in

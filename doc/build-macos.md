@@ -135,7 +135,11 @@ prebuilt kegs at pinned versions from the project's S3 mirror, via
 `contrib/devtools/macos-restore-pinned-kegs.sh` and
 `contrib/devtools/macos-pinned-kegs.txt`. You can use the same script locally on
 an Intel Mac, provided your Homebrew prefix is `/usr/local` -- the kegs carry
-absolute paths.
+absolute paths. The script restores the kegs. Of the other formulae they
+depend on, it installs only the ones you name after the manifest on its command
+line, and it prints the rest, with the ones your machine does not have in a
+list of their own. If the build fails for want of one, run the script again
+with that formula named. Homebrew may build it from source.
 
 ### 2. Get the Source Code
 

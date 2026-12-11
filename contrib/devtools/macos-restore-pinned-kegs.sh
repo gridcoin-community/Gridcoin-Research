@@ -30,12 +30,23 @@
 # bundle's real floor and fail if it exceeds what the bundle declares. That
 # check, not this script, is what makes the declared floor true.
 #
-# KNOWN LIMITATION. The install list below is computed from the CURRENT formula
-# definitions while the restored kegs are frozen at the manifest's versions, so
-# the two can drift: a dependency rename or soname bump upstream would install
-# libraries the kegs do not reference. That surfaces as a link failure or as the
-# bundle check above, both loud, and the fix is to refresh the kegs -- which is
-# the same maintainer action an upgrade needs anyway.
+# COST THREE, THE REST OF THE CLOSURE. The kegs depend on formulae that are not
+# mirrored, and this script once handed that list to `brew install`. Homebrew
+# upgrades an installed formula it finds outdated, and with no Intel bottle an
+# upgrade is a source build. In December 2026, on a new runner image, Homebrew
+# found ten of the installed formulae outdated, and that one command built
+# cmake, python and z3 from source and was still building llvm when the job
+# reached the six-hour ceiling. So this script hands `brew install` no formula
+# that is already installed, at any version, and it does not install a closure
+# member the machine lacks. It prints both lists. What is left is an extra
+# formula the machine lacks: Homebrew installs it and may upgrade what it
+# depends on.
+#
+# KNOWN LIMITATION. The closure is computed from the CURRENT formula definitions
+# while the restored kegs are frozen at the manifest's versions, so the list can
+# name a formula the kegs never reference, and the machine can lack one they do.
+# A real gap fails the build where it links, or where a tool that needs the
+# library runs. The fix is to name that formula as an extra, or to mirror it.
 #
 # The kegs are built once by a maintainer on a native Intel macOS 14 machine and
 # uploaded to the same S3 bucket the depends system already uses as a source
@@ -51,10 +62,13 @@
 #
 # WHAT IT DOES, AND WHY IN THIS ORDER
 #
-#   1. Install the external dependency closure -- the closure of the pinned set
-#      MINUS the pinned set itself. Naming a pinned formula here is what breaks
-#      the pin: `brew install --only-dependencies qttools` will happily upgrade
-#      qtbase, because qtbase is both pinned and a dependency.
+#   1. Deal with everything outside the pinned set before any restore. The
+#      external dependency closure -- the closure of the pinned set MINUS the
+#      pinned set itself -- is reported and left as the machine has it. An extra
+#      formula that is missing is installed. A pinned formula is never named to
+#      `brew install`, because that is what breaks the pin: `brew install
+#      --only-dependencies qttools` will happily upgrade qtbase, because qtbase
+#      is both pinned and a dependency.
 #   2. Restore each pinned keg, then PRUNE every other version of it. Step 1 (or
 #      an unrelated preinstalled package -- pipx did this) can drag a pinned
 #      formula forward transitively, leaving two versions in the Cellar. Pruning
@@ -62,11 +76,13 @@
 #   3. Link, then `brew pin`, so a later `brew upgrade` cannot undo any of it.
 #
 # usage: macos-restore-pinned-kegs.sh <manifest> [extra-formula...]
-#        extra-formula are additional bottled formulae the build needs. They are
-#        installed in step 1 WITH the external closure, never afterwards: a later
-#        `brew install` can pull a pinned formula forward through its own
-#        dependencies (libevent depends on openssl@3), and doing that after the
-#        prune and the verification below would defeat both.
+#        extra-formula are additional formulae the build needs. One that is
+#        installed is left at the version it has. One that is missing is
+#        installed in step 1, never afterwards: a later `brew install` can pull a
+#        pinned formula forward through its own dependencies (libevent depends on
+#        openssl@3), and doing that after the prune and the verification below
+#        would defeat both. Give each name as `brew list` prints it (openssl@3,
+#        not openssl). An alias is not recognised as pinned or as installed.
 # env:   BREW  brew executable (default: the one on PATH)
 
 export LC_ALL=C
@@ -124,26 +140,79 @@ fi
 echo "pinned (${BUILT_ON}): ${NAMES[*]}"
 
 # ---------------------------------------------------------------------------
-# 1. External dependencies only.
+# 1. Report the external closure, install the missing extras.
 # ---------------------------------------------------------------------------
 pinned_list="$(printf '%s\n' "${NAMES[@]}")"
-external="$("${BREW}" deps --union "${NAMES[@]}" | grep -vxF -e "${pinned_list}" || true)"
 
-# EXTRA is filtered through the pinned set too, not just the closure. The workflow
-# passes MACOS_BREW_DEPS verbatim and most of those names are now pinned, so
-# without this `brew install` would fetch its own copy of a pinned formula
-# moments before the restore replaces it: wasted work today, and on the day that
-# formula's bottle disappears, the very source build the mirror exists to avoid.
-install_list="${external}"
+# EXTRA is filtered through the pinned set. The workflow passes MACOS_BREW_DEPS
+# and most of those names are pinned, so without this `brew install` would fetch
+# its own copy of a pinned formula moments before the restore replaces it: wasted
+# work today, and on the day that formula's bottle disappears, the very source
+# build the mirror exists to avoid.
+extras=""
 if [ "${#EXTRA[@]}" -gt 0 ]; then
-    install_list="${install_list}
-$(printf '%s\n' "${EXTRA[@]}" | grep -vxF -e "${pinned_list}" || true)"
+    extras="$(printf '%s\n' "${EXTRA[@]}" | grep -vxF -e "${pinned_list}" | sort -u || true)"
 fi
 
-if [ -n "${install_list//[[:space:]]/}" ]; then
-    echo "installing bottled formulae before any restore:"
+# The closure is only reported, so a `brew deps` that fails costs the report and
+# nothing else. An extra is handled as an extra, so it leaves the closure list.
+if ! closure="$("${BREW}" deps --union "${NAMES[@]}")"; then
+    echo "WARNING: brew deps failed, so the external closure is not reported" >&2
+    closure=""
+fi
+external="$(printf '%s\n' "${closure}" | grep -vxF -e "${pinned_list}" || true)"
+if [ -n "${extras}" ]; then
+    external="$(printf '%s\n' "${external}" | grep -vxF -e "${extras}" || true)"
+fi
+
+# Homebrew is asked once what the machine has. Each line is a formula name
+# followed by its installed versions.
+installed="$("${BREW}" list --formula --versions)"
+
+# awk reads the whole listing and does not exit at the match. An early exit
+# closes the pipe under printf, and with pipefail that ends the script.
+installed_versions() {
+    printf '%s\n' "${installed}" | awk -v name="$1" '$1 == name { sub(/^[^ ]+ +/, ""); print }'
+}
+
+# An installed formula is never handed to `brew install`. Homebrew would upgrade
+# it when it is outdated, and an upgrade with no Intel bottle is a source build.
+absent=""
+echo "external closure of the pinned set, left as the machine has it:"
+[ -n "${external}" ] || echo "  (none)"
+for name in ${external}; do
+    have="$(installed_versions "${name}")"
+    if [ -n "${have}" ]; then
+        printf '  %-20s %s\n' "${name}" "${have}"
+    else
+        absent="${absent:+${absent} }${name}"
+    fi
+done
+
+# A closure member the machine lacks is not installed either. The list comes from
+# formula definitions that move while the kegs stay frozen, so it can name a
+# formula the kegs never use.
+if [ -n "${absent}" ]; then
+    echo "in the closure by Homebrew's current formulae, not on this machine, NOT installed:"
     # shellcheck disable=SC2086  # deliberate word splitting, one formula per line
-    printf '  %s\n' ${install_list}
+    printf '  %s\n' ${absent}
+fi
+
+install_list=""
+if [ -n "${extras}" ]; then
+    echo "extra formulae:"
+    for name in ${extras}; do
+        have="$(installed_versions "${name}")"
+        if [ -n "${have}" ]; then
+            printf '  %-20s %s (left as installed)\n' "${name}" "${have}"
+        else
+            printf '  %-20s to install\n' "${name}"
+            install_list="${install_list:+${install_list} }${name}"
+        fi
+    done
+fi
+
+if [ -n "${install_list}" ]; then
     # shellcheck disable=SC2086  # deliberate word splitting of the formula list
     "${BREW}" install ${install_list}
 else
