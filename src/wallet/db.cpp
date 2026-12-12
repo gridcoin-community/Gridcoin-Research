@@ -264,12 +264,9 @@ bool CDBEnv::Salvage(std::string strFile, bool fAggressive,
     int result = db.verify(strFile.c_str(), nullptr, &strDump, flags);
     if (result == DB_VERIFY_BAD)
     {
-        LogPrintf("Error: Salvage found errors, all data may not be recoverable.");
-        if (!fAggressive)
-        {
-            LogPrintf("Error: Rerun with aggressive mode to ignore errors and continue.");
-            return false;
-        }
+        // What the salvage could read is still in the dump, and is returned. The caller
+        // decides whether an aggressive salvage is to add to it.
+        LogPrintf("Error: Salvage%s found errors, all data may not be recoverable.", fAggressive ? "(aggressive)" : "");
     }
     if (result != 0 && result != DB_VERIFY_BAD)
     {

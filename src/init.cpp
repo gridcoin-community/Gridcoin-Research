@@ -1141,7 +1141,9 @@ void SetupServerArgs()
                    "Command line only.",
                    ArgsManager::ALLOW_ANY | ArgsManager::COMMAND_LINE_ONLY, OptionsCategory::WALLET);
 #endif
-    argsman.AddArg("-salvagewallet", "Attempt to recover private keys from a corrupt wallet.dat",
+    argsman.AddArg("-salvagewallet", "Rebuild wallet.dat from what can be read of it: keys, seeds, key data, scripts "
+                   "and address labels. A rescan finds the transactions again. The file as it was is kept as "
+                   "wallet.<time>.bak",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-zapwallettxes", "Delete all wallet transactions and only recover those parts of the blockchain through"
                                      " -rescan on startup",
@@ -2116,7 +2118,7 @@ bool AppInit2(ThreadHandlerPtr threads)
     }
 
     if (gArgs.GetBoolArg("-salvagewallet")) {
-        // Rewrite just private keys: rescan to find transactions
+        // The salvage leaves the transactions out: rescan to find them
         gArgs.SoftSetBoolArg("-rescan", true);
     }
 
@@ -2509,7 +2511,7 @@ bool AppInit2(ThreadHandlerPtr threads)
         {
             // The file verifies and a salvage is asked for. A file that did not verify was
             // salvaged just now.
-            if (!CWalletDB::Recover(bitdb, walletFileName.string(), true))
+            if (!CWalletDB::Recover(bitdb, walletFileName.string()))
                 return InitError(wallet_unreadable);
         }
     }

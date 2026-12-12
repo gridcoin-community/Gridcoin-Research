@@ -138,6 +138,17 @@ public:
 
 
 /** Access to the wallet database (wallet.dat) */
+//! What a salvage does with a record of a wallet file.
+enum class SalvageClass
+{
+    KEEP,    //!< Written back if it validates.
+    REBUILD, //!< Left out. The node makes it again, from the key pool or from the chain.
+    DROP,    //!< Left out, and not made again.
+};
+
+//! The salvage class of a record type, or nothing for a type the wallet code does not write.
+std::optional<SalvageClass> SalvageClassOf(const std::string& type);
+
 class CWalletDB : public CDB
 {
 public:
@@ -302,7 +313,10 @@ public:
 	DBErrors ZapWalletTx(CWallet* pwallet, std::vector<CWalletTx>& vWtx);
 
     DBErrors LoadWallet(CWallet* pwallet);
-    static bool Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys);
+    //! Rebuilds a wallet file from what a salvage can read of it, record by record, each by
+    //! the salvage class of its type. Both entries use it, -salvagewallet and the recovery of
+    //! a file that fails the verify. The file as it was becomes wallet.<time>.bak. False says
+    //! that no key was recovered and that the file is back under its name.
     static bool Recover(CDBEnv& dbenv, std::string filename);
 
     //! write the hdchain model (external chain child index counter)

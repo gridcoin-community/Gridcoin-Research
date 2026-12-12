@@ -773,15 +773,140 @@ void ThreadFlushWalletDB(void* parg)
 //
 // Try to (very carefully!) recover wallet.dat if there is a problem.
 //
-bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
+// The salvage class of every record type the wallet database holds. A type that is not here
+// is not written back, and test/lint/lint-wallet-record-types.py fails when the wallet code
+// reads or writes a type that has no row, so a new record type gets its class on purpose.
+//
+// KEEP is key material and what describes it, and the user's own data that is in no other
+// place. REBUILD is what the node makes again, from the key pool or from the chain. The best
+// block records must not survive, because their absence is what orders the rescan.
+// SALVAGE-RECORD-CLASSES-BEGIN
+static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
+    {"key", SalvageClass::KEEP},
+    {"wkey", SalvageClass::KEEP},
+    {"ckey", SalvageClass::KEEP},
+    {"mkey", SalvageClass::KEEP},
+    {"hdchain", SalvageClass::KEEP},
+    {"seedphrase", SalvageClass::KEEP},
+    {"cseedphrase", SalvageClass::KEEP},
+    {"keymeta", SalvageClass::KEEP},
+    {"cscript", SalvageClass::KEEP},
+    {"minversion", SalvageClass::KEEP},
+    {"walletuuid", SalvageClass::KEEP},
+    {"name", SalvageClass::KEEP},
+    {"purpose", SalvageClass::KEEP},
+    {"defaultkey", SalvageClass::REBUILD},
+    {"pool", SalvageClass::REBUILD},
+    {"tx", SalvageClass::REBUILD},
+    {"orderposnext", SalvageClass::REBUILD},
+    {"bestblock", SalvageClass::REBUILD},
+    {"bestblock_nomerkle", SalvageClass::REBUILD},
+    {"version", SalvageClass::REBUILD},
+    {"backuptime", SalvageClass::REBUILD},
+    {"attribute", SalvageClass::REBUILD},
+    {"acc", SalvageClass::DROP},
+    {"acentry", SalvageClass::DROP},
+};
+// SALVAGE-RECORD-CLASSES-END
+
+std::optional<SalvageClass> SalvageClassOf(const std::string& type)
+{
+    for (const auto& [name, salvage_class] : SALVAGE_RECORD_CLASSES) {
+        if (type == name) return salvage_class;
+    }
+    return std::nullopt;
+}
+
+namespace {
+//! The record type at the front of a record key, or nothing if the key does not start with one.
+std::optional<std::string> SalvagedRecordType(const std::vector<unsigned char>& key)
+{
+    try {
+        CDataStream stream(key, SER_DISK, CLIENT_VERSION);
+        std::string type;
+        stream >> type;
+        return type;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+//! What a salvaged record of a KEEP type must satisfy beyond being readable. \p error says
+//! what failed.
+bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row, std::string& error)
+{
+    try {
+        CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
+        CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+        std::string read_type;
+        key >> read_type;
+
+        if (type == "ckey") {
+            CPubKey pubkey;
+            std::vector<unsigned char> crypted_secret;
+            key >> pubkey;
+            value >> crypted_secret;
+            if (!pubkey.IsFullyValid()) {
+                error = "the public key is not valid";
+                return false;
+            }
+            // The cipher works in blocks of 16 bytes and pads, so no secret encrypts to less.
+            if (crypted_secret.empty() || crypted_secret.size() % 16 != 0) {
+                error = "the encrypted secret is not whole";
+                return false;
+            }
+        } else if (type == "cscript") {
+            uint160 hash;
+            CScript script;
+            key >> hash;
+            value >> script;
+            if (CScriptID(script) != CScriptID(hash)) {
+                error = "the script does not match its hash";
+                return false;
+            }
+        } else if (type == "name" || type == "purpose") {
+            std::string address;
+            key >> address;
+            if (!IsValidDestination(DecodeDestination(address))) {
+                error = "the address is not valid";
+                return false;
+            }
+        } else if (type == "minversion") {
+            int version;
+            value >> version;
+            if (!value.empty()) {
+                error = "the version is not whole";
+                return false;
+            }
+        }
+    } catch (...) {
+        error = "the record cannot be read";
+        return false;
+    }
+
+    return true;
+}
+
+//! What a salvage did with the records of one type.
+struct SalvageTally
+{
+    unsigned int kept{0};
+    unsigned int rebuilt{0};
+    unsigned int dropped{0};
+    unsigned int failed{0};
+    unsigned int repeated{0};
+};
+} // namespace
+
+bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename)
 {
     // Recovery procedure:
     // move wallet.dat to wallet.timestamp.bak
     // Call Salvage with fAggressive=true to
     // get as much data as possible.
-    // Rewrite salvaged data to wallet.dat
-    // Set -rescan so any missing transactions will be
-    // found.
+    // Write the salvaged records back to wallet.dat by their salvage class.
+    // The missing best block record orders the rescan that finds
+    // the transactions again.
     int64_t now = GetTime();
     std::string newFilename = strprintf("wallet.%" PRId64 ".bak", now);
 
@@ -805,16 +930,28 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
             LogPrintf("Failed to rename %s back to %s", newFilename, filename);
     };
 
+    // The records the database holds come first. Only where that salvage meets errors does an
+    // aggressive one add to it, behind it, so that a record read from the database itself
+    // wins over a copy of it found on some page. An aggressive salvage reads every page as it
+    // lies. It returns records the database has deleted or replaced, and it pairs a key with
+    // data that is not its own, on a sound file too. An encrypted key with another key's data
+    // cannot be told from a good one before the passphrase is known.
     std::vector<CDBEnv::KeyValPair> salvagedData;
-    const bool allOK = dbenv.Salvage(newFilename, true, salvagedData);
+    const bool allOK = dbenv.Salvage(newFilename, false, salvagedData);
+    LogPrintf("Salvage found %" PRIszu " records%s", salvagedData.size(), allOK ? "" : ", and errors in the file");
+    if (!allOK)
+    {
+        std::vector<CDBEnv::KeyValPair> more;
+        dbenv.Salvage(newFilename, true, more);
+        LogPrintf("Salvage(aggressive) found %" PRIszu " records", more.size());
+        salvagedData.insert(salvagedData.end(), more.begin(), more.end());
+    }
     if (salvagedData.empty())
     {
-        LogPrintf("Salvage(aggressive) found no records in %s.", newFilename);
+        LogPrintf("Salvage found no records in %s.", newFilename);
         restore_name();
         return false;
     }
-    LogPrintf("Salvage(aggressive) found %" PRIszu " records%s", salvagedData.size(),
-              allOK ? "" : ", and errors in the file");
 
     //Db* pdbCopy = new Db(&dbenv.dbenv, 0);
     boost::scoped_ptr<Db> pdbCopy(new Db(&dbenv.dbenv, 0));
@@ -830,50 +967,140 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
         restore_name();
         return false;
     }
-    CWallet dummyWallet;
+
+    // The records are read into wallets that exist only to check them. Plain keys go into one
+    // of their own, because a wallet that has loaded an encrypted key is locked and refuses a
+    // plain one.
+    CWallet plain_keys;
+    CWallet others;
 
     // Lock to prevent Clang from complaining, although this is most certainly single-threaded access.
-    LOCK(dummyWallet.cs_wallet);
+    LOCK(plain_keys.cs_wallet);
+    LOCK(others.cs_wallet);
 
     CWalletScanState wss;
 
-    unsigned int written = 0;
+    std::map<std::string, SalvageTally> tally;
+    unsigned int keys_kept = 0;
+
+    // What follows the type in the record key of a key that was written back. Key data is
+    // kept only for such a key.
+    std::set<std::vector<unsigned char>> kept_keys;
+    std::vector<const CDBEnv::KeyValPair*> key_data;
+
+    // The encrypted secret of each encrypted key, to see one held by two keys.
+    std::map<std::vector<unsigned char>, CPubKey> secret_owner;
 
     DbTxn* ptxn = dbenv.TxnBegin();
-    for (auto &row : salvagedData)
+
+    const auto write_back = [&](const std::string& type, const CDBEnv::KeyValPair& row) {
+        Dbt datKey(const_cast<unsigned char*>(row.first.data()), row.first.size());
+        Dbt datValue(const_cast<unsigned char*>(row.second.data()), row.second.size());
+        const int put = pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE);
+        if (put == 0) {
+            ++tally[type].kept;
+            return true;
+        }
+        // An aggressive salvage can return a record more than once. The first one stays.
+        if (put == DB_KEYEXIST) ++tally[type].repeated;
+        else ++tally[type].failed;
+        return false;
+    };
+
+    for (const CDBEnv::KeyValPair& row : salvagedData)
     {
-        if (fOnlyKeys)
+        const std::optional<std::string> type = SalvagedRecordType(row.first);
+        const std::optional<SalvageClass> salvage_class = type ? SalvageClassOf(*type) : std::nullopt;
+        if (!salvage_class) {
+            // No record type the wallet code writes. An aggressive salvage returns such pairs,
+            // among them the data of one record in the place of a key.
+            ++tally["(no record type)"].dropped;
+            continue;
+        }
+        if (*salvage_class == SalvageClass::REBUILD) {
+            ++tally[*type].rebuilt;
+            continue;
+        }
+        if (*salvage_class == SalvageClass::DROP) {
+            ++tally[*type].dropped;
+            continue;
+        }
+        if (*type == "keymeta") {
+            key_data.push_back(&row);
+            continue;
+        }
+
+        CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
+        CDataStream ssValue(row.second, SER_DISK, CLIENT_VERSION);
+        string strType, strErr;
+        const bool plain_key = (*type == "key" || *type == "wkey");
+        bool fReadOK = plain_key ? ReadKeyValue(&plain_keys, ssKey, ssValue, wss, strType, strErr)
+                                 : ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr);
+        if (fReadOK && !ValidSalvagedRecord(*type, row, strErr)) fReadOK = false;
+        if (!fReadOK)
         {
-            CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
-            CDataStream ssValue(row.second, SER_DISK, CLIENT_VERSION);
-            string strType, strErr;
-            bool fReadOK = ReadKeyValue(&dummyWallet, ssKey, ssValue,
-                                        wss, strType, strErr);
-            // The wallet version goes with the keys. It says what the kept records need, such
-            // as an HD chain, and a wallet without it makes its next keys as a wallet of the
-            // earliest version does.
-            if (!IsKeyType(strType) && strType != "hdchain" && strType != "walletuuid"
-                && strType != "minversion")
-                continue;
-            if (!fReadOK)
-            {
-                LogPrintf("WARNING: CWalletDB::Recover skipping %s: %s", strType, strErr);
-                continue;
+            LogPrintf("WARNING: CWalletDB::Recover leaving out a %s record: %s", *type, strErr);
+            ++tally[*type].failed;
+            continue;
+        }
+
+        if (!write_back(*type, row)) continue;
+
+        if (plain_key || *type == "ckey") {
+            ++keys_kept;
+            kept_keys.insert(std::vector<unsigned char>(row.first.begin() + 1 + type->size(), row.first.end()));
+        }
+
+        if (*type == "ckey") {
+            CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
+            CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+            std::string read_type;
+            CPubKey pubkey;
+            std::vector<unsigned char> crypted_secret;
+            key >> read_type >> pubkey;
+            value >> crypted_secret;
+            const auto [owner, first] = secret_owner.emplace(crypted_secret, pubkey);
+            if (!first) {
+                // The secret is encrypted under the public key it belongs to, so one of the
+                // two records holds the other's data. Which one, the passphrase tells.
+                LogPrintf("WARNING: CWalletDB::Recover: the encrypted keys of %s and %s hold the same data. "
+                          "One of the two will not open with the passphrase.",
+                          EncodeDestination(owner->second.GetID()), EncodeDestination(pubkey.GetID()));
             }
         }
-        Dbt datKey(&row.first[0], row.first.size());
-        Dbt datValue(&row.second[0], row.second.size());
-        if (pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE) == 0)
-            ++written;
     }
+
+    for (const CDBEnv::KeyValPair* row : key_data)
+    {
+        if (!kept_keys.count(std::vector<unsigned char>(row->first.begin() + 1 + strlen("keymeta"), row->first.end()))) {
+            ++tally["keymeta"].dropped;
+            continue;
+        }
+
+        CDataStream ssKey(row->first, SER_DISK, CLIENT_VERSION);
+        CDataStream ssValue(row->second, SER_DISK, CLIENT_VERSION);
+        string strType, strErr;
+        if (!ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr)) {
+            LogPrintf("WARNING: CWalletDB::Recover leaving out a keymeta record: %s", strErr);
+            ++tally["keymeta"].failed;
+            continue;
+        }
+        write_back("keymeta", *row);
+    }
+
     ptxn->commit(0);
     pdbCopy->close(0);
 
-    if (written == 0)
+    for (const auto& [type, count] : tally) {
+        LogPrintf("Salvage: %s: %u kept, %u left to be made again, %u dropped, %u unreadable, %u repeated",
+                  type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated);
+    }
+
+    if (keys_kept == 0)
     {
-        LogPrintf("Salvage wrote no record of %s back.", newFilename);
+        LogPrintf("Salvage recovered no key from %s.", newFilename);
         if (dbenv.dbenv.dbremove(nullptr, filename.c_str(), nullptr, DB_AUTO_COMMIT) != 0)
-            LogPrintf("Failed to remove the empty %s", filename);
+            LogPrintf("Failed to remove the %s without keys", filename);
         restore_name();
         return false;
     }
@@ -886,13 +1113,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
 
     // True says that a wallet file with what could be recovered is in place. The salvage may
     // have met errors on the way, which the log has.
-    LogPrintf("Salvage wrote %u records back to %s. The file as it was is %s.", written, filename, newFilename);
+    LogPrintf("Salvage recovered %u keys of %s. The file as it was is %s.", keys_kept, filename, newFilename);
     return true;
-}
-
-bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename)
-{
-    return CWalletDB::Recover(dbenv, filename, false);
 }
 
 bool CWalletDB::WriteHDChain(const CHDChain& chain)
