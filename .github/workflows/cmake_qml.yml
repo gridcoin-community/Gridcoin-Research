@@ -51,13 +51,24 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: contrib/devtools/ci-gate.py
+          # The gate, and the files the cache key below is hashed from.
+          sparse-checkout: |
+            contrib/devtools/ci-gate.py
+            depends/Makefile
+            depends/packages
+            depends/qt.include
           sparse-checkout-cone-mode: false
       - name: Decide
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           CI_GATE_RECORD: ${{ runner.temp }}/ci-tested-tree.txt
+          # The key of the "Restore Depends" step below. That step restores the
+          # multiprocess workflow's x86_64 depends entry, and this workflow saves
+          # none. A run that would be skipped does its work when the branch does
+          # not hold it. A key added to that step is added here.
+          CI_GATE_SEEDED_CACHES: |
+            ubuntu-24.04-depends-mp-x86_64-pc-linux-gnu-${{ hashFiles('depends/packages/*', 'depends/Makefile', 'depends/qt.include') }}
         run: python3 -I contrib/devtools/ci-gate.py
       - name: Record the tested tree
         if: steps.gate.outputs.tested-tree != ''
