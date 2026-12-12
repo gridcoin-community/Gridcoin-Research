@@ -632,6 +632,7 @@ static const CRPCCommand vRPCCommands[] =
     { "verifymessage",           &verifymessage,           cat_wallet, &verifymessage_helpman, heritage_mixed, "c9cdde03d99c", access_read_only },
     { "walletlock",              &walletlock,              cat_wallet, &walletlock_helpman, heritage_pure_upstream, "e169db2f48c0", access_free },
     { "walletpassphrase",        &walletpassphrase,        cat_wallet, &walletpassphrase_helpman, heritage_mixed, "2c3e2b290e76", access_elevate_inband },
+    { "walletrecord",            &walletrecord,            cat_wallet, &walletrecord_helpman, heritage_pure_gridcoin, "", access_elevate },
     { "walletpassphrasechange",  &walletpassphrasechange,  cat_wallet, &walletpassphrasechange_helpman, heritage_mixed, "ab947140d4c5", access_elevate_inband },
     { "walletdiagnose",          &walletdiagnose,          cat_wallet, &walletdiagnose_helpman, heritage_pure_gridcoin, "", access_read_only },
 

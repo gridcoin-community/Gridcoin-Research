@@ -149,6 +149,7 @@ BASE_SCRIPTS = [
     #   - rpc_htlc_two_party.py: a contract between two wallets; each side claims or refunds its own branch
     #   - rpc_txoutproof.py: gettxoutproof/verifytxoutproof Merkle inclusion proofs
     #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey
+    #   - wallet_salvage_hd.py: -salvagewallet on a plain and on an encrypted HD wallet, on disk (-diskwallet)
     #   - rpc_blockchain.py: getblock*/getblockchaininfo/getdifficulty
     #   - p2p_ping.py: ping/pong keepalive over the P2P wire protocol
     #   - rpc_netinfo.py: getnetworkinfo/getnettotals/getconnectioncount/getpeerinfo
@@ -265,6 +266,7 @@ BASE_SCRIPTS = [
     'wallet_basic.py',
     'wallet_backup.py',
     'wallet_keypool.py',
+    'wallet_salvage_hd.py',
     'wallet_listtransactions.py',
     # wallet_splitunspent.py: splitunspent count/size/optimal modes, the
     # per-piece fee floor, the piece cap in all three modes, the

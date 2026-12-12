@@ -4427,6 +4427,100 @@ UniValue stakelimit(const UniValue& params)
 }
 
 
+// Regtest-only: read, write and erase one record of the wallet file. A
+// functional test builds a damaged wallet with it, one record at a time: a key
+// with another key's data, a wallet without its seed, without its HD chain or
+// without its master key record. Refused on the other networks, like stakelimit.
+static const RPCHelpMan walletrecord_help{
+    "walletrecord",
+    "Read, write or erase one raw record of the wallet file (regtest only).\n"
+    "The wallet in memory does not follow the change. Restart the node to load it.",
+    {
+        {"action", RPCArg::Type::STR, RPCArg::Optional::NO,
+            "\"list\" for every record, \"put\" to write one, \"erase\" to remove one."},
+        {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+            "The record key in hex, as the database holds it. For put and erase."},
+        {"value", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+            "The record value in hex. For put."},
+    },
+    RPCResult{RPCResult::Type::ANY, "", "For list, an array of {key, value} in hex. For put and erase, {done}."},
+    RPCExamples{
+        HelpExampleCli("walletrecord", "list") +
+        HelpExampleCli("walletrecord", "erase \"076864636861696e\"") +
+        HelpExampleRpc("walletrecord", "\"list\"")},
+};
+const RPCHelpMan& walletrecord_helpman() { return walletrecord_help; }
+
+UniValue walletrecord(const UniValue& params)
+{
+    if (!Params().IsMockableChain()) {
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "walletrecord is only available on regtest");
+    }
+
+    if (params.size() < 1 || params.size() > 3) {
+        throw std::runtime_error(walletrecord_help.ToString());
+    }
+
+    const std::string action = params[0].get_str();
+
+    LOCK(pwalletMain->cs_wallet);
+
+    CWalletDB walletdb(pwalletMain->strWalletFile);
+
+    if (action == "list") {
+        if (params.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "list takes no key and no value");
+        }
+
+        std::vector<CDBEnv::KeyValPair> records;
+        if (!walletdb.ReadRawRecords(records)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Cannot read the wallet records");
+        }
+
+        UniValue result(UniValue::VARR);
+        for (const CDBEnv::KeyValPair& record : records) {
+            UniValue entry(UniValue::VOBJ);
+            entry.pushKV("key", HexStr(record.first));
+            entry.pushKV("value", HexStr(record.second));
+            result.push_back(entry);
+        }
+        return result;
+    }
+
+    if (action != "put" && action != "erase") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "action must be list, put or erase");
+    }
+
+    if (params.size() != (action == "put" ? 3u : 2u)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "put takes a key and a value, erase takes a key");
+    }
+
+    if (!IsHex(params[1].get_str())) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "key must be hex, and not empty");
+    }
+    const std::vector<unsigned char> key = ParseHex(params[1].get_str());
+
+    bool done = false;
+    if (action == "put") {
+        const std::string value_hex = params[2].get_str();
+        if (!value_hex.empty() && !IsHex(value_hex)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "value must be hex");
+        }
+        done = walletdb.WriteRawRecord(key, ParseHex(value_hex));
+    } else {
+        done = walletdb.EraseRawRecord(key);
+    }
+
+    if (!done) {
+        throw JSONRPCError(RPC_WALLET_ERROR, action == "put" ? "Cannot write the record" : "No such record, or it cannot be erased");
+    }
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("done", true);
+    return result;
+}
+
+
 // ppcoin: check wallet integrity
 static const RPCHelpMan checkwallet_help{
     "checkwallet",

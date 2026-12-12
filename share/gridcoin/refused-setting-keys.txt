@@ -51,6 +51,7 @@ rescanmrcrequests
 salvagewallet
 zapwallettxes
 upgradewallet
+diskwallet
 
 # command-line-only options
 autounlock*

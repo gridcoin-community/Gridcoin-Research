@@ -1962,6 +1962,10 @@
       "class": "elevate",
       "effect": "keys"
     },
+    "walletrecord": {
+      "class": "elevate",
+      "effect": "key_writer"
+    },
     "withdrawpool": {
       "class": "elevate",
       "effect": "keys"

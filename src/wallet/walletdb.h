@@ -307,6 +307,16 @@ public:
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+
+    //! \name Raw record access
+    //! For the regtest-only walletrecord RPC, with which a functional test puts a wallet
+    //! file into a damaged state one record at a time. A record is its key and its value as
+    //! the database holds them. Nothing in memory follows a change made here.
+    //!@{
+    bool ReadRawRecords(std::vector<CDBEnv::KeyValPair>& records);
+    bool WriteRawRecord(const std::vector<unsigned char>& key, const std::vector<unsigned char>& value);
+    bool EraseRawRecord(const std::vector<unsigned char>& key);
+    //!@}
     bool WriteWalletUuid(const std::vector<unsigned char>& uuid);
 
     //! write the seed phrase record with a plaintext blob (unencrypted wallet)

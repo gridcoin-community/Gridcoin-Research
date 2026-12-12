@@ -882,6 +882,58 @@ bool CWalletDB::WriteWalletUuid(const std::vector<unsigned char>& uuid)
     return Write(std::string("walletuuid"), uuid);
 }
 
+bool CWalletDB::ReadRawRecords(std::vector<CDBEnv::KeyValPair>& records)
+{
+    records.clear();
+
+    Dbc* pcursor = GetCursor();
+    if (!pcursor) {
+        return false;
+    }
+
+    bool ok = true;
+    while (true) {
+        CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+        CDataStream ssValue(SER_DISK, CLIENT_VERSION);
+        const int ret = ReadAtCursor(pcursor, ssKey, ssValue);
+        if (ret == DB_NOTFOUND) {
+            break;
+        }
+        if (ret != 0) {
+            ok = false;
+            break;
+        }
+        records.emplace_back(std::vector<unsigned char>{UCharCast(ssKey.data()), UCharCast(ssKey.data()) + ssKey.size()},
+                             std::vector<unsigned char>{UCharCast(ssValue.data()), UCharCast(ssValue.data()) + ssValue.size()});
+    }
+    pcursor->close();
+
+    return ok;
+}
+
+bool CWalletDB::WriteRawRecord(const std::vector<unsigned char>& key, const std::vector<unsigned char>& value)
+{
+    if (!pdb || fReadOnly || key.empty()) {
+        return false;
+    }
+
+    Dbt datKey(const_cast<unsigned char*>(key.data()), key.size());
+    Dbt datValue(const_cast<unsigned char*>(value.data()), value.size());
+
+    return pdb->put(activeTxn, &datKey, &datValue, 0) == 0;
+}
+
+bool CWalletDB::EraseRawRecord(const std::vector<unsigned char>& key)
+{
+    if (!pdb || fReadOnly || key.empty()) {
+        return false;
+    }
+
+    Dbt datKey(const_cast<unsigned char*>(key.data()), key.size());
+
+    return pdb->del(activeTxn, &datKey, 0) == 0;
+}
+
 bool CWalletDB::WriteSeedPhrase(const CSeedPhraseData& data)
 {
     nWalletDBUpdated++;

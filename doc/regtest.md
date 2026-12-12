@@ -52,6 +52,17 @@ CLI (`gridcoinresearchd -regtest <command>`); there is no separate `gridcoin-cli
   you call can still reach the network -- `walletdiagnose` issues an NTP query
   and a port-reachability connect on every chain, which is
   [issue #3359](https://github.com/gridcoin-community/Gridcoin-Research/issues/3359).
+- **The wallet is in memory.** A regtest node keeps its wallet database in
+  memory, so the wallet does not survive a restart: each start is a new wallet
+  with the premine key planted again. The hidden argument `-diskwallet` puts
+  the wallet in `<datadir>/regtest/wallet.dat`, in the real database
+  environment, as on the other networks. A test needs it to restart a node on
+  its wallet, to encrypt the wallet for real, or to run `-salvagewallet`.
+- **`walletrecord` (regtest only).** Lists every raw record of the wallet file,
+  or writes or erases one by its key. A functional test puts a wallet into a
+  damaged state with it, one record at a time. The wallet in memory does not
+  follow the change, so restart the node afterwards. The other networks refuse
+  the call.
 - **Not treated as a development build.** The cripple that stops a binary with a
   nonzero version tweak from staking or sending applies only on mainnet, so a
   regtest node built from a development tree stakes and spends without

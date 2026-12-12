@@ -1420,6 +1420,13 @@ void SetupServerArgs()
 
     hidden_args.emplace_back("-upgradewallet");
 
+    // Regtest keeps the wallet database in memory, so a regtest node cannot be
+    // restarted on its wallet, cannot encrypt it for real and cannot salvage
+    // it. This puts the regtest wallet on disk, in the real database
+    // environment, for the functional tests of those paths. The other networks
+    // always have it on disk and ignore the argument.
+    hidden_args.emplace_back("-diskwallet");
+
     // Regtest override for the V15 (on-chain pool
     // registration, issue #1783) activation height. Default chainparams
     // value is std::numeric_limits<int>::max() until pinned by a follow-up
@@ -1939,6 +1946,11 @@ CKey GetRegtestPremineKey()
     return regtest_key;
 }
 
+static bool RegtestWalletInMemory()
+{
+    return Params().IsMockableChain() && !gArgs.GetBoolArg("-diskwallet", false);
+}
+
 void PlantRegtestPremineKey(CWallet* pwallet)
 {
     Assert(pwallet);
@@ -1946,7 +1958,8 @@ void PlantRegtestPremineKey(CWallet* pwallet)
     // Plant the private key matching the regtest genesis premine into the
     // wallet on every -regtest start so the staker can spend it. The BDB env
     // is mocked (in-memory) under regtest, so this re-runs each start and the
-    // key is never persisted to disk.
+    // key is never persisted to disk. With -diskwallet the first start writes
+    // the key to the wallet file and the later ones find it there.
     //
     // Acquire cs_main before cs_wallet (canonical order; ScanForWalletTransactions
     // below also takes LOCK2(cs_main, cs_wallet)). Holding both up front avoids the
@@ -2447,7 +2460,7 @@ bool AppInit2(ThreadHandlerPtr threads)
     g_timer.LogTimer("init", true);
     g_timer.GetTimes("Starting verify of database integrity", "init");
 
-    if (Params().IsMockableChain()) {
+    if (RegtestWalletInMemory()) {
         if (!bitdb.IsMock()) bitdb.MakeMock();
     } else if (!bitdb.Open(GetDataDir()))
     {
@@ -2595,7 +2608,7 @@ bool AppInit2(ThreadHandlerPtr threads)
 
     // ********************************************************* Step 7: load blockchain
 
-    if (Params().IsMockableChain()) {
+    if (RegtestWalletInMemory()) {
         if (!bitdb.IsMock()) bitdb.MakeMock();
     } else if (!bitdb.Open(GetDataDir()))
     {
