@@ -1958,8 +1958,10 @@ void PlantRegtestPremineKey(CWallet* pwallet)
     // Plant the private key matching the regtest genesis premine into the
     // wallet on every -regtest start so the staker can spend it. The BDB env
     // is mocked (in-memory) under regtest, so this re-runs each start and the
-    // key is never persisted to disk. With -diskwallet the first start writes
-    // the key to the wallet file and the later ones find it there.
+    // key is never persisted to disk. A wallet on disk (-diskwallet) takes the
+    // key as it takes any other, so the first start writes it to the wallet
+    // file, with a creation time before genesis, and the later starts find it
+    // there and neither plant nor scan.
     //
     // Acquire cs_main before cs_wallet (canonical order; ScanForWalletTransactions
     // below also takes LOCK2(cs_main, cs_wallet)). Holding both up front avoids the
@@ -1969,7 +1971,16 @@ void PlantRegtestPremineKey(CWallet* pwallet)
     if (!regtest_key.IsValid()) {
         LogPrintf("ERROR: regtest premine key did not validate");
     } else if (!pwallet->HaveKey(regtest_key.GetPubKey().GetID())) {
-        if (!pwallet->AddKeyPubKey(regtest_key, regtest_key.GetPubKey())) {
+        bool planted = false;
+        if (RegtestWalletInMemory()) {
+            planted = pwallet->AddKeyPubKey(regtest_key, regtest_key.GetPubKey());
+        } else {
+            // The creation time goes to the wallet file with the key.
+            pwallet->LoadKeyMetadata(regtest_key.GetPubKey(), CKeyMetadata(1));
+            planted = pwallet->AddKey(regtest_key);
+        }
+
+        if (!planted) {
             LogPrintf("ERROR: failed to plant regtest premine key");
         } else {
             // Force nTimeFirstKey down to before genesis so
@@ -2928,9 +2939,15 @@ bool AppInit2(ThreadHandlerPtr threads)
     {
         CWalletDB walletdb(walletFileName.string());
 
+        // A wallet with no record of the best block it has seen has seen nothing, and scans
+        // from the start. A wallet that a salvage wrote is one, and so is a new wallet. The
+        // scan passes over every block older than the wallet's first key, so a new wallet goes
+        // straight to the tip and a wallet without key creation times reads the whole chain.
         CBlockLocator locator;
         if (walletdb.ReadBestBlock(locator)) {
             pindexRescan = locator.GetBlockIndex();
+        } else {
+            pindexRescan = pindexGenesisBlock;
         }
 
         walletdb.ReadAttribute("mrc_request_correction_scan_complete", mrc_request_correction_scan_complete);
