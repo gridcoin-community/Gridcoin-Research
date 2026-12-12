@@ -1064,18 +1064,11 @@ UniValue consolidateunspent(const UniValue& params)
 
     // Fee calculation to avoid change.
 
-    CTransaction txDummy;
-
     // Bytes
     // ----- The inputs to the tx - The one output.
     int64_t nBytes = nBytesInputs + 2 * 34 + 10;
 
-    // Min Fee
-    int64_t nMinFee = GetMinFee(txDummy, 1000, GMF_SEND, nBytes);
-
-    int64_t nFee = nTransactionFee * (1 + (int64_t) nBytes / 1000);
-
-    int64_t nFeeRequired = std::max(nMinFee, nFee);
+    int64_t nFeeRequired = GetSendFee(nTransactionFee, nBytes);
 
     vector<pair<CScript, int64_t> > vecSend;
 
@@ -1359,17 +1352,11 @@ UniValue splitunspent(const UniValue& params)
                            "on the address first.");
     }
 
-    CTransaction txDummy;
-
     // Fee for a transaction with the swept inputs, nOutputs pieces, and one change output.
     const auto FeeForOutputs = [&](int64_t nOutputs) {
         int64_t nBytes = nBytesInputs + nBytesPerOutput * (nOutputs + 1) + nBaseOverhead;
 
-        int64_t nMinFee = GetMinFee(txDummy, 1000, GMF_SEND, nBytes);
-
-        int64_t nFee = nTransactionFee * (1 + nBytes / 1000);
-
-        return std::max(nMinFee, nFee);
+        return GetSendFee(nTransactionFee, nBytes);
     };
 
     // Fee for a split into nOutputs pieces: the greater of the size-based fee for the whole transaction
@@ -1854,16 +1841,12 @@ UniValue consolidatemsunspent(const UniValue& params)
         rawtx.vin.push_back(in);
     }
 
-    CAmount nFee = 0;
-    CAmount nMinFee = 0;
     CAmount nTxFee = 0;
     CAmount nOutput = 0;
     int64_t nInputs = umultimapInputs.size();
     // Add vout to the nBase amount
     int64_t nBytes = (nBase * nInputs) + 37;
-    nMinFee = GetMinFee(CTransaction(rawtx), 1000, GMF_SEND, nBytes);
-    nFee = nTransactionFee * (1 + nBytes / 1000);
-    nTxFee = std::max(nMinFee, nFee);
+    nTxFee = GetSendFee(nTransactionFee, nBytes, CTransaction(rawtx));
     nOutput = nTotal - nTxFee;
     std::string sHash = "";
 

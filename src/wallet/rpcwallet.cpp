@@ -5564,10 +5564,7 @@ UniValue sweepuncoveredcoins(const UniValue& params)
     // only to drive the swap loop; the precise fee is computed below from
     // the final input set.
     const int64_t fee_ceiling_bytes = (int64_t)select_count * 180 + 2 * 34 + 10;
-    CTransaction txDummy;
-    const int64_t fee_ceiling =
-        std::max(GetMinFee(txDummy, 1000, GMF_SEND, fee_ceiling_bytes),
-                 nTransactionFee * (1 + fee_ceiling_bytes / 1000));
+    const int64_t fee_ceiling = GetSendFee(nTransactionFee, fee_ceiling_bytes);
 
     std::vector<int64_t> candidate_values;
     candidate_values.reserve(total);
@@ -5623,9 +5620,7 @@ UniValue sweepuncoveredcoins(const UniValue& params)
     // Fee to avoid change, as in consolidateunspent (which reserves two
     // output slots as headroom even though only one output is produced).
     const int64_t nBytes = nBytesInputs + 2 * 34 + 10;
-    const int64_t nMinFee = GetMinFee(txDummy, 1000, GMF_SEND, nBytes);
-    const int64_t nFee = nTransactionFee * (1 + nBytes / 1000);
-    const int64_t nFeeRequired = std::max(nMinFee, nFee);
+    const int64_t nFeeRequired = GetSendFee(nTransactionFee, nBytes);
 
     // Even with the largest candidates swapped in, the batch cannot pay its
     // own fee: the wallet's whole uncovered balance is effectively dust.
