@@ -5603,6 +5603,167 @@ BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_an_encrypted_wallet_wi
     BOOST_CHECK(!first);
 }
 
+namespace {
+//! An encrypted, locked wallet in memory as a wallet file loads it: a master key record that
+//! PASSPHRASE opens, and keys encrypted under the master key. No unlock has checked its keys,
+//! so its first unlock goes through all of them.
+struct LoadedEncryptedWallet
+{
+    static inline const SecureString PASSPHRASE{"loaded wallet passphrase"};
+
+    CWallet wallet;
+    CKeyingMaterial master;
+
+    LoadedEncryptedWallet()
+    {
+        master.resize(WALLET_CRYPTO_KEY_SIZE);
+        GetStrongRandBytes(master);
+
+        CMasterKey record;
+        record.vchSalt.resize(WALLET_CRYPTO_SALT_SIZE);
+        GetStrongRandBytes(record.vchSalt);
+        record.nDerivationMethod = 0;
+        // The rounds of a new wallet. A passphrase change times one derivation in whole
+        // milliseconds and divides by the result, so the derivation must take one at least.
+        record.nDeriveIterations = 25000;
+
+        CCrypter crypter;
+        BOOST_REQUIRE(crypter.SetKeyFromPassphrase(PASSPHRASE, record.vchSalt, record.nDeriveIterations,
+                                                   record.nDerivationMethod));
+        BOOST_REQUIRE(crypter.Encrypt(master, record.vchCryptedKey));
+
+        LOCK(wallet.cs_wallet);
+        wallet.mapMasterKeys[1] = record;
+    }
+
+    //! The secret of \p key, encrypted under the master key as the record of \p owner holds it.
+    std::vector<unsigned char> Crypted(const CKey& key, const CPubKey& owner) const
+    {
+        const CKeyingMaterial secret(key.begin(), key.end());
+        std::vector<unsigned char> crypted;
+        BOOST_REQUIRE(EncryptSecret(master, secret, owner.GetHash(), crypted));
+        return crypted;
+    }
+
+    //! Loads a key with its own data.
+    CKey LoadGood()
+    {
+        CKey key;
+        key.MakeNewKey(true);
+        BOOST_REQUIRE(wallet.LoadCryptedKey(key.GetPubKey(), Crypted(key, key.GetPubKey())));
+        return key;
+    }
+
+    //! Loads a key whose record holds the data of \p neighbour, as a salvage can pair them.
+    CPubKey LoadWithDataOf(const CKey& neighbour)
+    {
+        CKey key;
+        key.MakeNewKey(true);
+        BOOST_REQUIRE(wallet.LoadCryptedKey(key.GetPubKey(), Crypted(neighbour, neighbour.GetPubKey())));
+        return key.GetPubKey();
+    }
+};
+} // namespace
+
+// An encrypted key that does not open, beside keys that do, is set aside by the unlock. It
+// does not fail the unlock and does not stop the process: one damaged record must not keep
+// the owner from every other key (#3643).
+BOOST_AUTO_TEST_CASE(unlock_sets_aside_an_encrypted_key_that_does_not_open)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        LoadedEncryptedWallet fx;
+        CWallet& wallet = fx.wallet;
+
+        const CKey first = fx.LoadGood();
+        const CKey second = fx.LoadGood();
+        const CPubKey bad = fx.LoadWithDataOf(first);
+
+        // At load nothing tells the record from a good one.
+        BOOST_REQUIRE(wallet.IsCrypted());
+        BOOST_REQUIRE(wallet.IsLocked());
+        BOOST_REQUIRE(wallet.HaveKey(bad.GetID()));
+        BOOST_REQUIRE(wallet.UnopenedKeys().empty());
+
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_CHECK(!wallet.IsLocked());
+
+        // The key is out of the store, the others are in it and open.
+        BOOST_CHECK(!wallet.HaveKey(bad.GetID()));
+        BOOST_REQUIRE_EQUAL(wallet.UnopenedKeys().size(), 1u);
+        BOOST_CHECK(wallet.UnopenedKeys().front() == bad);
+
+        for (const CKey& good : {first, second}) {
+            CKey key;
+            BOOST_CHECK(wallet.HaveKey(good.GetPubKey().GetID()));
+            BOOST_CHECK(wallet.GetKey(good.GetPubKey().GetID(), key));
+            BOOST_CHECK(key == good);
+        }
+
+        std::set<CKeyID> held;
+        wallet.GetKeys(held);
+        BOOST_CHECK_EQUAL(held.size(), 2u);
+        BOOST_CHECK(!strMiscWarning.empty());
+
+        // A second unlock of the session finds the same state.
+        BOOST_REQUIRE(wallet.Lock());
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_CHECK(!wallet.HaveKey(bad.GetID()));
+        BOOST_CHECK_EQUAL(wallet.UnopenedKeys().size(), 1u);
+    }
+
+    strMiscWarning = saved_warning;
+}
+
+// With no key that opens, the passphrase is taken for wrong, as before, and nothing is set
+// aside.
+BOOST_AUTO_TEST_CASE(unlock_fails_when_no_encrypted_key_opens)
+{
+    LoadedEncryptedWallet fx;
+    CWallet& wallet = fx.wallet;
+
+    CKey outside;
+    outside.MakeNewKey(true);
+    const CPubKey first = fx.LoadWithDataOf(outside);
+    const CPubKey second = fx.LoadWithDataOf(outside);
+
+    BOOST_CHECK(!wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK(wallet.HaveKey(first.GetID()));
+    BOOST_CHECK(wallet.HaveKey(second.GetID()));
+    BOOST_CHECK(wallet.UnopenedKeys().empty());
+}
+
+// A passphrase change proves the old passphrase on the keys without unlocking. One key that
+// opens is the proof, and a key that does not open beside it neither fails the change nor is
+// set aside by it.
+BOOST_AUTO_TEST_CASE(passphrase_change_goes_through_with_a_key_that_does_not_open)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        LoadedEncryptedWallet fx;
+        CWallet& wallet = fx.wallet;
+
+        const CKey good = fx.LoadGood();
+        const CPubKey bad = fx.LoadWithDataOf(good);
+
+        const SecureString changed{"changed passphrase"};
+        BOOST_REQUIRE(wallet.ChangeWalletPassphrase(LoadedEncryptedWallet::PASSPHRASE, changed));
+        BOOST_CHECK(wallet.IsLocked());
+        BOOST_CHECK(wallet.HaveKey(bad.GetID()));
+        BOOST_CHECK(wallet.UnopenedKeys().empty());
+
+        // The new passphrase unlocks, and that unlock sets the key aside.
+        BOOST_REQUIRE(wallet.Unlock(changed));
+        BOOST_CHECK(!wallet.HaveKey(bad.GetID()));
+        BOOST_CHECK(wallet.HaveKey(good.GetPubKey().GetID()));
+    }
+
+    strMiscWarning = saved_warning;
+}
+
 BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_a_master_key_record_or_a_default_key_alone)
 {
     grc_test::StateGuard guard;

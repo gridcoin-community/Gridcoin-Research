@@ -218,6 +218,13 @@ class CCryptoKeyStore : public CBasicKeyStore
 private:
     CryptedKeyMap mapCryptedKeys GUARDED_BY(cs_KeyStore);
 
+    //! Encrypted keys that did not open under the master key at the first unlock of this
+    //! session, although others did: a damaged record, or one that carries the data of
+    //! another key, as a salvage can leave it. Unlock() moves them here out of mapCryptedKeys,
+    //! so the store neither has nor uses them, and they do not keep the owner from the keys
+    //! that opened. Their records stay in the wallet file.
+    CryptedKeyMap m_unopened_keys GUARDED_BY(cs_KeyStore);
+
     CKeyingMaterial vMasterKey GUARDED_BY(cs_KeyStore);
 
     //! Written only alongside vMasterKey, under the same lock, so the two cannot
@@ -261,7 +268,8 @@ private:
     //! Whether \p master_key opens the crypted keys: each key checked decrypts
     //! to the key its public key names. One key once the store has been
     //! checked through, every key before that.
-    bool OpensKeysLocked(const CKeyingMaterial& master_key) const EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
+    bool OpensKeysLocked(const CKeyingMaterial& master_key, std::vector<CKeyID>* unopened) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
 
 protected:
     bool SetCrypted();
@@ -357,6 +365,9 @@ public:
     {
         return fUseCrypto;
     }
+
+    //! The keys an unlock of this session set aside because they did not open.
+    std::vector<CPubKey> UnopenedKeys() const;
 
     //! \brief What the current unlock permits.
     //!

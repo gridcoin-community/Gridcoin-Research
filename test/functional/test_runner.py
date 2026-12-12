@@ -151,6 +151,7 @@ BASE_SCRIPTS = [
     #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey
     #   - wallet_rescan_no_bookmark.py: a wallet with no best block record scans the chain without -rescan
     #   - wallet_salvage_file.py: a wallet file with foreign log sequence numbers loads; one that is no database stops the start cleanly
+    #   - wallet_salvage_legacy.py: a wallet of independent keys with one encrypted key that does not open unlocks with that key set aside
     #   - wallet_salvage_hd.py: -salvagewallet on a plain and on an encrypted HD wallet, on disk (-diskwallet)
     #   - rpc_blockchain.py: getblock*/getblockchaininfo/getdifficulty
     #   - p2p_ping.py: ping/pong keepalive over the P2P wire protocol
@@ -271,6 +272,7 @@ BASE_SCRIPTS = [
     'wallet_rescan_no_bookmark.py',
     'wallet_salvage_file.py',
     'wallet_salvage_hd.py',
+    'wallet_salvage_legacy.py',
     'wallet_listtransactions.py',
     # wallet_splitunspent.py: splitunspent count/size/optimal modes, the
     # per-piece fee floor, the piece cap in all three modes, the

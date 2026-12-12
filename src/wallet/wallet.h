@@ -271,6 +271,9 @@ public:
     std::map<uint256, uint256> m_conflicting_block GUARDED_BY(cs_wallet);
 
     CPubKey vchDefaultKey GUARDED_BY(cs_wallet);
+
+    //! How many keys NoteUnopenedKeys() has reported.
+    size_t m_unopened_keys_noted GUARDED_BY(cs_wallet){0};
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -1164,6 +1167,11 @@ public:
     bool GetTransaction(const uint256 &hashTx, CWalletTx& wtx);
 
     bool SetDefaultKey(const CPubKey &vchPubKey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Says, once per key, which keys an unlock set aside because they did not open, and has
+    //! the wallet stop counting on them: what was paid to them is no longer its own, and a
+    //! default key among them is replaced.
+    void NoteUnopenedKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     // signify that a particular wallet feature is now used.
     bool SetMinVersion(enum wallet::WalletFeature, CWalletDB* pwalletdbIn = nullptr);

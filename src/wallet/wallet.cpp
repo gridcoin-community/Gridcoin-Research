@@ -887,6 +887,8 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
 
             if (CCryptoKeyStore::Unlock(vMasterKey, scope, deadline, &epoch))
             {
+                NoteUnopenedKeys();
+
                 // Arm the relock against THIS unlock, named by the call that
                 // installed it. Reading the epoch back would be a second
                 // acquisition, and the unlock it names need not still be this
@@ -5622,6 +5624,40 @@ bool CWallet::GetTransaction(const uint256 &hashTx, CWalletTx& wtx)
     return false;
 }
 
+void CWallet::NoteUnopenedKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+{
+    const std::vector<CPubKey> unopened = UnopenedKeys();
+    if (unopened.size() == m_unopened_keys_noted) {
+        return;
+    }
+    m_unopened_keys_noted = unopened.size();
+
+    for (const CPubKey& pubkey : unopened) {
+        LogPrintf("WARNING: %s: the key of %s does not open with the wallet passphrase, although other keys do. "
+                  "Its record in the wallet file is damaged or holds the data of another key. The key is set "
+                  "aside: the wallet does not use it and does not count what was paid to it. The record stays "
+                  "in the wallet file.",
+                  __func__, EncodeDestination(pubkey.GetID()));
+    }
+
+    strMiscWarning = strprintf(_("%u wallet keys do not open with the passphrase and are set aside. The log has "
+                                 "their addresses."), (unsigned int) unopened.size());
+
+    // What was paid to a key that is set aside is not the wallet's to spend.
+    MarkDirty();
+
+    // A default key among them must not stay: the wallet falls back on its default key where
+    // it has no other to give out.
+    if (vchDefaultKey.IsValid() && !HaveKey(vchDefaultKey.GetID())) {
+        vchDefaultKey = CPubKey();
+
+        CPubKey new_default_key;
+        if (GetKeyFromPool(new_default_key, false) && SetDefaultKey(new_default_key)) {
+            SetAddressBookName(vchDefaultKey.GetID(), "");
+        }
+    }
+}
+
 bool CWallet::SetDefaultKey(const CPubKey &vchPubKey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 {
     if (fFileBacked)
@@ -5730,8 +5766,24 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, const bo
         setKeyPool.erase(setKeyPool.begin());
         if (!walletdb.ReadPool(nIndex, keypool))
             throw runtime_error("ReserveKeyFromKeyPool() : read failed");
-        if (!HaveKey(keypool.vchPubKey.GetID()))
-            throw runtime_error("ReserveKeyFromKeyPool() : unknown key in key pool");
+        // A pool entry for a key the wallet does not have, which a recovered wallet file can
+        // hold, or whose key an unlock set aside. The entry is dropped and the next one taken.
+        while (!HaveKey(keypool.vchPubKey.GetID())) {
+            LogPrintf("WARNING: %s: dropping key pool entry %" PRId64 ": the wallet does not have its key",
+                      __func__, nIndex);
+            walletdb.ErasePool(nIndex);
+
+            if (setKeyPool.empty()) {
+                nIndex = -1;
+                keypool.vchPubKey = CPubKey();
+                return;
+            }
+
+            nIndex = *(setKeyPool.begin());
+            setKeyPool.erase(setKeyPool.begin());
+            if (!walletdb.ReadPool(nIndex, keypool))
+                throw runtime_error("ReserveKeyFromKeyPool() : read failed");
+        }
         assert(keypool.vchPubKey.IsValid());
         if (LogInstance().WillLogCategory(BCLog::LogFlags::VERBOSE) && gArgs.GetBoolArg("-printkeypool"))
             LogPrintf("keypool reserve %" PRId64, nIndex);

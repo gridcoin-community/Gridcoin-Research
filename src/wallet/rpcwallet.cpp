@@ -262,6 +262,12 @@ static const RPCHelpMan getwalletinfo_help{
                 "as a request that carries it) or \"full\". An unencrypted wallet reads \"full\". An operation "
                 "authorised that way does not change it."},
             {RPCResult::Type::STR_HEX, "masterkeyid", /*optional=*/true, "HD master key id (HD wallets only)."},
+            {RPCResult::Type::ARR, "keys_set_aside", /*optional=*/true,
+                "Addresses of the keys an unlock of this session set aside because they do not open with the "
+                "passphrase. The wallet neither uses them nor counts what was paid to them.",
+                {
+                    {RPCResult::Type::STR, "address", "The address of a key that is set aside."},
+                }},
             {RPCResult::Type::BOOL, "staking", "Whether the staking miner is currently active."},
             {RPCResult::Type::STR, "mining-error", "Most recent staking miner error, if any."},
         }},
@@ -298,6 +304,16 @@ UniValue getwalletinfo(const UniValue& params)
         CKeyID masterKeyID = pwalletMain->GetHDChain().masterKeyID;
         if (!masterKeyID.IsNull())
             res.pushKV("masterkeyid", masterKeyID.GetHex());
+
+        // Keys an unlock of this session set aside because they did not open.
+        const std::vector<CPubKey> unopened = pwalletMain->UnopenedKeys();
+        if (!unopened.empty()) {
+            UniValue set_aside(UniValue::VARR);
+            for (const CPubKey& pubkey : unopened) {
+                set_aside.push_back(EncodeDestination(pubkey.GetID()));
+            }
+            res.pushKV("keys_set_aside", set_aside);
+        }
     }
 
     res.pushKV("staking", g_miner_status.StakingActive());
