@@ -33,13 +33,11 @@
 
 using namespace GRC;
 
-extern CCriticalSection cs_ScraperGlobals;
 extern std::atomic<bool> fExplorer;
-extern unsigned int nScraperSleep;
-extern std::atomic<unsigned int> nActiveBeforeSB;
 extern std::atomic<bool> fScraperActive;
 
 void Scraper(bool bSingleShot = false);
+void ScraperApplyStartupArgs();
 void ScraperSubscriber();
 
 namespace {
@@ -402,15 +400,7 @@ void ThreadScraperSubscriber(void* parg)
 //!
 void InitializeScraper(ThreadHandlerPtr threads)
 {
-    {
-        LOCK(cs_ScraperGlobals);
-
-        // Default to 300 sec (5 min), clamp to 60 minimum, 600 maximum - converted to milliseconds.
-        nScraperSleep = std::clamp<int64_t>(gArgs.GetArg("-scrapersleep", 300), 60, 600) * 1000;
-    }
-
-    // Default to 14400 sec (4 hrs), clamp to 300 minimum, 86400 maximum (meaning active all of the time).
-    nActiveBeforeSB.store(std::clamp<int64_t>(gArgs.GetArg("-activebeforesb", 14400), 300, 86400));
+    ScraperApplyStartupArgs();
 
     // Run the scraper or subscriber housekeeping thread, but not both. The
     // subscriber housekeeping thread checks if the flag for the scraper thread

@@ -1775,9 +1775,8 @@ BOOST_AUTO_TEST_CASE(it_applies_the_team_whitelist_when_set_by_the_protocol)
     // External CPIDs generated with this email address:
     gArgs.ForceSetArg("email", "researcher@example.com");
 
-    // Resetting the protocol registry goes back to the default value of requiring the
-    // team whitelist.
-    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, true);
+    AddProtocolEntry(1, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", 1, true);
+    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, false);
 
     GRC::Researcher::Reload(GRC::MiningProjectMap::Parse({
         R"XML(
@@ -1868,7 +1867,8 @@ BOOST_AUTO_TEST_CASE(it_falls_back_to_the_gridcoin_team_when_the_team_whitelist_
     gArgs.ForceSetArg("email", "researcher@example.com");
 
     // The registry keeps a deleted entry's last value. The team whitelist must not use it.
-    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, true);
+    AddProtocolEntry(1, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", 1, true);
+    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, false);
     DeleteProtocolEntry("TEAM_WHITELIST", "team 1|Team 2", 2);
 
     GRC::Researcher::Reload(GRC::MiningProjectMap::Parse({
@@ -1983,6 +1983,90 @@ BOOST_AUTO_TEST_CASE(it_applies_the_team_requirement_dynamically)
     // Clean up:
     gArgs.ForceSetArg("email", "");
     //DeleteCache(Section::PROTOCOL, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP");
+    GRC::Researcher::Reload(GRC::MiningProjectMap());
+}
+
+namespace {
+//! Reloads the researcher with one project whose team is in no whitelist and checks whether the team requirement made
+//! that project ineligible.
+void CheckTeamRequirement(const bool required)
+{
+    GRC::Researcher::Reload(GRC::MiningProjectMap::Parse({
+        R"XML(
+        <project>
+          <master_url>https://example.com/</master_url>
+          <project_name>name</project_name>
+          <team_name>! Not Gridcoin !</team_name>
+          <cross_project_id>XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX</cross_project_id>
+          <external_cpid>f5d8234352e5a5ae3915debba7258294</external_cpid>
+        </project>
+        )XML",
+    }));
+
+    BOOST_CHECK_EQUAL(GRC::Researcher::Get()->IsNoncruncher(), required);
+
+    if (const GRC::ProjectOption project = GRC::Researcher::Get()->Project("name")) {
+        BOOST_CHECK(project->m_error == (required ? GRC::MiningProject::Error::INVALID_TEAM
+                                                  : GRC::MiningProject::Error::NONE));
+    } else {
+        BOOST_FAIL("Project does not exist in the mining project map.");
+    }
+}
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(it_reads_the_team_requirement_as_the_scraper_does)
+{
+    // External CPIDs generated with this email address:
+    gArgs.ForceSetArg("email", "researcher@example.com");
+
+    // The value is parsed as the scraper parses it: true or 1 turns the team requirement on, and false or 0 turns it
+    // off. From block version 15 a contract cannot add any other value; an older one turns the requirement off.
+    const std::vector<std::pair<std::string, bool>> cases {
+        {"true", true}, {"1", true}, {"false", false}, {"0", false},
+        {"TRUE", false}, {"yes", false}, {"", false}, {" true", false}, {"2", false},
+    };
+
+    for (const auto& [value, required] : cases) {
+        BOOST_TEST_CONTEXT("REQUIRE_TEAM_WHITELIST_MEMBERSHIP = \"" << value << "\"") {
+            AddProtocolEntry(1, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", value, 1, true);
+            CheckTeamRequirement(required);
+        }
+    }
+
+    // Clean up:
+    gArgs.ForceSetArg("email", "");
+    GRC::Researcher::Reload(GRC::MiningProjectMap());
+}
+
+BOOST_AUTO_TEST_CASE(it_skips_the_team_requirement_without_its_protocol_entry)
+{
+    // External CPIDs generated with this email address:
+    gArgs.ForceSetArg("email", "researcher@example.com");
+
+    // Without a REQUIRE_TEAM_WHITELIST_MEMBERSHIP entry the requirement is off, as the scraper's built-in default is,
+    // even when a team whitelist exists.
+    AddProtocolEntry(2, "TEAM_WHITELIST", "team 1|Team 2", 1, true);
+    CheckTeamRequirement(false);
+
+    // Clean up:
+    gArgs.ForceSetArg("email", "");
+    GRC::Researcher::Reload(GRC::MiningProjectMap());
+}
+
+BOOST_AUTO_TEST_CASE(it_skips_the_team_requirement_when_its_protocol_entry_is_deleted)
+{
+    // External CPIDs generated with this email address:
+    gArgs.ForceSetArg("email", "researcher@example.com");
+
+    AddProtocolEntry(2, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", 1, true);
+    CheckTeamRequirement(true);
+
+    // The registry keeps a deleted entry's last value. The team requirement must not use it.
+    DeleteProtocolEntry("REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", 2);
+    CheckTeamRequirement(false);
+
+    // Clean up:
+    gArgs.ForceSetArg("email", "");
     GRC::Researcher::Reload(GRC::MiningProjectMap());
 }
 

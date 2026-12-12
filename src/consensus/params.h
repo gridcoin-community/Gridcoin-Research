@@ -178,6 +178,12 @@ struct Params {
       * testnet 1, regtest 0, so a regtest chain replays from its genesis).
       */
     int ContractReplayFloorHeight{0};
+    /** The least value a protocol entry for the scraper setting SCRAPER_CONVERGENCE_MINIMUM may carry (see
+      * CheckScraperEntryValue() in gridcoin/protocol.cpp): 2 on mainnet, so a lone scraper never forms a convergence,
+      * and 1 on testnet and regtest, where a single scraper may form convergences for testing other than the
+      * convergence pipeline. See doc/consensus.md §11.11.
+      */
+    unsigned int ScraperConvergenceMinimumFloor{2};
     /**
       * "standard" scrypt target limit for proof of work, results in 0,000244140625 proof-of-work difficulty.
       * Equivalent to ~arith_uint256() >> 20 or 1e0fffff in compact notation.
