@@ -580,8 +580,6 @@ bool BlockRewardRules::CheckMRCRewards(
     }
 
     if (mrc_output_limit > 0) {
-        Fraction foundation_fee_fraction = FoundationSideStakeAllocation();
-
         // The addresses the block's MRCs are paid at (MRCPaidAtNewAddress).
         std::set<CTxDestination> mrc_addresses;
 
@@ -670,8 +668,7 @@ bool BlockRewardRules::CheckMRCRewards(
 
                                 mrc_rewards += mrc_reward;
                                 mrc_fees += mrc.m_fee;
-                                mrc_staker_fees += mrc.m_fee
-                                    - (static_cast<Allocation>(foundation_fee_fraction) * mrc.m_fee).ToCAmount();
+                                mrc_staker_fees += mrc.m_fee - MRCFoundationFee(mrc.m_fee);
 
                                 ++mrc_outputs;
                             } // beacon

@@ -243,6 +243,10 @@ unsigned int GetBlockScriptFlags(int nHeight);
 unsigned int GetCoinstakeOutputLimit(const int& block_version);
 unsigned int GetMandatorySideStakeOutputLimit(const int& block_version);
 Fraction FoundationSideStakeAllocation();
+//! The foundation's share of an MRC fee, as the block pays it: the share is
+//! truncated, so the staker keeps any fractional Halford. Zero when the
+//! foundation's allocation is zero.
+CAmount MRCFoundationFee(CAmount mrc_fee);
 CTxDestination FoundationSideStakeAddress();
 unsigned int GetMRCOutputLimit(const int& block_version, bool include_foundation_sidestake);
 bool ValidateMRC(const GRC::Contract &contract, const CTransaction& tx, int& DoS) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
