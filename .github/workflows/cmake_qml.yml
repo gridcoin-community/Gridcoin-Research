@@ -158,6 +158,8 @@ jobs:
           key: ccache-qml-native-${{ github.sha }}
 
   qml-depends-linux:
+    needs: ci-gate
+    if: ${{ !cancelled() && needs.ci-gate.outputs.run != 'false' }}
     name: QML front end, Linux depends Qt (ubuntu-24.04)
     runs-on: ubuntu-24.04
     steps:
