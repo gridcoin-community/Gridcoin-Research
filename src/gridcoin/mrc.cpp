@@ -12,11 +12,15 @@
 #include "gridcoin/beacon.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "interfaces/mrc.h"
+#include "primitives/block.h"
 #include "util.h"
 #include "wallet/wallet.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
+#include <map>
 
 using namespace GRC;
 
@@ -101,6 +105,31 @@ bool MRC::WellFormed() const
     return true;
 }
 
+std::optional<int64_t> GRC::MRCPaymentInterval(const GRC::CpidOption& cpid,
+                                               int64_t last_reward_time,
+                                               int64_t reference_time)
+{
+    // A researcher with a paid reward measures from it. The test is the
+    // pre-helper one verbatim: the reward-time term answers for any nonzero
+    // time, the fallback stands for exactly zero.
+    if (last_reward_time != 0) {
+        return reference_time - last_reward_time;
+    }
+
+    // A researcher with no paid reward falls back to the age of the active
+    // beacon, exactly as ComputeMRCFee does (the same rule, so display and
+    // consensus cannot answer with two different figures).
+    if (cpid) {
+        const BeaconOption beacon = GetBeaconRegistry().Try(*cpid);
+
+        if (beacon) {
+            return beacon->Age(reference_time);
+        }
+    }
+
+    return std::nullopt;
+}
+
 CAmount MRC::ComputeMRCFee() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     CAmount fee = 0;
@@ -178,25 +207,21 @@ CAmount MRC::ComputeMRCFee() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         }
     }
 
-    int64_t mrc_payment_interval = 0;
-
     // If there is a last reward recorded in the accrual system, or, in the historical context, the history walk
     // has determined a last payment or beacon root datetime, then the payment interval for the MRC request starts
     // there and goes to the paytime time in context, which is for non-historical MRC's the head of the chain for
     // the MRC in the mempool, and for historical MRC's the time of the prev_block_index. If the last_reward_time is
-    // zero, we use the age of the current beacon.
-    if (!last_reward_time) {
-        const BeaconOption beacon = GetBeaconRegistry().Try(*cpid);;
+    // zero, we use the age of the current beacon: the whole rule lives in GRC::MRCPaymentInterval, shared with the
+    // display helpers so that the fee rule and the GUI answer with one figure.
+    const std::optional<int64_t> payment_interval =
+        MRCPaymentInterval(cpid, last_reward_time, payment_time);
 
-        if (beacon) {
-            mrc_payment_interval = beacon->Age(payment_time);
-        } else {
-            // This should not happen, because we should have an active beacon, but just in case return fee of zero.
-            return fee;
-        }
-    } else {
-        mrc_payment_interval = payment_time - last_reward_time;
+    if (!payment_interval) {
+        // This should not happen, because we should have an active beacon, but just in case return fee of zero.
+        return fee;
     }
+
+    const int64_t mrc_payment_interval = *payment_interval;
 
     // If the payment interval for the MRC is less than the zero payout interval, then set the fees equal to the entire
     // m_research_subsidy, which means the entire accrual will be forfeited. This should not happen because the sending
@@ -325,6 +350,107 @@ bool GRC::MRCEligibleForClaim(const CpidOption& claim_cpid, const MRC& mrc)
 bool GRC::MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDestination& address)
 {
     return paid_addresses.insert(address).second;
+}
+
+std::optional<MRC> GRC::MRCClaimPaidByOutput(const CBlock& block,
+                                             const CTransaction& payout_tx,
+                                             unsigned int vout,
+                                             size_t tail_begin)
+{
+    if (vout < tail_begin || vout >= payout_tx.vout.size()) {
+        return std::nullopt; // outside the block's payout tail
+    }
+
+    const CScript& paid_to = payout_tx.vout[vout].scriptPubKey;
+
+    // The output's ordinal among the tail outputs carrying this same script:
+    // the k of the deterministic tie-break documented with the declaration.
+    size_t ordinal = 0;
+
+    for (size_t i = tail_begin; i < vout; ++i) {
+        if (payout_tx.vout[i].scriptPubKey == paid_to) {
+            ++ordinal;
+        }
+    }
+
+    // The block's MRC contracts that derive this payout script, keyed by
+    // CPID: a block carries one MRC per CPID by construction, so the map's
+    // order is the CPID order the tie-break pairs with. The derivation is
+    // the miner's, read from each contract's own record: the CPID's beacon
+    // active at the contract's last block. Every contract of the block
+    // is collected alongside, for the fallback documented below it.
+    std::map<Cpid, MRC> candidates;
+    std::map<Cpid, MRC> all_contracts;
+
+    for (const CTransaction& tx : block.vtx) {
+        for (const Contract& contract : tx.GetContracts()) {
+            if (contract.m_type != ContractType::MRC) {
+                continue;
+            }
+
+            const MRC mrc = contract.CopyPayloadAs<MRC>();
+
+            const CpidOption cpid = mrc.m_mining_id.TryCpid();
+
+            if (!cpid) {
+                continue;
+            }
+
+            all_contracts.emplace(*cpid, mrc);
+
+            const auto index_iter = mapBlockIndex.find(mrc.m_last_block_hash);
+
+            if (index_iter == mapBlockIndex.end()) {
+                continue; // anchored on no known block: no time to date by
+            }
+
+            const BeaconOption mrc_beacon =
+                GetBeaconRegistry().TryActive(*cpid, index_iter->second->nTime);
+
+            if (!mrc_beacon) {
+                continue; // no current beacon to derive an address from
+            }
+
+            CScript script;
+            script.SetDestination(mrc_beacon->GetAddress());
+
+            if (script == paid_to) {
+                candidates.emplace(*cpid, mrc);
+            }
+        }
+    }
+
+    if (!candidates.empty()) {
+        if (ordinal >= candidates.size()) {
+            return std::nullopt; // more outputs on this script than claims for it
+        }
+
+        return std::next(candidates.begin(), ordinal)->second;
+    }
+
+    // Nothing in the block re-derives to this output. That is the shape
+    // of the registry, not of the payout: it holds only each CPID's
+    // CURRENT beacon, so once a researcher renews to a fresh address,
+    // the payouts the old address received can never be re-derived -
+    // TryActive hands back the newer beacon, whose script matches
+    // nothing here. Which claim a tail output pays has one more source
+    // that needs no beacon state to replay: CreateMRCRewards emits the
+    // payments iterating a std::map keyed by CPID, so tail output k
+    // pays the block's contracts sorted by CPID, the k-th. Take that
+    // pairing only when the counts stand one for one - the caller
+    // sized this range from the block index context count, which
+    // validation fills with one context per paid claim - and stay
+    // unresolved rather than guess when a block is odd enough for the
+    // two to differ.
+    if (all_contracts.size() != payout_tx.vout.size() - tail_begin) {
+        return std::nullopt;
+    }
+
+    // vout already stands inside the tail, so this ordinal is inside
+    // the map the equality above just matched to the tail's length.
+    const size_t index = vout - tail_begin;
+
+    return std::next(all_contracts.begin(), index)->second;
 }
 
 bool GRC::BlockMayPayMRCs(const bool carries_superblock)
@@ -540,4 +666,67 @@ void GRC::CreateMRC(CBlockIndex* pindex,
                 mrc.m_magnitude,
                 FormatMoney(mrc.m_research_subsidy),
                 FormatMoney(mrc.m_fee));
+}
+
+int64_t GRC::MRCSecondsUntilPayable(const GRC::CpidOption& cpid,
+                                    int64_t last_reward_time,
+                                    int64_t reference_time,
+                                    int64_t zero_payment_interval)
+{
+    if (zero_payment_interval <= 0) {
+        return -1;
+    }
+
+    // The elapsed figure is the one the fee rule uses (beacon age when there
+    // is no reward time), so this answers exactly where ComputeMRCFee starts
+    // paying a positive amount.
+    const std::optional<int64_t> elapsed =
+        MRCPaymentInterval(cpid, last_reward_time, reference_time);
+
+    if (!elapsed) {
+        return -1;
+    }
+
+    // A reference time at or before the last reward: no interval elapsed, the
+    // whole wait remains.
+    if (*elapsed <= 0) {
+        return zero_payment_interval;
+    }
+
+    // Past the zero-payout interval the fee is a fraction of the accrual again:
+    // a new claim pays now.
+    return *elapsed >= zero_payment_interval ? 0 : zero_payment_interval - *elapsed;
+}
+
+GRC::MRCSubmitZone GRC::MRCGetSubmitZone(const GRC::CpidOption& cpid,
+                                         int64_t last_reward_time,
+                                         int64_t reference_time,
+                                         int64_t zero_payment_interval)
+{
+    if (zero_payment_interval <= 0) {
+        return MRCSubmitZone::UNKNOWN;
+    }
+
+    const std::optional<int64_t> elapsed =
+        MRCPaymentInterval(cpid, last_reward_time, reference_time);
+
+    if (!elapsed) {
+        return MRCSubmitZone::UNKNOWN;
+    }
+
+    // Mempool acceptance rejects a payment interval under half the zero-payout
+    // interval, so a claim submitted now would not even propagate. A reference
+    // before the last reward (block-time skew) is an interval of 0.
+    if (*elapsed < zero_payment_interval / 2) {
+        return MRCSubmitZone::REJECTED;
+    }
+
+    // Inside the full zero-payout interval ComputeMRCFee takes the entire
+    // accrual as the fee: the network accepts the claim and pays the claimant
+    // nothing.
+    if (*elapsed < zero_payment_interval) {
+        return MRCSubmitZone::ZERO_PAYOUT;
+    }
+
+    return MRCSubmitZone::PAYABLE;
 }

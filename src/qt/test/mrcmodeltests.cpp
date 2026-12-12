@@ -13,10 +13,12 @@
 #include "qt/researcher/researchermodel.h"
 #include "qt/test/interfacefakes.h"
 #include "qt/walletmodel.h"
+#include "uint256.h"
 
 #include <QCoreApplication>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTest>
 
 namespace {
@@ -166,6 +168,89 @@ void MRCModelTests::mrc_model_shows_out_of_sync_while_absent()
     Deliver();
     QCOMPARE(f.model.getMRCModelStatus(), MRCModel::ModelStatus::OUT_OF_SYNC);
     QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
+}
+
+void MRCModelTests::the_timing_getters_carry_the_pushed_data()
+{
+    Fixture f;
+
+    // Figures() carries no timing data, so the DTO defaults stand: no payout
+    // estimate, unknown zone, and no pay window.
+    f.Push(1, Figures(100, 10));
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::UNKNOWN);
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
+
+    // The node computed the data; the model only carries it along.
+    interfaces::MRCSnapshot timed = Figures(100, 10);
+    timed.seconds_until_payable = 3600;
+    timed.submit_zone = interfaces::MRCSubmitZone::ZERO_PAYOUT; // Accepted, fees eat the accrual.
+    timed.within_pay_window = true;
+    f.Push(2, timed);
+
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{3600});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::ZERO_PAYOUT);
+    QCOMPARE(f.model.isMRCWithinPayWindow(), true);
+
+    // None of it costs a core read: they are pure pass-throughs of the pushed
+    // snapshot.
+    QCOMPARE(f.mrc.m_snapshot_calls.load(), 0);
+
+    // No accrual account entry behind the payout estimate: the node's -1 and
+    // UNKNOWN zone must reach the page untouched, so the page can hide the
+    // countdown rather than show a wrong one.
+    interfaces::MRCSnapshot unknown = Figures(100, 10);
+    unknown.seconds_until_payable = -1;
+    unknown.submit_zone = interfaces::MRCSubmitZone::UNKNOWN;
+    unknown.within_pay_window = false;
+    f.Push(3, unknown);
+    QCOMPARE(f.model.getMRCSecondsUntilPayable(), int64_t{-1});
+    QCOMPARE(f.model.getMRCSubmitZone(), interfaces::MRCSubmitZone::UNKNOWN);
+    QCOMPARE(f.model.isMRCWithinPayWindow(), false);
+
+    // The wallet's stake estimate rides in the same push (GuiStateSnapshot,
+    // not the MRC part) for the page's wait comparison: absent until the
+    // node sends one, and taken away when a push stops carrying it.
+    QVERIFY(!f.model.hasEstimatedTimeToStake());
+
+    interfaces::GuiStateSnapshot with_stake = Pushed(4, Figures(100, 10));
+    with_stake.has_etts = true;
+    with_stake.etts_seconds = 7200.0;
+    f.gui_state.Push(with_stake);
+    QVERIFY(f.model.hasEstimatedTimeToStake());
+    QCOMPARE(f.model.getEstimatedTimeToStakeSeconds(), 7200.0);
+
+    interfaces::GuiStateSnapshot no_stake = Pushed(5, Figures(100, 10));
+    f.gui_state.Push(no_stake);
+    QVERIFY(!f.model.hasEstimatedTimeToStake());
+}
+
+void MRCModelTests::the_timing_rows_render_on_the_page()
+{
+    Fixture f;
+    f.Push(1, Figures(100, 10));
+
+    MRCRequestPage page(nullptr, &f.model);
+
+    // No timing data in the push: the rows say so rather than guess.
+    QCOMPARE(page.findChild<QLabel*>("mrcSubmitZone")->text(), QString("Unknown"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayableIn")->text(), QString("N/A"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayWindow")->text(), QString("No"));
+    QCOMPARE(page.findChild<QLabel*>("mrcStakeEta")->text(), QString("No estimate"));
+
+    interfaces::GuiStateSnapshot timed = Pushed(2, Figures(100, 10));
+    timed.mrc.seconds_until_payable = 3 * 86400 + 2 * 3600;
+    timed.mrc.submit_zone = interfaces::MRCSubmitZone::PAYABLE;
+    timed.mrc.within_pay_window = true;
+    timed.has_etts = true;
+    timed.etts_seconds = 5 * 3600.0;
+    f.gui_state.Push(timed);
+    Deliver();
+
+    QCOMPARE(page.findChild<QLabel*>("mrcSubmitZone")->text(), QString("Payable"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayableIn")->text(), QString("3 d 2 h"));
+    QCOMPARE(page.findChild<QLabel*>("mrcPayWindow")->text(), QString("Yes"));
+    QCOMPARE(page.findChild<QLabel*>("mrcStakeEta")->text(), QString("5 h 0 m"));
 }
 
 void MRCModelTests::fee_boost_quote_latest_answer_wins()
@@ -479,4 +564,77 @@ void MRCModelTests::fresh_terms_survive_an_unchanged_push()
     // A changed one replaces them.
     f.Push(3, Figures(120, 10));
     QCOMPARE(f.model.getMRCTotalFee(), CAmount{10});
+}
+
+void MRCModelTests::history_fee_splits_resolve_once_per_key_through_the_worker()
+{
+    Fixture f;
+
+    // Scripted answer for every key: mainnet claim figures (see the history
+    // view-model tests for the block).
+    f.mrc.m_block_fees_answer.found = true;
+    f.mrc.m_block_fees_answer.foundation_fees = 135413096324;
+    f.mrc.m_block_fees_answer.staker_fees = 33853274081;
+    f.mrc.m_block_fees_answer.net_paid_to_researchers = 843387602335;
+
+    const uint256 txid = uint256S(
+        "e30255bc4fa88c3c0bc5262884a140a565d7983ae6ab2a7411c19b20cd7e765b");
+    const std::vector<std::pair<uint256, unsigned int>> keys{{txid, 3}, {txid, 4}};
+
+    QVERIFY(!f.model.cachedBlockFees(txid, 3));
+
+    QSignalSpy resolved(&f.model, &MRCModel::blockFeesResolved);
+
+    f.model.requestBlockFees(keys);
+    // A repeated request while the batch runs must not stack a second lookup.
+    f.model.requestBlockFees(keys);
+
+    // The lookups ran off-thread (the seam call takes cs_main in the node)
+    // and exactly once per key.
+    QTRY_COMPARE_WITH_TIMEOUT(resolved.count(), 1, 10000);
+    QCOMPARE(f.mrc.m_block_fees_calls.load(), 2);
+
+    const auto row4 = f.model.cachedBlockFees(txid, 4);
+    QVERIFY(row4.has_value());
+    QCOMPARE(row4->staker_fees, CAmount(33853274081));
+
+    // Resolved splits are cached for good: a history rebuild asks again for
+    // nothing it already has.
+    f.model.requestBlockFees(keys);
+    QCOMPARE(f.mrc.m_block_fees_calls.load(), 2);
+    QVERIFY(f.model.cachedBlockFees(txid, 3).has_value());
+}
+
+// The pay-limit row is a fee line only once the queue has entries. Before
+// the core's first push the model carries an output limit of 0 and the
+// CAmount-max pay-limit sentinel, and a queue length of 0 passed the
+// "queue reaches the output limit" test vacuously at 0 >= 0 - the row once
+// printed the sentinel as a fee figure of ~9.2 billion GRC. It must read
+// N/A, like the head and tail fee rows beside it, until a push with a non-
+// empty queue fills the fee; the row is the shared GRC::UpdateMRCStatus's,
+// so this pins the fill for the tab and the dialog together.
+void MRCModelTests::the_pay_limit_fee_row_waits_for_queue_entries()
+{
+    Fixture f;
+
+    MRCRequestPage page(nullptr, &f.model);
+
+    auto* pay_limit = page.findChild<QLabel*>("mrcQueuePayLimitFee");
+    QVERIFY(pay_limit);
+    QCOMPARE(pay_limit->text(), QString("N/A"));
+
+    // A push that leaves the queue empty keeps the row at N/A: the fee it
+    // would show belongs to a slot no queue has.
+    interfaces::MRCSnapshot idle = Figures(100, 10);
+    f.Push(2, idle);
+    QCOMPARE(pay_limit->text(), QString("N/A"));
+
+    // The queue at the output limit gives the row its fee.
+    interfaces::MRCSnapshot busy = Figures(100, 10);
+    busy.queue_length = 12;
+    busy.queue_head_fee = 90;
+    busy.queue_tail_fee = 4;
+    busy.queue_pay_limit_fee = 7;
+    f.Push(3, busy);
+    QCOMPARE(pay_limit->text(), Money(7));
 }
