@@ -8,9 +8,11 @@
 #include "qt/sidestaketablemodel.h"
 #include "qt/test/interfacefakes.h"
 
+#include <QDateTime>
 #include <QModelIndex>
 #include <QString>
 
+#include <cstdint>
 #include <string>
 
 namespace {
@@ -30,9 +32,41 @@ interfaces::SideStakeEntry MakeEntry(const std::string& address,
     return entry;
 }
 
+//! A value row carrying a date window and/or the remainder flag, as the
+//! node-side snapshot serves one once PR-1's setters have run.
+interfaces::SideStakeEntry MakeWindowedEntry(const std::string& address,
+                                             int64_t start_time,
+                                             int64_t end_time,
+                                             bool is_remainder)
+{
+    interfaces::SideStakeEntry entry = MakeEntry(address, 0.0, "d", "Active", false);
+    entry.start_time = start_time;
+    entry.end_time = end_time;
+    entry.is_remainder = is_remainder;
+    return entry;
+}
+
 QVariant CellDisplay(const SideStakeTableModel& model, int row, SideStakeTableModel::ColumnIndex column)
 {
     return model.data(model.index(row, column, QModelIndex()), Qt::DisplayRole);
+}
+
+QVariant CellValue(const SideStakeTableModel& model, int row, SideStakeTableModel::ColumnIndex column, int role)
+{
+    return model.data(model.index(row, column, QModelIndex()), role);
+}
+
+//! The model renders window cells with these exact QDateTime conversions, so
+//! composing the expected strings the same way keeps the assertions independent
+//! of the host timezone (dual-time: local cell, UTC tooltip).
+QString ExpectedLocal(int64_t epoch)
+{
+    return QDateTime::fromSecsSinceEpoch(epoch).toString("yyyy-MM-dd HH:mm");
+}
+
+QString ExpectedUtc(int64_t epoch)
+{
+    return QDateTime::fromSecsSinceEpoch(epoch).toUTC().toString("yyyy-MM-dd HH:mm 'UTC'");
 }
 } // anonymous namespace
 
@@ -47,7 +81,7 @@ void SideStakeModelTests::emptyUntilRefresh()
     // and final chain params are not ready at construction), so it starts empty
     // and has not touched the interface.
     QCOMPARE(model.rowCount(QModelIndex()), 0);
-    QCOMPARE(model.columnCount(QModelIndex()), 4);
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
     QCOMPARE(fake.m_entries_calls, 0);
 }
 
@@ -94,6 +128,13 @@ void SideStakeModelTests::addRowDelegatesToInterface()
     QCOMPARE(QString::fromStdString(fake.m_last_add_description), QString("the description"));
     QCOMPARE(added, QString("encodedAddr"));
     QCOMPARE(model.getEditStatus(), SideStakeTableModel::OK);
+
+    // With the remainder and window parameters defaulted, the model issues
+    // addLocal only: existing call sites pay nothing for the new fields.
+    QCOMPARE(fake.m_edit_calls, 1);
+    QCOMPARE(fake.m_last_start_time, (int64_t)-1);
+    QCOMPARE(fake.m_last_end_time, (int64_t)-1);
+    QCOMPARE(fake.m_last_remainder, -1);
 }
 
 void SideStakeModelTests::addRowInvalidAllocationSkipsInterface()
@@ -155,4 +196,196 @@ void SideStakeModelTests::elevationRequiredStatusMaps()
 
     QVERIFY(!model.removeRows(0, 1, QModelIndex()));
     QCOMPARE(fake.m_edit_calls, 3);
+}
+
+void SideStakeModelTests::windowColumnsDisplay()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("winAddr", 1767225600, 1798761600, true));
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("openAddr", 0, 0, false));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
+
+    // A remainder rule prints what it does, not its (absent) percentage, and
+    // the Remainder column says "yes"; an ordinary row leaves the cell blank.
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Allocation).toString(), QString("remaining"));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Remainder).toString(), QString("yes"));
+    QCOMPARE(CellDisplay(model, 1, SideStakeTableModel::Remainder).toString(), QString(""));
+
+    // Dual time: the cell renders local time and the tooltip the same instant
+    // in UTC.
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::StartDate).toString(), ExpectedLocal(1767225600));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::EndDate).toString(), ExpectedLocal(1798761600));
+    QCOMPARE(CellValue(model, 0, SideStakeTableModel::StartDate, Qt::ToolTipRole).toString(),
+             ExpectedUtc(1767225600));
+    QCOMPARE(CellValue(model, 0, SideStakeTableModel::EndDate, Qt::ToolTipRole).toString(),
+             ExpectedUtc(1798761600));
+
+    // An unconstrained side shows an empty cell whose tooltip names what the
+    // stored 0 means.
+    QCOMPARE(CellDisplay(model, 1, SideStakeTableModel::StartDate).toString(), QString(""));
+    QCOMPARE(CellDisplay(model, 1, SideStakeTableModel::EndDate).toString(), QString(""));
+    QCOMPARE(CellValue(model, 1, SideStakeTableModel::StartDate, Qt::ToolTipRole).toString(),
+             QString("from creation"));
+    QCOMPARE(CellValue(model, 1, SideStakeTableModel::EndDate, Qt::ToolTipRole).toString(),
+             QString("in perpetuity"));
+
+    // EditRole hands the dialog the raw values: epoch seconds and the bool.
+    QCOMPARE(CellValue(model, 0, SideStakeTableModel::StartDate, Qt::EditRole).toLongLong(),
+             (qlonglong)1767225600);
+    QCOMPARE(CellValue(model, 0, SideStakeTableModel::EndDate, Qt::EditRole).toLongLong(),
+             (qlonglong)1798761600);
+    QVERIFY(CellValue(model, 0, SideStakeTableModel::Remainder, Qt::EditRole).toBool());
+    QVERIFY(!CellValue(model, 1, SideStakeTableModel::Remainder, Qt::EditRole).toBool());
+}
+
+void SideStakeModelTests::addRowWindowDelegatesToInterface()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_edit_result.status = interfaces::SideStakeEditStatus::OK;
+    fake.m_edit_result.address = "encodedAddr";
+    fake.m_edit_result.local_revision = 7;
+
+    SideStakeTableModel model(fake);
+    const QString added = model.addRow("rawAddr", "ignored when remainder", "d", true, 1767225600, 1798761600);
+
+    // addLocal carries no remainder/window params, so the model chains the
+    // three commands onto the encoded address the add returned. A remainder
+    // add ignores the allocation text and sends 0.0.
+    QCOMPARE(added, QString("encodedAddr"));
+    QCOMPARE(QString::fromStdString(fake.m_last_add_address), QString("rawAddr"));
+    QCOMPARE(fake.m_last_add_allocation, 0.0);
+    QCOMPARE(QString::fromStdString(fake.m_last_remainder_address), QString("encodedAddr"));
+    QCOMPARE(fake.m_last_remainder, 1);
+    QCOMPARE(QString::fromStdString(fake.m_last_start_address), QString("encodedAddr"));
+    QCOMPARE(fake.m_last_start_time, (int64_t)1767225600);
+    QCOMPARE(QString::fromStdString(fake.m_last_end_address), QString("encodedAddr"));
+    QCOMPARE(fake.m_last_end_time, (int64_t)1798761600);
+    QCOMPARE(fake.m_edit_calls, 4);
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::OK);
+}
+
+void SideStakeModelTests::addRowReversedWindowSkipsInterface()
+{
+    qt_test::FakeSideStakeManager fake;
+
+    SideStakeTableModel model(fake);
+    const QString added = model.addRow("rawAddr", "10", "d", false, 1798761600, 1767225600);
+
+    // The reversed window is caught GUI-side before addLocal: the node could
+    // only reject it on a follow-up command once the row already existed.
+    QVERIFY(added.isEmpty());
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::INVALID_WINDOW);
+    QCOMPARE(fake.m_edit_calls, 0);
+    QVERIFY(fake.m_last_add_address.empty());
+}
+
+void SideStakeModelTests::setDataWindowRoundTrip()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("localAddr", 0, 0, false));
+    fake.m_edit_result.status = interfaces::SideStakeEditStatus::OK;
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    QVERIFY(model.setData(model.index(0, SideStakeTableModel::StartDate, QModelIndex()),
+                          QVariant(qint64(1767225600)), Qt::EditRole));
+    QVERIFY(model.setData(model.index(0, SideStakeTableModel::EndDate, QModelIndex()),
+                          QVariant(qint64(1798761600)), Qt::EditRole));
+    QVERIFY(model.setData(model.index(0, SideStakeTableModel::Remainder, QModelIndex()),
+                          QVariant(true), Qt::EditRole));
+
+    // Each accepted command mutates the fake's snapshot and setData refetches
+    // through it: the table now shows the window and the remainder wording.
+    QCOMPARE(QString::fromStdString(fake.m_last_start_address), QString("localAddr"));
+    QCOMPARE(fake.m_last_start_time, (int64_t)1767225600);
+    QCOMPARE(QString::fromStdString(fake.m_last_remainder_address), QString("localAddr"));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::StartDate).toString(), ExpectedLocal(1767225600));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::EndDate).toString(), ExpectedLocal(1798761600));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Allocation).toString(), QString("remaining"));
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Remainder).toString(), QString("yes"));
+}
+
+void SideStakeModelTests::setDataWindowRefusalsMap()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("localAddr", 0, 0, false));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    // A negative epoch is refused GUI-side; the interface is not called.
+    QVERIFY(!model.setData(model.index(0, SideStakeTableModel::StartDate, QModelIndex()),
+                           QVariant(qint64(-1)), Qt::EditRole));
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::INVALID_WINDOW);
+    QCOMPARE(fake.m_edit_calls, 0);
+
+    // A node refusal maps onto the model's EditStatus for the dialog to show.
+    fake.m_edit_result.status = interfaces::SideStakeEditStatus::INVALID_WINDOW;
+    QVERIFY(!model.setData(model.index(0, SideStakeTableModel::EndDate, QModelIndex()),
+                           QVariant(qint64(1)), Qt::EditRole));
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::INVALID_WINDOW);
+
+    fake.m_edit_result.status = interfaces::SideStakeEditStatus::DUPLICATE_REMAINDER;
+    QVERIFY(!model.setData(model.index(0, SideStakeTableModel::Remainder, QModelIndex()),
+                           QVariant(true), Qt::EditRole));
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::DUPLICATE_REMAINDER);
+}
+
+void SideStakeModelTests::sortWindowColumnsUsesRawValues()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("lateAddr", 2000, 0, false));
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("earlyAddr", 1000, 0, false));
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("openAddr", 0, 0, true));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    // Sorting uses the raw epoch, not the rendered local string; 0 (open)
+    // sorts first ascending.
+    model.sort(SideStakeTableModel::StartDate, Qt::AscendingOrder);
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Address).toString(), QString("openAddr"));
+    QCOMPARE(CellDisplay(model, 1, SideStakeTableModel::Address).toString(), QString("earlyAddr"));
+    QCOMPARE(CellDisplay(model, 2, SideStakeTableModel::Address).toString(), QString("lateAddr"));
+
+    model.sort(SideStakeTableModel::StartDate, Qt::DescendingOrder);
+    QCOMPARE(CellDisplay(model, 0, SideStakeTableModel::Address).toString(), QString("lateAddr"));
+
+    // The remainder flag sorts as a bool: the single true row lands last
+    // ascending.
+    model.sort(SideStakeTableModel::Remainder, Qt::AscendingOrder);
+    QCOMPARE(CellDisplay(model, 2, SideStakeTableModel::Address).toString(), QString("openAddr"));
+}
+
+void SideStakeModelTests::labelColumnWithoutAddressModel()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeEntry("addr1", 10.0, "d", "Active", false));
+    fake.m_snapshot.entries.push_back(MakeEntry("fndAddr", 0.0, "mandatory", "Active", true));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    // The Label column sits at the end and is named (issue #3622).
+    QCOMPARE(model.columnCount(QModelIndex()), 8);
+    QCOMPARE(model.headerData(SideStakeTableModel::Label, Qt::Horizontal, Qt::DisplayRole).toString(),
+             QString("Label"));
+
+    // No wallet means no address table model wired: the cell renders blank,
+    // and the edit refuses itself instead of reaching for a wallet.
+    const QModelIndex cell = model.index(0, SideStakeTableModel::Label, QModelIndex());
+    QVERIFY(model.data(cell, Qt::DisplayRole).toString().isEmpty());
+    QVERIFY(model.flags(cell) & Qt::ItemIsEditable);
+    QVERIFY(!model.setData(cell, QVariant(QString("charity")), Qt::EditRole));
+
+    // A mandatory row renders the label too (labels belong to the address
+    // book, not to the rule) but stays read-only like every other of its
+    // columns.
+    const QModelIndex mandatory = model.index(1, SideStakeTableModel::Label, QModelIndex());
+    QVERIFY(!(model.flags(mandatory) & Qt::ItemIsEditable));
 }

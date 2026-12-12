@@ -205,13 +205,24 @@ void OptionsDialog::setModel(OptionsModel *model)
         ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::Allocation, GRC::ScalePx(this, ALLOCATION_COLUMN_WIDTH));
         ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::Description, GRC::ScalePx(this, DESCRIPTION_COLUMN_WIDTH));
         ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::Status, GRC::ScalePx(this, STATUS_COLUMN_WIDTH));
+        ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::Remainder,
+                                                 GRC::ScalePx(this, REMAINDER_COLUMN_WIDTH));
+        ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::StartDate,
+                                                 GRC::ScalePx(this, START_DATE_COLUMN_WIDTH));
+        ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::EndDate,
+                                                 GRC::ScalePx(this, END_DATE_COLUMN_WIDTH));
+        ui->sidestakingTableView->setColumnWidth(SideStakeTableModel::Label, GRC::ScalePx(this, LABEL_COLUMN_WIDTH));
         ui->sidestakingTableView->setShowGrid(true);
 
         // Set table column sizes vector for sidestake table proportional resize algorithm.
         m_table_column_sizes = {GRC::ScalePx(this, ADDRESS_COLUMN_WIDTH),
                                 GRC::ScalePx(this, ALLOCATION_COLUMN_WIDTH),
                                 GRC::ScalePx(this, DESCRIPTION_COLUMN_WIDTH),
-                                GRC::ScalePx(this, STATUS_COLUMN_WIDTH)};
+                                GRC::ScalePx(this, STATUS_COLUMN_WIDTH),
+                                GRC::ScalePx(this, REMAINDER_COLUMN_WIDTH),
+                                GRC::ScalePx(this, START_DATE_COLUMN_WIDTH),
+                                GRC::ScalePx(this, END_DATE_COLUMN_WIDTH),
+                                GRC::ScalePx(this, LABEL_COLUMN_WIDTH)};
 
         ui->sidestakingTableView->sortByColumn(0, Qt::AscendingOrder);
 

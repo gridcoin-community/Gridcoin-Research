@@ -30,6 +30,10 @@ interface SideStakeManager $Proxy.wrap("interfaces::SideStakeManager") {
     deleteLocal @6 (context :Proxy.Context, address :Text) -> (result :SideStakeEditResult);
     handleRwSettingsUpdated @7 (context :Proxy.Context, callback :Node.VoidCallback) -> (result :Handler.Handler);
     handleMandatorySideStakeChanged @8 (context :Proxy.Context, callback :Node.VoidCallback) -> (result :Handler.Handler);
+    # New-feature commands; fresh ordinals, never reusing earlier ones.
+    setStartDate @9 (context :Proxy.Context, address :Text, startTime :Int64) -> (result :SideStakeEditResult);
+    setEndDate @10 (context :Proxy.Context, address :Text, endTime :Int64) -> (result :SideStakeEditResult);
+    setRemainder @11 (context :Proxy.Context, address :Text, isRemainder :Bool) -> (result :SideStakeEditResult);
 }
 
 struct SideStakeEntry $Proxy.wrap("interfaces::SideStakeEntry") {
@@ -39,6 +43,10 @@ struct SideStakeEntry $Proxy.wrap("interfaces::SideStakeEntry") {
     status @3 :Text;
     isMandatory @4 :Bool $Proxy.name("is_mandatory");
     statusSortKey @5 :Int32 $Proxy.name("status_sort_key");
+    # Additive fields for the local rule features (see interfaces/sidestake.h).
+    isRemainder @6 :Bool $Proxy.name("is_remainder");
+    startTime @7 :Int64 $Proxy.name("start_time");
+    endTime @8 :Int64 $Proxy.name("end_time");
 }
 
 struct SideStakeSnapshot $Proxy.wrap("interfaces::SideStakeSnapshot") {

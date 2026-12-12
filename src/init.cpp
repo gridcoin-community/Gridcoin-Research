@@ -1078,6 +1078,18 @@ void SetupServerArgs()
                                                                           "If set along with -sidestakeaddresses overrides the "
                                                                           "-sidestake entries.",
                    ArgsManager::ALLOW_ANY | ArgsManager::IMMEDIATE_EFFECT, OptionsCategory::STAKING);
+    argsman.AddArg("-sidestakenewrules=<rules>", "Sidestake rules using the new local features, comma-separated; "
+                                                 "each rule is address:allocation[:start[:end[:description]]]. "
+                                                 "allocation is a decimal percentage or the token remaining (the "
+                                                 "wallet's single remainder rule, which receives whatever survives "
+                                                 "the mandatory contracts and the explicit rules). start and end "
+                                                 "are UTC epoch seconds judging the rule's date window on block "
+                                                 "time (end inclusive); an empty field means unset. Rules using a "
+                                                 "date window or the remainder flag live under this key only, so "
+                                                 "older wallet versions never read them; a rule whose fields "
+                                                 "cannot be read is dropped, never applied as permanent. Only "
+                                                 "active if -enablesidestaking is set.",
+                   ArgsManager::ALLOW_ANY | ArgsManager::IMMEDIATE_EFFECT, OptionsCategory::STAKING);
     argsman.AddArg("-enablestakesplit", "Enable unspent output spitting when staking to optimize staking efficiency "
                                         "(default: 0",
                    ArgsManager::ALLOW_ANY | ArgsManager::IMMEDIATE_EFFECT | ArgsManager::SETTING_FREE,
