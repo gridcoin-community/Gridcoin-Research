@@ -278,6 +278,53 @@ BOOST_AUTO_TEST_CASE(settxfee_refuses_a_rate_above_the_cap)
     BOOST_CHECK_EQUAL(nTransactionFee, MaxTxFeeRate());
 }
 
+// addkey refuses to add an entry for a scraper setting whose value the scraper cannot use, and says why. Other entries
+// go on to build the contract, which the test wallet cannot sign because it does not hold the master key.
+BOOST_AUTO_TEST_CASE(addkey_refuses_a_scraper_setting_value_the_scraper_cannot_use)
+{
+    const auto run = [](const std::string& action, const std::string& key, const std::string& value) {
+        UniValue params(UniValue::VARR);
+        params.push_back(action);
+        params.push_back("protocol");
+        params.push_back(key);
+        params.push_back(value);
+
+        return addkey(params);
+    };
+
+    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>> {
+             {"MAG_ROUND", "0"}, {"scrapersleep", "soon"}, {"SCRAPER_CONVERGENCE_RATIO", "1e-320"},
+             {"scrapersleep", "0"}, {"SCRAPER_CONVERGENCE_RATIO", "2"}, {"SCRAPER_CONVERGENCE_MINIMUM", "1"},
+             {"SCRAPER_MISBEHAVING_NODE_BANSCORE", "101"}, {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "59"}}) {
+        const std::string refusal = "Protocol entry " + key + " = " + value + " refused: ";
+        const auto is_the_refusal = [&refusal](const UniValue& e) {
+            return find_value(e, "code").get_int() == RPC_INVALID_PARAMETER
+                && find_value(e, "message").get_str().rfind(refusal, 0) == 0;
+        };
+
+        BOOST_CHECK_EXCEPTION(run("add", key, value), UniValue, is_the_refusal);
+    }
+
+    const auto refused = [&run](const std::string& action, const std::string& key, const std::string& value) {
+        try {
+            run(action, key, value);
+        } catch (const UniValue& e) {
+            return find_value(e, "message").get_str().find("refused") != std::string::npos;
+        } catch (const std::exception&) {
+        }
+
+        return false;
+    };
+
+    BOOST_CHECK(!refused("add", "MAG_ROUND", "0.01"));
+    BOOST_CHECK(!refused("add", "scrapersleep", "300000"));
+    BOOST_CHECK(!refused("add", "SCRAPER_CONVERGENCE_RATIO", "1"));
+    BOOST_CHECK(!refused("add", "SCRAPER_MISBEHAVING_NODE_BANSCORE", "100"));
+    BOOST_CHECK(!refused("add", "SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "600"));
+    BOOST_CHECK(!refused("add", "Mag_Round", "0"));
+    BOOST_CHECK(!refused("delete", "MAG_ROUND", "0"));
+}
+
 static bool CodeIs(const UniValue& e, int code)
 {
     return find_value(e, "code").get_int() == code;

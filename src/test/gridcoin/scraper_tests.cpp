@@ -59,7 +59,10 @@ extern mmCSManifestsBinnedByScraper ScraperCullAndBinCScraperManifests();
 extern bool ScraperConstructConvergedManifestByProject(const GRC::WhitelistSnapshot& projectWhitelist,
                                                        mmCSManifestsBinnedByScraper& mMapCSManifestsBinnedByScraper,
                                                        ConvergedManifest& StructConvergedManifest);
-extern void ScraperApplyAppCacheEntries();
+extern void ScraperApplyAppCacheEntries(bool from_v15);
+extern unsigned int nScraperSleepAtStartup GUARDED_BY(cs_ScraperGlobals);
+extern std::atomic<unsigned int> nActiveBeforeSBAtStartup;
+extern bool ScraperTipAtV15();
 
 namespace {
 
@@ -200,63 +203,170 @@ private:
     double m_saved{0.0};
 };
 
-//! Puts back, at the end of its scope, the scraper settings that a protocol entry case can change.
+//! Puts back, at the end of its scope, every scraper setting that a protocol entry can change, and the startup values
+//! of the two settings that have an argument.
 class ScraperSettingsGuard
 {
 public:
     ScraperSettingsGuard()
         : m_active_before_sb(nActiveBeforeSB.load())
+        , m_active_before_sb_at_startup(nActiveBeforeSBAtStartup.load())
         , m_retain_noncurrent_files(SCRAPER_RETAIN_NONCURRENT_FILES.load())
         , m_file_retention_time(SCRAPER_FILE_RETENTION_TIME.load())
         , m_explorer_extended_file_retention_time(EXPLORER_EXTENDED_FILE_RETENTION_TIME.load())
         , m_cmanifest_retain_noncurrent(SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load())
+        , m_cmanifest_include_noncurrent_proj_files(SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES.load())
+        , m_mag_round(MAG_ROUND.load())
+        , m_network_magnitude(NETWORK_MAGNITUDE.load())
+        , m_cpid_mag_limit(CPID_MAG_LIMIT.load())
         , m_convergence_by_project_ratio(CONVERGENCE_BY_PROJECT_RATIO.load())
         , m_allow_nonscraper_node_stats_download(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load())
         , m_require_team_whitelist_membership(REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())
-        , m_mag_round(MAG_ROUND.load())
-        , m_network_magnitude(NETWORK_MAGNITUDE.load())
     {
         LOCK(cs_ScraperGlobals);
 
         m_scraper_sleep = nScraperSleep;
+        m_scraper_sleep_at_startup = nScraperSleepAtStartup;
+        m_cmanifest_retention_time = SCRAPER_CMANIFEST_RETENTION_TIME;
         m_convergence_minimum = SCRAPER_CONVERGENCE_MINIMUM;
+        m_convergence_ratio = SCRAPER_CONVERGENCE_RATIO;
+        m_misbehaving_node_banscore = SCRAPER_MISBEHAVING_NODE_BANSCORE;
         m_team_whitelist = TEAM_WHITELIST;
+        m_external_adapter_projects = EXTERNAL_ADAPTER_PROJECTS;
+        m_deauthorized_banscore_grace_period = SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD;
     }
 
     ~ScraperSettingsGuard()
     {
         nActiveBeforeSB.store(m_active_before_sb);
+        nActiveBeforeSBAtStartup.store(m_active_before_sb_at_startup);
         SCRAPER_RETAIN_NONCURRENT_FILES.store(m_retain_noncurrent_files);
         SCRAPER_FILE_RETENTION_TIME.store(m_file_retention_time);
         EXPLORER_EXTENDED_FILE_RETENTION_TIME.store(m_explorer_extended_file_retention_time);
         SCRAPER_CMANIFEST_RETAIN_NONCURRENT.store(m_cmanifest_retain_noncurrent);
+        SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES.store(m_cmanifest_include_noncurrent_proj_files);
+        MAG_ROUND.store(m_mag_round);
+        NETWORK_MAGNITUDE.store(m_network_magnitude);
+        CPID_MAG_LIMIT.store(m_cpid_mag_limit);
         CONVERGENCE_BY_PROJECT_RATIO.store(m_convergence_by_project_ratio);
         ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.store(m_allow_nonscraper_node_stats_download);
         REQUIRE_TEAM_WHITELIST_MEMBERSHIP.store(m_require_team_whitelist_membership);
-        MAG_ROUND.store(m_mag_round);
-        NETWORK_MAGNITUDE.store(m_network_magnitude);
 
         LOCK(cs_ScraperGlobals);
 
         nScraperSleep = m_scraper_sleep;
+        nScraperSleepAtStartup = m_scraper_sleep_at_startup;
+        SCRAPER_CMANIFEST_RETENTION_TIME = m_cmanifest_retention_time;
         SCRAPER_CONVERGENCE_MINIMUM = m_convergence_minimum;
+        SCRAPER_CONVERGENCE_RATIO = m_convergence_ratio;
+        SCRAPER_MISBEHAVING_NODE_BANSCORE = m_misbehaving_node_banscore;
         TEAM_WHITELIST = m_team_whitelist;
+        EXTERNAL_ADAPTER_PROJECTS = m_external_adapter_projects;
+        SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD = m_deauthorized_banscore_grace_period;
     }
 
     const unsigned int m_active_before_sb;
+    const unsigned int m_active_before_sb_at_startup;
     const bool m_retain_noncurrent_files;
     const int64_t m_file_retention_time;
     const int64_t m_explorer_extended_file_retention_time;
     const bool m_cmanifest_retain_noncurrent;
+    const bool m_cmanifest_include_noncurrent_proj_files;
+    const double m_mag_round;
+    const double m_network_magnitude;
+    const double m_cpid_mag_limit;
     const double m_convergence_by_project_ratio;
     const bool m_allow_nonscraper_node_stats_download;
     const bool m_require_team_whitelist_membership;
-    const double m_mag_round;
-    const double m_network_magnitude;
     unsigned int m_scraper_sleep{0};
+    unsigned int m_scraper_sleep_at_startup{0};
+    int64_t m_cmanifest_retention_time{0};
     unsigned int m_convergence_minimum{0};
+    double m_convergence_ratio{0.0};
+    unsigned int m_misbehaving_node_banscore{0};
     std::string m_team_whitelist;
+    std::string m_external_adapter_projects;
+    int64_t m_deauthorized_banscore_grace_period{0};
 };
+
+//! Every scraper setting that a protocol entry can set, as text, by the key of its entry.
+std::map<std::string, std::string> ScraperSettingsByKey()
+{
+    LOCK(cs_ScraperGlobals);
+
+    return {
+        {"scrapersleep", ToString(nScraperSleep)},
+        {"activebeforesb", ToString(nActiveBeforeSB.load())},
+        {"SCRAPER_RETAIN_NONCURRENT_FILES", ToString(SCRAPER_RETAIN_NONCURRENT_FILES.load())},
+        {"SCRAPER_FILE_RETENTION_TIME", ToString(SCRAPER_FILE_RETENTION_TIME.load())},
+        {"EXPLORER_EXTENDED_FILE_RETENTION_TIME", ToString(EXPLORER_EXTENDED_FILE_RETENTION_TIME.load())},
+        {"SCRAPER_CMANIFEST_RETAIN_NONCURRENT", ToString(SCRAPER_CMANIFEST_RETAIN_NONCURRENT.load())},
+        {"SCRAPER_CMANIFEST_RETENTION_TIME", ToString(SCRAPER_CMANIFEST_RETENTION_TIME)},
+        {"SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", ToString(SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES.load())},
+        {"MAG_ROUND", ToString(MAG_ROUND.load())},
+        {"NETWORK_MAGNITUDE", ToString(NETWORK_MAGNITUDE.load())},
+        {"CPID_MAG_LIMIT", ToString(CPID_MAG_LIMIT.load())},
+        {"SCRAPER_CONVERGENCE_MINIMUM", ToString(SCRAPER_CONVERGENCE_MINIMUM)},
+        {"SCRAPER_CONVERGENCE_RATIO", ToString(SCRAPER_CONVERGENCE_RATIO)},
+        {"CONVERGENCE_BY_PROJECT_RATIO", ToString(CONVERGENCE_BY_PROJECT_RATIO.load())},
+        {"ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", ToString(ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD.load())},
+        {"SCRAPER_MISBEHAVING_NODE_BANSCORE", ToString(SCRAPER_MISBEHAVING_NODE_BANSCORE)},
+        {"REQUIRE_TEAM_WHITELIST_MEMBERSHIP", ToString(REQUIRE_TEAM_WHITELIST_MEMBERSHIP.load())},
+        {"TEAM_WHITELIST", TEAM_WHITELIST},
+        {"EXTERNAL_ADAPTER_PROJECTS", EXTERNAL_ADAPTER_PROJECTS},
+        {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", ToString(SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD)},
+    };
+}
+
+//! Checks every scraper setting against the value expected for it, as text.
+void CheckScraperSettings(const std::map<std::string, std::string>& expected)
+{
+    const std::map<std::string, std::string> actual = ScraperSettingsByKey();
+
+    BOOST_CHECK_EQUAL(actual.size(), expected.size());
+
+    for (const auto& [key, value] : expected) {
+        const auto iter = actual.find(key);
+        const std::string found = iter == actual.end() ? std::string {"(missing)"} : iter->second;
+
+        BOOST_CHECK_MESSAGE(found == value, key + " is " + found + ", expected " + value);
+    }
+}
+
+//! The value of every scraper setting at startup with -scrapersleep=120 and -activebeforesb=3600, as text. The other
+//! settings start at their built-in defaults.
+const std::map<std::string, std::string> STARTUP_SETTINGS {
+    {"scrapersleep", "120000"},
+    {"activebeforesb", "3600"},
+    {"SCRAPER_RETAIN_NONCURRENT_FILES", "1"},
+    {"SCRAPER_FILE_RETENTION_TIME", "172800"},
+    {"EXPLORER_EXTENDED_FILE_RETENTION_TIME", "604800"},
+    {"SCRAPER_CMANIFEST_RETAIN_NONCURRENT", "1"},
+    {"SCRAPER_CMANIFEST_RETENTION_TIME", "172800"},
+    {"SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", "0"},
+    {"MAG_ROUND", "0.01"},
+    {"NETWORK_MAGNITUDE", "115000"},
+    {"CPID_MAG_LIMIT", "32767"},
+    {"SCRAPER_CONVERGENCE_MINIMUM", "2"},
+    {"SCRAPER_CONVERGENCE_RATIO", "0.6"},
+    {"CONVERGENCE_BY_PROJECT_RATIO", "0.75"},
+    {"ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", "0"},
+    {"SCRAPER_MISBEHAVING_NODE_BANSCORE", "0"},
+    {"REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "0"},
+    {"TEAM_WHITELIST", "Gridcoin"},
+    {"EXTERNAL_ADAPTER_PROJECTS", ""},
+    {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "300"},
+};
+
+//! Sets the two scraper settings that have an argument, and their startup values, as a node does at startup with
+//! -scrapersleep=120 and -activebeforesb=3600. A ScraperSettingsGuard puts them back.
+void ApplyStartupArgs()
+{
+    const grc_test::ForcedArgGuard scraper_sleep("scrapersleep", "120");
+    const grc_test::ForcedArgGuard active_before_sb("activebeforesb", "3600");
+
+    ScraperApplyStartupArgs();
+}
 
 //! Adds a protocol entry contract (post-V13 form) to the protocol registry, the way the protocol tests do. A REMOVE
 //! contract marks the key deleted.
@@ -2062,7 +2172,7 @@ BOOST_AUTO_TEST_CASE(the_scraper_stays_quiet_until_activebeforesb_seconds_before
     BOOST_CHECK(!ScraperQuiet(0, 86401));
 }
 
-BOOST_AUTO_TEST_CASE(active_protocol_entries_set_the_scraper_settings_and_bad_values_are_ignored)
+BOOST_AUTO_TEST_CASE(below_v15_active_protocol_entries_set_the_scraper_settings_and_bad_values_are_ignored)
 {
     // The block indexes must outlive the registry reset, which runs when the case ends.
     CBlockIndex index;
@@ -2095,7 +2205,7 @@ BOOST_AUTO_TEST_CASE(active_protocol_entries_set_the_scraper_settings_and_bad_va
     AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "5", index);
     AddProtocolContract(GRC::ContractAction::REMOVE, "SCRAPER_CONVERGENCE_MINIMUM", "5", later_index);
 
-    ScraperApplyAppCacheEntries();
+    ScraperApplyAppCacheEntries(/*from_v15=*/ false);
 
     BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
     BOOST_CHECK_EQUAL(SCRAPER_FILE_RETENTION_TIME.load(), 3600);
@@ -2118,7 +2228,7 @@ BOOST_AUTO_TEST_CASE(active_protocol_entries_set_the_scraper_settings_and_bad_va
     BOOST_CHECK_EQUAL(SCRAPER_CONVERGENCE_MINIMUM, settings_guard.m_convergence_minimum);
 }
 
-BOOST_AUTO_TEST_CASE(a_setting_keeps_the_value_of_an_entry_that_is_deleted_after_it_was_applied)
+BOOST_AUTO_TEST_CASE(below_v15_a_setting_keeps_the_value_of_an_entry_that_is_deleted_after_it_was_applied)
 {
     // The block indexes must outlive the registry reset, which runs when the case ends.
     CBlockIndex index;
@@ -2138,7 +2248,7 @@ BOOST_AUTO_TEST_CASE(a_setting_keeps_the_value_of_an_entry_that_is_deleted_after
     AddProtocolContract(GRC::ContractAction::ADD, "activebeforesb", "7200", index);
     AddProtocolContract(GRC::ContractAction::ADD, "MAG_ROUND", "0.02", index);
 
-    ScraperApplyAppCacheEntries();
+    ScraperApplyAppCacheEntries(/*from_v15=*/ false);
 
     BOOST_CHECK_EQUAL(WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CONVERGENCE_MINIMUM), 5U);
     BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
@@ -2148,12 +2258,230 @@ BOOST_AUTO_TEST_CASE(a_setting_keeps_the_value_of_an_entry_that_is_deleted_after
     AddProtocolContract(GRC::ContractAction::REMOVE, "activebeforesb", "7200", later_index);
     AddProtocolContract(GRC::ContractAction::REMOVE, "MAG_ROUND", "0.02", later_index);
 
-    ScraperApplyAppCacheEntries();
+    ScraperApplyAppCacheEntries(/*from_v15=*/ false);
 
-    // A deleted entry is not applied, so each setting keeps the value its entry gave it until the node restarts.
+    // Below v15 a deleted entry is not applied, so each setting keeps the value its entry gave it until the node
+    // restarts.
     BOOST_CHECK_EQUAL(WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CONVERGENCE_MINIMUM), 5U);
     BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 7200U);
     BOOST_CHECK_EQUAL(MAG_ROUND.load(), 0.02);
+}
+
+// From v15 a deleted entry counts as no entry, and so does an entry that a reorganization takes away. The setting
+// goes back to the value the node started with: the built-in default, or for scrapersleep and activebeforesb the
+// value of the argument.
+BOOST_AUTO_TEST_CASE(from_v15_a_deleted_entry_sets_the_setting_back_to_its_startup_value)
+{
+    // The block indexes must outlive the registry reset, which runs when the case ends.
+    CBlockIndex index;
+    index.nHeight = 1;
+    index.nTime = 1;
+
+    CBlockIndex later_index;
+    later_index.nHeight = 2;
+    later_index.nTime = 2;
+
+    CBlockIndex third_index;
+    third_index.nHeight = 3;
+    third_index.nTime = 3;
+
+    grc_test::RegistryReset registry_reset({GRC::ContractType::PROTOCOL});
+    ScraperSettingsGuard settings_guard;
+    ScraperLogInDataDir log_in_data_dir;
+
+    ApplyStartupArgs();
+
+    BOOST_CHECK_EQUAL(WITH_LOCK(cs_ScraperGlobals, return nScraperSleep), 120000U);
+    BOOST_CHECK_EQUAL(nActiveBeforeSB.load(), 3600U);
+
+    // An entry for every setting, each different from the setting's startup value: the key, the entry's value, and
+    // the setting it gives as text.
+    const std::vector<std::tuple<std::string, std::string, std::string>> entries {
+        {"scrapersleep", "240000", "240000"},
+        {"activebeforesb", "7200", "7200"},
+        {"SCRAPER_RETAIN_NONCURRENT_FILES", "false", "0"},
+        {"SCRAPER_FILE_RETENTION_TIME", "3600", "3600"},
+        {"EXPLORER_EXTENDED_FILE_RETENTION_TIME", "7200", "7200"},
+        {"SCRAPER_CMANIFEST_RETAIN_NONCURRENT", "0", "0"},
+        {"SCRAPER_CMANIFEST_RETENTION_TIME", "1800", "1800"},
+        {"SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", "true", "1"},
+        {"MAG_ROUND", "0.02", "0.02"},
+        {"NETWORK_MAGNITUDE", "200000", "200000"},
+        {"CPID_MAG_LIMIT", "20000", "20000"},
+        {"SCRAPER_CONVERGENCE_MINIMUM", "3", "3"},
+        {"SCRAPER_CONVERGENCE_RATIO", "0.7", "0.7"},
+        {"CONVERGENCE_BY_PROJECT_RATIO", "0.5", "0.5"},
+        {"ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", "1", "1"},
+        {"SCRAPER_MISBEHAVING_NODE_BANSCORE", "20", "20"},
+        {"REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "true", "1"},
+        {"TEAM_WHITELIST", "Team A<>Team B", "Team A<>Team B"},
+        {"EXTERNAL_ADAPTER_PROJECTS", "folding@home", "folding@home"},
+        {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "600", "600"},
+    };
+
+    std::map<std::string, std::string> applied;
+
+    for (const auto& [key, value, setting] : entries) {
+        AddProtocolContract(GRC::ContractAction::ADD, key, value, index);
+        applied[key] = setting;
+    }
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(applied);
+
+    for (const auto& [key, value, setting] : entries) {
+        AddProtocolContract(GRC::ContractAction::REMOVE, key, value, later_index);
+    }
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(STARTUP_SETTINGS);
+
+    // The entries again, and then a registry with no entries at all, as after a reorganization that takes away every
+    // block that holds one.
+    for (const auto& [key, value, setting] : entries) {
+        AddProtocolContract(GRC::ContractAction::ADD, key, value, third_index);
+    }
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(applied);
+
+    WITH_LOCK(cs_main, GRC::GetProtocolRegistry().Reset());
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(STARTUP_SETTINGS);
+}
+
+// From v15 an entry whose value fails the check does not count. The setting takes the newest usable entry before it,
+// back as far as a deletion or the start of the history, and otherwise its startup value. The settings do not depend
+// on what the node applied before, so a node that has run for a while and one that has just started agree.
+BOOST_AUTO_TEST_CASE(from_v15_an_unusable_entry_falls_back_to_the_newest_usable_entry)
+{
+    // The block indexes must outlive the registry reset, which runs when the case ends.
+    CBlockIndex index;
+    index.nHeight = 1;
+    index.nTime = 1;
+
+    CBlockIndex later_index;
+    later_index.nHeight = 2;
+    later_index.nTime = 2;
+
+    CBlockIndex third_index;
+    third_index.nHeight = 3;
+    third_index.nTime = 3;
+
+    grc_test::RegistryReset registry_reset({GRC::ContractType::PROTOCOL});
+    ScraperSettingsGuard settings_guard;
+    ScraperLogInDataDir log_in_data_dir;
+
+    ApplyStartupArgs();
+
+    // A usable entry, then one that fails, for a guarded setting, an atomic setting, a magnitude setting (zero fails)
+    // and a double setting (a value too small fails). The usable entry is used.
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "5", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "abc", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "activebeforesb", "7200", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "activebeforesb", "-1", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "MAG_ROUND", "0.02", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "MAG_ROUND", "0", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "CONVERGENCE_BY_PROJECT_RATIO", "0.5", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "CONVERGENCE_BY_PROJECT_RATIO", "1e-320", later_index);
+
+    // A usable entry, then a value of the right type outside the range the scraper runs with: a whole number of the
+    // atomic kind and of the guarded kind, and a ratio above 1. The usable entry is used.
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_FILE_RETENTION_TIME", "3600", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_FILE_RETENTION_TIME", "-1", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "scrapersleep", "240000", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "scrapersleep", "0", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_RATIO", "0.7", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_RATIO", "2", later_index);
+
+    // A deletion between the usable entry and the one that fails: the startup value.
+    AddProtocolContract(GRC::ContractAction::ADD, "NETWORK_MAGNITUDE", "200000", index);
+    AddProtocolContract(GRC::ContractAction::REMOVE, "NETWORK_MAGNITUDE", "200000", later_index);
+    AddProtocolContract(GRC::ContractAction::ADD, "NETWORK_MAGNITUDE", "0", third_index);
+
+    // Only entries that fail: the startup value.
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_MISBEHAVING_NODE_BANSCORE", "soon", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "CPID_MAG_LIMIT", "0x10", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "yes", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "EXPLORER_EXTENDED_FILE_RETENTION_TIME", "-7200", index);
+
+    std::map<std::string, std::string> expected = STARTUP_SETTINGS;
+    expected["SCRAPER_CONVERGENCE_MINIMUM"] = "5";
+    expected["activebeforesb"] = "7200";
+    expected["MAG_ROUND"] = "0.02";
+    expected["CONVERGENCE_BY_PROJECT_RATIO"] = "0.5";
+    expected["SCRAPER_FILE_RETENTION_TIME"] = "3600";
+    expected["scrapersleep"] = "240000";
+    expected["SCRAPER_CONVERGENCE_RATIO"] = "0.7";
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(expected);
+
+    // Whatever the settings were before a pass, the pass gives the same settings.
+    nActiveBeforeSB.store(300);
+    MAG_ROUND.store(0.5);
+    NETWORK_MAGNITUDE.store(1.0);
+    REQUIRE_TEAM_WHITELIST_MEMBERSHIP.store(true);
+
+    {
+        LOCK(cs_ScraperGlobals);
+
+        nScraperSleep = 60000;
+        SCRAPER_CONVERGENCE_MINIMUM = 9;
+        SCRAPER_CONVERGENCE_RATIO = 0.9;
+    }
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    CheckScraperSettings(expected);
+}
+
+// The bounds on a double setting, and the range of each setting, apply from v15. Below v15 a value that parses is
+// applied, as before.
+BOOST_AUTO_TEST_CASE(a_double_setting_outside_the_bounds_is_applied_below_v15_only)
+{
+    // The block index must outlive the registry reset, which runs when the case ends.
+    CBlockIndex index;
+    index.nHeight = 1;
+    index.nTime = 1;
+
+    grc_test::RegistryReset registry_reset({GRC::ContractType::PROTOCOL});
+    ScraperSettingsGuard settings_guard;
+    ScraperLogInDataDir log_in_data_dir;
+
+    ApplyStartupArgs();
+
+    AddProtocolContract(GRC::ContractAction::ADD, "NETWORK_MAGNITUDE", "1e13", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_RATIO", "2", index);
+    AddProtocolContract(GRC::ContractAction::ADD, "scrapersleep", "1000", index);
+
+    const auto ratio_and_sleep = []() {
+        LOCK(cs_ScraperGlobals);
+        return std::make_pair(SCRAPER_CONVERGENCE_RATIO, nScraperSleep);
+    };
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ false);
+    BOOST_CHECK_EQUAL(NETWORK_MAGNITUDE.load(), 1e13);
+    BOOST_CHECK_EQUAL(ratio_and_sleep().first, 2.0);
+    BOOST_CHECK_EQUAL(ratio_and_sleep().second, 1000U);
+
+    ScraperApplyAppCacheEntries(/*from_v15=*/ true);
+    BOOST_CHECK_EQUAL(NETWORK_MAGNITUDE.load(), 115000.0);
+    BOOST_CHECK_EQUAL(ratio_and_sleep().first, 0.6);
+    BOOST_CHECK_EQUAL(ratio_and_sleep().second, 120000U);
+}
+
+// The scraper applies the protocol entries by the v15 rules once the chain tip is at the v15 height.
+BOOST_AUTO_TEST_CASE(the_scraper_reads_the_v15_rules_from_the_chain_tip)
+{
+    grc_test::StateGuard state_guard; // nBestHeight
+    grc_test::V15HeightGuard v15(V15_HEIGHT);
+
+    WITH_LOCK(cs_main, nBestHeight = V15_HEIGHT - 1);
+    BOOST_CHECK(!ScraperTipAtV15());
+
+    WITH_LOCK(cs_main, nBestHeight = V15_HEIGHT);
+    BOOST_CHECK(ScraperTipAtV15());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

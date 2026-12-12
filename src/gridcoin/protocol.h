@@ -440,6 +440,69 @@ bool IsMagnitudeProtocolKey(const std::string& key);
 bool CheckMagnitudeEntryValue(const std::string& value, std::string& error);
 
 //!
+//! \brief The smallest absolute value, other than zero, that a double-valued
+//! scraper setting may take. See ParseScraperSettingValue().
+//!
+static constexpr double MIN_SCRAPER_SETTING_DOUBLE = 1e-6;
+
+//!
+//! \brief The largest absolute value that a double-valued scraper setting may
+//! take. See ParseScraperSettingValue().
+//!
+static constexpr double MAX_SCRAPER_SETTING_DOUBLE = 1e12;
+
+//!
+//! \brief Parse the value of a scraper setting's protocol entry, one overload
+//! for each type of setting. An unsigned int or int64_t value must be a number
+//! in that type's range. A double value may hold only digits, a sign, a
+//! decimal point and an exponent (e or E), and must be zero, written as zero,
+//! or have an absolute value from MIN_SCRAPER_SETTING_DOUBLE to
+//! MAX_SCRAPER_SETTING_DOUBLE. A bool value must be "true", "false", "1" or
+//! "0". A string value is any string that is not empty.
+//!
+//! \param value The entry's value string.
+//! \param out   Set to the parsed value when the value parses.
+//!
+//! \return \c true if the value parses.
+//!
+bool ParseScraperSettingValue(const std::string& value, unsigned int& out);
+bool ParseScraperSettingValue(const std::string& value, int64_t& out);
+bool ParseScraperSettingValue(const std::string& value, double& out);
+bool ParseScraperSettingValue(const std::string& value, bool& out);
+bool ParseScraperSettingValue(const std::string& value, std::string& out);
+
+//!
+//! \brief Whether \p key names the protocol entry of a scraper setting, whose
+//! value must satisfy CheckScraperEntryValue() from block version 15. The
+//! match is exact, as the scraper's lookups are.
+//!
+bool IsScraperProtocolKey(const std::string& key);
+
+//!
+//! \brief Check the value of a scraper setting's protocol entry. It must parse
+//! as the type of its setting (ParseScraperSettingValue()) and lie in the range
+//! the scraper runs with: scrapersleep from 60000 to 600000 (milliseconds) and
+//! activebeforesb from 300 to 86400 (seconds), the ranges their arguments are
+//! clamped to; SCRAPER_CONVERGENCE_MINIMUM at least the network's floor
+//! (Consensus::Params::ScraperConvergenceMinimumFloor);
+//! SCRAPER_MISBEHAVING_NODE_BANSCORE from 0 to 100; the three retention
+//! periods zero or more; SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD from 60
+//! to 600 (seconds); a double more than zero, and at most 1 for
+//! SCRAPER_CONVERGENCE_RATIO and CONVERGENCE_BY_PROJECT_RATIO. From
+//! block version 15 the scraper uses only a value that passes, and a contract
+//! that adds a value that fails is invalid. The addkey RPC refuses a value
+//! that fails at any height.
+//!
+//! \param key   The entry's key. A key that IsScraperProtocolKey() does not
+//!              name fails.
+//! \param value The entry's value string.
+//! \param error Set to the reason when the value fails.
+//!
+//! \return \c true if the value passes.
+//!
+bool CheckScraperEntryValue(const std::string& key, const std::string& value, std::string& error);
+
+//!
 //! \brief Stores and manages protocol entries.
 //!
 class ProtocolRegistry : public IContractHandler
@@ -519,6 +582,19 @@ public:
     //! for the key at or before the provided timestamp or does not.
     //!
     ProtocolEntryOption TryLastBeforeTimestamp(const std::string& key, const int64_t& timestamp);
+
+    //!
+    //! \brief Get the newest protocol entry for a scraper setting whose value passes CheckScraperEntryValue().
+    //!
+    //! The walk starts at the current entry for the key and goes back through the entries it replaced. A deleted
+    //! entry, or the start of the history, ends the walk with no entry, because a deletion means the setting is not
+    //! there.
+    //!
+    //! \param key The key string of the protocol entry.
+    //!
+    //! \return The newest usable active entry for the key, or no entry.
+    //!
+    ProtocolEntryOption TryLastUsableScraperEntry(const std::string& key);
 
     //!
     //! \brief Destroy the contract handler state in case of an error in loading
@@ -650,7 +726,8 @@ private:
 
     //!
     //! \brief The rules Validate and BlockValidate share, judged as of \p height. From block version 15 an
-    //! ADD of a magnitude entry (IsMagnitudeProtocolKey) must also pass CheckMagnitudeEntryValue.
+    //! ADD of a magnitude entry (IsMagnitudeProtocolKey) must also pass CheckMagnitudeEntryValue, and an ADD of a
+    //! scraper setting's entry (IsScraperProtocolKey) must also pass CheckScraperEntryValue.
     //!
     //! \param contract Contains the protocol entry contract to validate.
     //! \param height   Height of the block the contract is in, or would be mined in.

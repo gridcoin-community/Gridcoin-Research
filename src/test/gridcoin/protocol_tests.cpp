@@ -3,6 +3,8 @@
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
 #include "chain.h"
+#include "chainparams.h"
+#include "chainparamsbase.h"
 #include "dbwrapper.h"
 #include "gridcoin/protocol.h"
 #include "primitives/transaction.h"
@@ -432,6 +434,287 @@ BOOST_AUTO_TEST_CASE(protocol_a_start_after_an_interrupted_db_clear_replays_ever
             BOOST_CHECK(!registry.Try("key2"));
         }
     }
+
+    registry.Reset();
+}
+
+// The rule on a scraper setting's value alone, by its setting. A whole number parses as its type and lies in the range
+// the scraper runs with: scrapersleep from 60000 to 600000 (milliseconds) and activebeforesb from 300 to 86400 (seconds),
+// the ranges of their arguments, SCRAPER_MISBEHAVING_NODE_BANSCORE from 0 to 100, SCRAPER_CONVERGENCE_MINIMUM at least
+// the network's floor, the three retention periods zero or more, and the grace period from 60 to 600 (seconds). A bool
+// value is "true", "false", "1" or "0", and a string value is not empty. A double value holds only digits, a sign, a
+// decimal point and an exponent, and is from 1e-6 to 1e12, or to 1 for the two convergence ratios. The accepted lists
+// hold the scraper's defaults and the entries in force on mainnet and testnet.
+BOOST_AUTO_TEST_CASE(protocol_scraper_entry_value_bounds)
+{
+    const auto check = [](const std::vector<std::string>& keys, const std::vector<std::string>& ok,
+                          const std::vector<std::string>& bad) {
+        for (const std::string& key : keys) {
+            BOOST_CHECK_MESSAGE(GRC::IsScraperProtocolKey(key), key);
+
+            for (const std::string& value : ok) {
+                std::string error;
+                BOOST_CHECK_MESSAGE(GRC::CheckScraperEntryValue(key, value, error), key + " = " + value);
+                BOOST_CHECK_MESSAGE(error.empty(), key + " = " + value);
+            }
+
+            for (const std::string& value : bad) {
+                std::string error;
+                BOOST_CHECK_MESSAGE(!GRC::CheckScraperEntryValue(key, value, error), key + " = " + value);
+                BOOST_CHECK_MESSAGE(!error.empty(), key + " = " + value);
+            }
+        }
+    };
+
+    check({"scrapersleep"},
+          {"60000", "+60000", "300000", "600000"},
+          {"", "0", "300", "59999", "600001", "4294967295", "-1", "4294967296", "1.5", "6e4", "abc", " 300000",
+           "300000 ", "0x10"});
+
+    check({"activebeforesb"},
+          {"300", "+300", "14400", "86400"},
+          {"", "0", "299", "86401", "4294967295", "-1", "4294967296", "1.5", "1e3", "abc", " 300", "300 ", "0x10"});
+
+    check({"SCRAPER_MISBEHAVING_NODE_BANSCORE"},
+          {"0", "+5", "20", "100", "+100"},
+          {"", "-0", "-1", "101", "300", "2147483648", "4294967295", "4294967296", "1.5", "1e2", "abc", " 20", "20 ",
+           "0x10"});
+
+    // At least 2 on mainnet, where the suite runs. The case below checks the other networks.
+    check({"SCRAPER_CONVERGENCE_MINIMUM"},
+          {"2", "+2", "3", "20", "4294967295"},
+          {"", "0", "1", "+1", "-0", "-1", "4294967296", "1.5", "2e0", "abc", " 2", "2 ", "0x10"});
+
+    check({"SCRAPER_FILE_RETENTION_TIME", "EXPLORER_EXTENDED_FILE_RETENTION_TIME", "SCRAPER_CMANIFEST_RETENTION_TIME"},
+          {"0", "-0", "+5", "7200", "172800", "9223372036854775807"},
+          {"", "-1", "-9223372036854775808", "9223372036854775808", "1.5", "1e5", "abc", " 1", "0x10"});
+
+    check({"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD"},
+          {"60", "+60", "300", "600"},
+          {"", "0", "-0", "59", "601", "-1", "9223372036854775807", "-9223372036854775808", "9223372036854775808",
+           "1.5", "3e2", "abc", " 300", "300 ", "0x10"});
+
+    check({"SCRAPER_RETAIN_NONCURRENT_FILES", "SCRAPER_CMANIFEST_RETAIN_NONCURRENT",
+           "SCRAPER_CMANIFEST_INCLUDE_NONCURRENT_PROJ_FILES", "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD",
+           "REQUIRE_TEAM_WHITELIST_MEMBERSHIP"},
+          {"true", "false", "1", "0"},
+          {"", "TRUE", "False", "yes", "2", " true", "false "});
+
+    // The values every double setting refuses: forms other than digits, sign, point and exponent, values outside the
+    // bounds, including values too small to be told from zero, and values that do not parse.
+    std::vector<std::string> bad_doubles {
+        "", "abc", "1e-7", "-1e-7", "9.9e-7", "1.000001e12", "1e13", "-1e13", "0x10", "0X10", "+0x10", "-0x1p4",
+        "0X1P+4", "1e-320", "-1e-320", "1e-400", "-1e-400", "1e-6000000000", "1e400", "-1e400", "nan", "inf", "-inf",
+        " 0.5", "0.5 ", "0,5", "1e", "--1"};
+    bad_doubles.push_back("0." + std::string(400, '0') + "1");
+
+    // No double setting may be zero or less.
+    for (const char* value : {"0", "-0", "0.0", "0e5", "0.000e-400", "-1", "-0.01", "-1e-6", "-1e12"}) {
+        bad_doubles.push_back(value);
+    }
+
+    std::vector<std::string> bad_ratios = bad_doubles;
+    for (const char* value : {"1.000001", "1.5", "2", "1E3", "1e12", "1000000000000"}) bad_ratios.push_back(value);
+
+    check({"SCRAPER_CONVERGENCE_RATIO", "CONVERGENCE_BY_PROJECT_RATIO"},
+          {"0.6", "0.75", "+0.5", "0.5", "1", "1.0", "1e0", "100e-2", "6e-1", "1e-6", "0.000001"},
+          bad_ratios);
+
+    check({"MAG_ROUND", "NETWORK_MAGNITUDE", "CPID_MAG_LIMIT"},
+          {"0.01", "115000", "32767", "1", "1e-6", "0.000001", "1e12", "1000000000000"},
+          bad_doubles);
+
+    check({"TEAM_WHITELIST", "EXTERNAL_ADAPTER_PROJECTS"},
+          {"gridcoin", "Gridcoin|BOINC@AUSTRALIA", "folding@home", " "},
+          {""});
+
+    // The key must match exactly, and any other key fails.
+    for (const std::string key : {"Scrapersleep", "scrapersleep ", "SCRAPERSLEEP", "TEAM_WHITELILST", "magnitudeunit",
+                                  "blockreward1", ""}) {
+        BOOST_CHECK_MESSAGE(!GRC::IsScraperProtocolKey(key), key);
+
+        std::string error;
+        BOOST_CHECK_MESSAGE(!GRC::CheckScraperEntryValue(key, "1", error), key);
+        BOOST_CHECK_MESSAGE(!error.empty(), key);
+    }
+
+    // A value that passes parses to the value it reads as.
+    unsigned int uint_value = 0;
+    BOOST_CHECK(GRC::ParseScraperSettingValue("+300", uint_value));
+    BOOST_CHECK_EQUAL(uint_value, 300U);
+
+    int64_t int64_value = 0;
+    BOOST_CHECK(GRC::ParseScraperSettingValue("-172800", int64_value));
+    BOOST_CHECK_EQUAL(int64_value, -172800);
+
+    double double_value = 0.0;
+    BOOST_CHECK(GRC::ParseScraperSettingValue("6e-1", double_value));
+    BOOST_CHECK_EQUAL(double_value, 0.6);
+
+    // The parse of a double alone: zero written as zero, or an absolute value from 1e-6 to 1e12, whatever the sign.
+    for (const char* value : {"0", "-0", "0.0", "0e5", "0.000e-400", "1e-6", "-1e-6", "1e12", "-1e12", "-0.5"}) {
+        BOOST_CHECK_MESSAGE(GRC::ParseScraperSettingValue(value, double_value), value);
+    }
+
+    for (const char* value : {"1e-320", "-1e-320", "1e-400", "-1e-400", "9.9e-7", "-9.9e-7", "1.000001e12", "-1e13"}) {
+        BOOST_CHECK_MESSAGE(!GRC::ParseScraperSettingValue(value, double_value), value);
+    }
+
+    BOOST_CHECK(GRC::ParseScraperSettingValue("0.000e-400", double_value));
+    BOOST_CHECK_EQUAL(double_value, 0.0);
+
+    bool bool_value = true;
+    BOOST_CHECK(GRC::ParseScraperSettingValue("0", bool_value));
+    BOOST_CHECK(!bool_value);
+    BOOST_CHECK(GRC::ParseScraperSettingValue("true", bool_value));
+    BOOST_CHECK(bool_value);
+
+    std::string string_value;
+    BOOST_CHECK(GRC::ParseScraperSettingValue("a|b", string_value));
+    BOOST_CHECK_EQUAL(string_value, "a|b");
+}
+
+// The floor of SCRAPER_CONVERGENCE_MINIMUM depends on the network: 2 on mainnet, so a lone scraper never forms a
+// convergence, and 1 on testnet and regtest, where a single scraper may form convergences for other testing.
+BOOST_AUTO_TEST_CASE(protocol_scraper_convergence_minimum_floor_by_network)
+{
+    struct ParamsRestorer {
+        std::string chain;
+        ParamsRestorer() : chain(Params().NetworkIDString()) {}
+        ~ParamsRestorer() { SelectParams(chain); }
+    } restorer;
+
+    const auto passes = [](const std::string& value) {
+        std::string error;
+        return GRC::CheckScraperEntryValue("SCRAPER_CONVERGENCE_MINIMUM", value, error);
+    };
+
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK(!passes("0"));
+    BOOST_CHECK(!passes("1"));
+    BOOST_CHECK(passes("2"));
+
+    for (const std::string& chain : {CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        SelectParams(chain);
+        BOOST_CHECK_MESSAGE(!passes("0"), chain);
+        BOOST_CHECK_MESSAGE(passes("1"), chain);
+        BOOST_CHECK_MESSAGE(passes("2"), chain);
+    }
+}
+
+// From v15 an ADD of a scraper setting's entry whose value fails the check is refused on both paths, and only such an
+// entry. The same contract passes one block earlier, and good values, removals and other keys pass at v15.
+BOOST_AUTO_TEST_CASE(protocol_scraper_entry_refused_from_v15)
+{
+    grc_test::StateGuard state_guard; // nBestHeight
+    grc_test::V15HeightGuard v15(4'200'000);
+
+    const int below = 4'199'999;
+    const int at = 4'200'000;
+
+    for (const auto& [key, value] : std::vector<std::pair<std::string, std::string>> {
+             {"scrapersleep", "abc"},
+             {"SCRAPER_FILE_RETENTION_TIME", "1.5"},
+             {"REQUIRE_TEAM_WHITELIST_MEMBERSHIP", "yes"},
+             {"SCRAPER_CONVERGENCE_RATIO", "1e-320"},
+             {"CONVERGENCE_BY_PROJECT_RATIO", "0X10"},
+             {"MAG_ROUND", "0"},
+             {"scrapersleep", "0"},
+             {"activebeforesb", "86401"},
+             {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "-1"},
+             {"SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "601"},
+             {"SCRAPER_MISBEHAVING_NODE_BANSCORE", "101"},
+             {"SCRAPER_CONVERGENCE_RATIO", "-2"},
+             {"CONVERGENCE_BY_PROJECT_RATIO", "1.5"},
+             {"SCRAPER_CONVERGENCE_MINIMUM", "1"}}) {
+        const GRC::Contract contract = MakeProtocolContract(GRC::ContractAction::ADD, key, value);
+
+        const Verdict before = JudgeAt(contract, below);
+        BOOST_CHECK_MESSAGE(before.mempool && before.block, key + " = " + value + " below v15");
+
+        const Verdict after = JudgeAt(contract, at);
+        BOOST_CHECK_MESSAGE(!after.mempool && after.mempool_dos == 25, key + " = " + value + " mempool at v15");
+        BOOST_CHECK_MESSAGE(!after.block && after.block_dos == 25, key + " = " + value + " block at v15");
+    }
+
+    const std::vector<std::tuple<GRC::ContractAction, std::string, std::string>> unaffected {
+        {GRC::ContractAction::ADD, "scrapersleep", "300000"},
+        {GRC::ContractAction::ADD, "activebeforesb", "14400"},
+        {GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_RATIO", "0.6"},
+        {GRC::ContractAction::ADD, "SCRAPER_MISBEHAVING_NODE_BANSCORE", "20"},
+        {GRC::ContractAction::ADD, "SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "300"},
+        {GRC::ContractAction::ADD, "SCRAPER_CONVERGENCE_MINIMUM", "2"},
+        {GRC::ContractAction::ADD, "ALLOW_NONSCRAPER_NODE_STATS_DOWNLOAD", "false"},
+        {GRC::ContractAction::ADD, "MAG_ROUND", "0.01"},
+        {GRC::ContractAction::ADD, "TEAM_WHITELIST", "Gridcoin|BOINC@AUSTRALIA"},
+        {GRC::ContractAction::ADD, "EXTERNAL_ADAPTER_PROJECTS", "folding@home"},
+        {GRC::ContractAction::REMOVE, "MAG_ROUND", "junk"},
+        {GRC::ContractAction::ADD, "Scrapersleep", "junk"},
+        {GRC::ContractAction::ADD, "blockreward1", "junk"},
+    };
+
+    for (const auto& [action, key, value] : unaffected) {
+        const Verdict verdict = JudgeAt(MakeProtocolContract(action, key, value), at);
+        BOOST_CHECK_MESSAGE(verdict.mempool && verdict.block, key + " = " + value + " at v15");
+    }
+}
+
+// The newest usable entry for a scraper setting. A current entry that passes the check is used. One that fails sends
+// the walk back through the entries it replaced, to the newest that passes. A deletion, or the start of the history,
+// ends the walk with no entry. The walk reads entries that have left memory, and a restart gives the same answers.
+BOOST_AUTO_TEST_CASE(protocol_scraper_newest_usable_entry_walks_back_to_a_deletion)
+{
+    GRC::ProtocolRegistry& registry = GRC::GetProtocolRegistry();
+
+    const auto usable_value = [&registry](const std::string& key) {
+        const GRC::ProtocolEntryOption entry = registry.TryLastUsableScraperEntry(key);
+
+        return entry ? entry->m_value : std::string {"(none)"};
+    };
+
+    registry.Reset();
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "(none)");
+
+    // A usable entry is used, and entries that fail after it walk back to it.
+    AddProtocolEntry(2, "scrapersleep", "120000", 1, 123456789);
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "120000");
+    AddProtocolEntry(2, "scrapersleep", "abc", 2, 123456790);
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "120000");
+    AddProtocolEntry(2, "scrapersleep", "59999", 3, 123456791);
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "120000");
+    AddProtocolEntry(2, "scrapersleep", "240000", 4, 123456792);
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "240000");
+
+    AddProtocolEntry(2, "MAG_ROUND", "0.05", 5, 123456793);
+    AddProtocolEntry(2, "MAG_ROUND", "0", 6, 123456794);
+    BOOST_CHECK_EQUAL(usable_value("MAG_ROUND"), "0.05");
+
+    // A deletion ends the walk, also for an entry that fails after it.
+    AddProtocolEntry(2, "activebeforesb", "600", 7, 123456795);
+    DeleteProtocolEntry(2, "activebeforesb", "600", 8, 123456796);
+    BOOST_CHECK_EQUAL(usable_value("activebeforesb"), "(none)");
+    AddProtocolEntry(2, "activebeforesb", "abc", 9, 123456797);
+    BOOST_CHECK_EQUAL(usable_value("activebeforesb"), "(none)");
+
+    // So does the start of the history.
+    AddProtocolEntry(2, "SCRAPER_CONVERGENCE_RATIO", "1e-320", 10, 123456798);
+    BOOST_CHECK_EQUAL(usable_value("SCRAPER_CONVERGENCE_RATIO"), "(none)");
+
+    // A key that is not a scraper setting has no usable entry.
+    AddProtocolEntry(2, "blockreward1", "5", 11, 123456799);
+    BOOST_CHECK_EQUAL(usable_value("blockreward1"), "(none)");
+
+    // The replaced entries leave memory, and the walk reads them back from LevelDB.
+    AddProtocolEntry(2, "scrapersleep", "x", 12, 123456800);
+    registry.PassivateDB();
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "240000");
+    BOOST_CHECK_EQUAL(usable_value("MAG_ROUND"), "0.05");
+
+    BOOST_REQUIRE_EQUAL(RestartProtocolRegistry(), 12);
+    BOOST_CHECK_EQUAL(usable_value("scrapersleep"), "240000");
+    BOOST_CHECK_EQUAL(usable_value("MAG_ROUND"), "0.05");
+    BOOST_CHECK_EQUAL(usable_value("activebeforesb"), "(none)");
+    BOOST_CHECK_EQUAL(usable_value("SCRAPER_CONVERGENCE_RATIO"), "(none)");
 
     registry.Reset();
 }

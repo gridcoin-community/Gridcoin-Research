@@ -341,14 +341,21 @@ std::vector<std::string> FetchProjectsXml()
 //! \brief Determine whether BOINC projects should be checked for membership in
 //! a whitelisted team before enabling the associated CPID.
 //!
-//! \return \c true when the protocol is configured to require team membership
-//! or when no protocol directive exists.
+//! \return \c true only when the REQUIRE_TEAM_WHITELIST_MEMBERSHIP entry that
+//! the scraper uses from block version 15 is true or 1. That is the newest
+//! entry whose value parses (ProtocolRegistry::TryLastUsableScraperEntry()),
+//! parsed as the scraper parses it (ParseScraperSettingValue()). An entry with
+//! a value that does not parse, which from block version 15 a contract cannot
+//! add, is passed over, and a deletion or the start of the history ends the
+//! search. With no such entry, or with false or 0, the requirement is off.
 //!
 bool ShouldEnforceTeamMembership()
 {
-    const ProtocolEntryOption entry = GetProtocolRegistry().TryActive("REQUIRE_TEAM_WHITELIST_MEMBERSHIP");
+    const ProtocolEntryOption entry =
+        GetProtocolRegistry().TryLastUsableScraperEntry("REQUIRE_TEAM_WHITELIST_MEMBERSHIP");
+    bool required = false;
 
-    return !entry || entry->m_value != "false";
+    return entry && ParseScraperSettingValue(entry->m_value, required) && required;
 }
 
 //!
