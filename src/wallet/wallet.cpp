@@ -435,6 +435,14 @@ CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     // still cannot, such as one whose HD seed is missing.
     bool fCompressed = CanSupportFeature(wallet::FEATURE_COMPRPUBKEY); // default to compressed public keys if we want 0.6.0 wallets
 
+    // A wallet that does not hold its seed gets a new one where a key is made. An unlock does
+    // this too, but under a staking-only unlock no key may be made until an elevation is live.
+    if (IsHDEnabled() && !HaveKey(hdChain.masterKeyID)) {
+        if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
+            AddMiscWarning(*warning);
+        }
+    }
+
     CKey secret;
 
     // Create new metadata
@@ -514,6 +522,9 @@ bool CWallet::AddKey(const CKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 
 bool CWallet::AddCryptedKey(const CPubKey &vchPubKey, const vector<unsigned char> &vchCryptedSecret)
 {
+    // The record of a key that was set aside does not open, and this one replaces it.
+    const bool replaces = IsUnopenedKey(vchPubKey.GetID());
+
     if (!CCryptoKeyStore::AddCryptedKey(vchPubKey, vchCryptedSecret))
         return false;
     if (!fFileBacked)
@@ -522,8 +533,15 @@ bool CWallet::AddCryptedKey(const CPubKey &vchPubKey, const vector<unsigned char
         LOCK(cs_wallet);
         if (pwalletdbEncryption)
             return pwalletdbEncryption->WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()]);
-        else
-            return CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()]);
+
+        if (replaces) {
+            LogPrintf("%s: the record of %s, which was set aside because it did not open, is replaced by the key "
+                      "added now", __func__, EncodeDestination(vchPubKey.GetID()));
+            // What was paid to it is the wallet's again.
+            MarkDirty();
+        }
+        return CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()],
+                                                        replaces);
     }
     return false;
 }
@@ -860,6 +878,8 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
 
     if (derived_keys.empty()) return false;
 
+    bool unlocked = false;
+
     {
         LOCK(cs_wallet);
 
@@ -887,8 +907,6 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
 
             if (CCryptoKeyStore::Unlock(vMasterKey, scope, deadline, &epoch))
             {
-                NoteUnopenedKeys();
-
                 // Arm the relock against THIS unlock, named by the call that
                 // installed it. Reading the epoch back would be a second
                 // acquisition, and the unlock it names need not still be this
@@ -928,12 +946,70 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
                 if (failure_out) *failure_out = UnlockFailure::None;
                 if (epoch_out) *epoch_out = epoch;
 
-                return true;
+                unlocked = true;
+                break;
             }
         }
     }
 
-    return false;
+    if (!unlocked) return false;
+
+    // The unlock and its relock are in place. What follows must not undo either, so it
+    // throws nothing.
+    AfterUnlock();
+
+    return true;
+}
+
+void CWallet::AddMiscWarning(const std::string& warning)
+{
+    if (strMiscWarning.find(warning) != std::string::npos) return;
+
+    strMiscWarning = strMiscWarning.empty() ? warning : strMiscWarning + " " + warning;
+}
+
+void CWallet::AfterUnlock()
+{
+    std::vector<CTxDestination> set_aside;
+    std::optional<CPubKey> new_default_key;
+
+    {
+        LOCK(cs_wallet);
+
+        set_aside = NoteUnopenedKeys(new_default_key);
+
+        // An encrypted wallet learns only now whether it holds the seed its HD chain names.
+        try {
+            if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
+                AddMiscWarning(*warning);
+            }
+        } catch (const std::exception& e) {
+            LogPrintf("WARNING: %s: no new HD seed: %s", __func__, e.what());
+        }
+    }
+
+    // Outside cs_wallet, as the address book signal always is. A key that is set aside is
+    // not the wallet's own any more, and an address book row for it says so.
+    try {
+        for (const CTxDestination& address : set_aside) {
+            std::string name;
+            std::string purpose;
+            {
+                LOCK(cs_wallet);
+                const auto entry = mapAddressBook.find(address);
+                if (entry == mapAddressBook.end()) continue;
+                name = entry->second.name;
+                purpose = entry->second.purpose;
+            }
+            NotifyAddressBookChanged(this, address, name, false, purpose, CT_UPDATED);
+        }
+
+        if (new_default_key) {
+            SetAddressBookName(new_default_key->GetID(), "");
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: %s", __func__, e.what());
+    }
 }
 
 bool CWallet::RestrictToStakingOnly()
@@ -5624,38 +5700,107 @@ bool CWallet::GetTransaction(const uint256 &hashTx, CWalletTx& wtx)
     return false;
 }
 
-void CWallet::NoteUnopenedKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+std::vector<CTxDestination> CWallet::NoteUnopenedKeys(std::optional<CPubKey>& new_default_key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 {
-    const std::vector<CPubKey> unopened = UnopenedKeys();
-    if (unopened.size() == m_unopened_keys_noted) {
-        return;
-    }
-    m_unopened_keys_noted = unopened.size();
+    std::vector<CTxDestination> noted;
 
-    for (const CPubKey& pubkey : unopened) {
+    for (const CPubKey& pubkey : UnopenedKeys()) {
+        if (!m_unopened_keys_noted.insert(pubkey.GetID()).second) continue;
+
         LogPrintf("WARNING: %s: the key of %s does not open with the wallet passphrase, although other keys do. "
                   "Its record in the wallet file is damaged or holds the data of another key. The key is set "
                   "aside: the wallet does not use it and does not count what was paid to it. The record stays "
                   "in the wallet file.",
                   __func__, EncodeDestination(pubkey.GetID()));
+        noted.push_back(pubkey.GetID());
     }
 
-    strMiscWarning = strprintf(_("%u wallet keys do not open with the passphrase and are set aside. The log has "
-                                 "their addresses."), (unsigned int) unopened.size());
+    if (noted.empty()) {
+        return noted;
+    }
+
+    AddMiscWarning(_("Some wallet keys do not open with the passphrase and are set aside. getwalletinfo lists "
+                     "their addresses."));
 
     // What was paid to a key that is set aside is not the wallet's to spend.
     MarkDirty();
 
+    // A key pool entry for one of them goes, record and all. Before the first unlock of a
+    // session no key is known not to open, and a locked wallet would give the entry out.
+    try {
+        std::set<CKeyID> noted_ids;
+        for (const CTxDestination& address : noted) {
+            if (const CKeyID* id = std::get_if<CKeyID>(&address)) noted_ids.insert(*id);
+        }
+
+        CWalletDB walletdb(strWalletFile);
+        for (const int64_t index : std::set<int64_t>(setKeyPool)) {
+            CKeyPool entry;
+            if (walletdb.ReadPool(index, entry) && noted_ids.count(entry.vchPubKey.GetID())) {
+                walletdb.ErasePool(index);
+                setKeyPool.erase(index);
+                LogPrintf("%s: key pool entry %" PRId64 " is removed: its key is set aside", __func__, index);
+            }
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: key pool entries of keys set aside are not removed: %s", __func__, e.what());
+    }
+
     // A default key among them must not stay: the wallet falls back on its default key where
-    // it has no other to give out.
+    // it has no other to give out. Its place is taken by a key the pool holds, and no key is
+    // made for it here.
     if (vchDefaultKey.IsValid() && !HaveKey(vchDefaultKey.GetID())) {
         vchDefaultKey = CPubKey();
 
-        CPubKey new_default_key;
-        if (GetKeyFromPool(new_default_key, false) && SetDefaultKey(new_default_key)) {
-            SetAddressBookName(vchDefaultKey.GetID(), "");
+        try {
+            int64_t index = -1;
+            CKeyPool entry;
+            ReserveKeyFromKeyPool(index, entry, /*top_up=*/false);
+            if (index != -1) {
+                if (SetDefaultKey(entry.vchPubKey)) {
+                    KeepKey(index);
+                    new_default_key = entry.vchPubKey;
+                } else {
+                    ReturnKey(index);
+                }
+            }
+        } catch (const std::exception& e) {
+            LogPrintf("WARNING: %s: no new default key: %s", __func__, e.what());
         }
     }
+
+    return noted;
+}
+
+std::optional<std::string> CWallet::ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+{
+    // A wallet that does not hold the seed its HD chain names cannot make a key. A salvage
+    // that could not read the seed's record leaves one, and so does an unlock that set the
+    // seed's key aside. A new seed is made only where keys may be made: an unencrypted wallet,
+    // or one with a full unlock.
+    if (!IsHDEnabled() || HaveKey(hdChain.masterKeyID) || !CanCreateKeys()) {
+        return std::nullopt;
+    }
+
+    const CKeyID lost = hdChain.masterKeyID;
+    const bool phrase_seed = HasSeedPhrase() && m_seed_phrase_data.masterKeyID == lost;
+
+    if (!SetHDMasterKey(GenerateNewHDMasterKey())) {
+        return std::nullopt;
+    }
+
+    LogPrintf("WARNING: %s: the wallet does not hold the HD seed %s that its HD chain names. It has a new seed "
+              "%s for the keys it makes from now on, and keeps the keys it has.",
+              __func__, lost.GetHex(), hdChain.masterKeyID.GetHex());
+
+    std::string warning = strprintf(_("The wallet does not hold its HD seed %s and has a new one. New addresses come "
+                                      "from the new seed."), lost.GetHex());
+    if (phrase_seed) {
+        warning += " " + _("They are not covered by your seed phrase. Run restoreseedphrase to make the phrase's "
+                           "seed the wallet's seed again.");
+    }
+
+    return warning;
 }
 
 bool CWallet::SetDefaultKey(const CPubKey &vchPubKey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
@@ -5766,12 +5911,13 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool, const bo
         setKeyPool.erase(setKeyPool.begin());
         if (!walletdb.ReadPool(nIndex, keypool))
             throw runtime_error("ReserveKeyFromKeyPool() : read failed");
-        // A pool entry for a key the wallet does not have, which a recovered wallet file can
-        // hold, or whose key an unlock set aside. The entry is dropped and the next one taken.
+        // A pool entry for a key the wallet does not have, as a recovered wallet file can hold.
+        // It leaves the pool for this session, and the next one is taken. The record is not
+        // erased here, where reads such as getinfo's come too. The entry of a key that an unlock
+        // set aside is erased by that unlock.
         while (!HaveKey(keypool.vchPubKey.GetID())) {
-            LogPrintf("WARNING: %s: dropping key pool entry %" PRId64 ": the wallet does not have its key",
+            LogPrintf("WARNING: %s: passing over key pool entry %" PRId64 ": the wallet does not have its key",
                       __func__, nIndex);
-            walletdb.ErasePool(nIndex);
 
             if (setKeyPool.empty()) {
                 nIndex = -1;
@@ -6622,10 +6768,13 @@ void CWallet::GetAllReserveKeys(set<CKeyID>& setAddress) const
         CKeyPool keypool;
         if (!walletdb.ReadPool(id, keypool))
             throw runtime_error("GetAllReserveKeyHashes() : read failed");
-        assert(keypool.vchPubKey.IsValid());
+        // An entry for a key the wallet does not have, as a recovered wallet file can hold, or
+        // with a key that is no key at all, reserves nothing.
+        if (!keypool.vchPubKey.IsValid())
+            continue;
         CKeyID keyID = keypool.vchPubKey.GetID();
         if (!HaveKey(keyID))
-            throw runtime_error("GetAllReserveKeyHashes() : unknown key in key pool");
+            continue;
         setAddress.insert(keyID);
     }
 }

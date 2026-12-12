@@ -369,6 +369,9 @@ public:
     //! The keys an unlock of this session set aside because they did not open.
     std::vector<CPubKey> UnopenedKeys() const;
 
+    //! Whether an unlock of this session set aside the key \p id because it did not open.
+    bool IsUnopenedKey(const CKeyID& id) const;
+
     //! \brief What the current unlock permits.
     //!
     //! An unencrypted wallet has nothing to restrict, so it reads Full: every

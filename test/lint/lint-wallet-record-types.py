@@ -17,18 +17,18 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCES = ["src/wallet/walletdb.h", "src/wallet/walletdb.cpp"]
+SOURCES = ["src/wallet/walletdb.h", "src/wallet/walletdb.cpp", "src/wallet/db.h", "src/wallet/db.cpp"]
 
 # A record type is the string at the front of a record key. The database code
 # names it in three ways: compared against the type just read, as the key of a
 # Read/Write/Erase/Exists call, or as the first half of such a key.
 PATTERNS = [
-    re.compile(r'strType\s*==\s*"([a-z_]+)"'),
-    re.compile(r'\b(?:Read|Write|Erase|Exists)\(\s*\(string\)"([a-z_]+)"'),
-    re.compile(r'\b(?:Read|Write|Erase|Exists)\(\s*(?:std::)?string\("([a-z_]+)"\)'),
-    re.compile(r'\b(?:std::)?make_pair\(\s*(?:std::)?string\("([a-z_]+)"\)'),
-    re.compile(r'\b(?:std::)?make_pair\(\s*\(string\)"([a-z_]+)"'),
-    re.compile(r'\bstd::pair<std::string,\s*[A-Za-z0-9_:<> ]+>\(\s*"([a-z_]+)"'),
+    re.compile(r'strType\s*==\s*"([A-Za-z0-9_]+)"'),
+    re.compile(r'\b(?:Read|Write|Erase|Exists)\(\s*\(string\)"([A-Za-z0-9_]+)"'),
+    re.compile(r'\b(?:Read|Write|Erase|Exists)\(\s*(?:std::)?string\("([A-Za-z0-9_]+)"\)'),
+    re.compile(r'\b(?:std::)?make_pair\(\s*(?:std::)?string\("([A-Za-z0-9_]+)"\)'),
+    re.compile(r'\b(?:std::)?make_pair\(\s*\(string\)"([A-Za-z0-9_]+)"'),
+    re.compile(r'\bstd::pair<std::string,\s*[A-Za-z0-9_:<> ]+>\(\s*"([A-Za-z0-9_]+)"'),
 ]
 
 
@@ -36,7 +36,7 @@ def table_types():
     text = (ROOT / "src/wallet/walletdb.cpp").read_text(encoding="utf-8")
     begin = text.index("// SALVAGE-RECORD-CLASSES-BEGIN")
     end = text.index("// SALVAGE-RECORD-CLASSES-END")
-    return re.findall(r'\{"([a-z_]+)",\s*SalvageClass::(?:KEEP|REBUILD|DROP)\}', text[begin:end])
+    return re.findall(r'\{"([A-Za-z0-9_]+)",\s*SalvageClass::(?:KEEP|REBUILD|DROP)\}', text[begin:end])
 
 
 def used_types():

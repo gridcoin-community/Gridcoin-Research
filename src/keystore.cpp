@@ -330,8 +330,19 @@ bool CCryptoKeyStore::AddCryptedKey(const CPubKey &vchPubKey, const std::vector<
             return false;
 
         mapCryptedKeys[vchPubKey.GetID()] = make_pair(vchPubKey, vchCryptedSecret);
+
+        // A key added for one that was set aside, by an import of its secret or by deriving it
+        // again from its seed, is encrypted under the installed master key and so opens.
+        m_unopened_keys.erase(vchPubKey.GetID());
     }
     return true;
+}
+
+bool CCryptoKeyStore::IsUnopenedKey(const CKeyID& id) const
+{
+    LOCK(cs_KeyStore);
+
+    return m_unopened_keys.count(id) > 0;
 }
 
 bool CCryptoKeyStore::RefusedForStakingOnly() const

@@ -12,6 +12,7 @@
 #include "util/fsmodes.h"
 
 #include <stdint.h>
+#include <iterator>
 #include <stdexcept>
 
 #ifndef WIN32
@@ -182,6 +183,34 @@ void CDBEnv::MakeMock()
     fMockDb = true;
 }
 
+//! Writes the bytes of \p from over \p to, through a link if \p to is one, and commits them to
+//! the disk before it returns.
+static bool CopyFileBytes(const fs::path& from, const fs::path& to)
+{
+    fsbridge::ifstream in(from, std::ios_base::in | std::ios_base::binary);
+    if (!in.is_open()) return false;
+    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (in.bad()) return false;
+
+    FILE* out = fsbridge::fopen(to, "wb");
+    if (!out) return false;
+    const bool written = fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size() && fflush(out) == 0
+                         && FileCommit(out);
+    return fclose(out) == 0 && written;
+}
+
+//! Whether two files hold the same bytes.
+static bool SameFileBytes(const fs::path& a, const fs::path& b)
+{
+    fsbridge::ifstream in_a(a, std::ios_base::in | std::ios_base::binary);
+    fsbridge::ifstream in_b(b, std::ios_base::in | std::ios_base::binary);
+    if (!in_a.is_open() || !in_b.is_open()) return false;
+
+    const std::string bytes_a{std::istreambuf_iterator<char>(in_a), std::istreambuf_iterator<char>()};
+    const std::string bytes_b{std::istreambuf_iterator<char>(in_b), std::istreambuf_iterator<char>()};
+    return bytes_a == bytes_b;
+}
+
 CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDBEnv& dbenv, std::string strFile))
 {
     LOCK(cs_db);
@@ -202,11 +231,11 @@ CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDB
         const fs::path file = pathEnv / strFile;
         const fs::path kept = pathEnv / strprintf("%s.%" PRId64 ".lsn.bak", fs::path(strFile).stem().string(), GetTime());
 
-        boost::system::error_code ec;
-        fs::copy_file(file, kept, ec);
-        if (ec) {
-            LogPrintf("%s: cannot copy %s to %s before a reset of its log sequence numbers: %s",
-                      __func__, strFile, kept.filename().string(), ec.message());
+        if (!CopyFileBytes(file, kept)) {
+            LogPrintf("%s: cannot copy %s to %s before a reset of its log sequence numbers",
+                      __func__, strFile, kept.filename().string());
+            boost::system::error_code ignored;
+            fs::remove(kept, ignored);
         } else {
             (void)CDB::KeepRewrittenFilePermissions(file, kept);
 
@@ -223,20 +252,40 @@ CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDB
                 plain.close(0);
             }
 
+            // The copy goes back over the file when the reset failed part way, and it goes away
+            // when the reset changed nothing, as at a later start on a file reset already. The
+            // copy is written over the file rather than renamed onto it, so that a wallet file
+            // that is a link stays one.
+            boost::system::error_code ignored;
+            bool kept_copy = true;
+            if (reset != 0) {
+                if (!CopyFileBytes(kept, file)) {
+                    // A salvage of what the failed reset left could lose what the copy holds.
+                    LogPrintf("%s: cannot put %s back as %s after a failed reset. The file as it was is %s.",
+                              __func__, kept.filename().string(), strFile, kept.filename().string());
+                    return RECOVER_FAIL;
+                }
+                fs::remove(kept, ignored);
+                kept_copy = false;
+            } else if (SameFileBytes(file, kept)) {
+                fs::remove(kept, ignored);
+                kept_copy = false;
+            }
+
             Db db(&dbenv, 0);
             if (reset == 0 && db.verify(strFile.c_str(), nullptr, nullptr, 0) == 0) {
                 LogPrintf("%s: %s carried the log sequence numbers of another database environment. They "
-                          "were reset, and the file verifies. The file as it was is kept as %s.",
-                          __func__, strFile, kept.filename().string());
+                          "were reset, and the file verifies.%s",
+                          __func__, strFile,
+                          kept_copy ? strprintf(" The file as it was is kept as %s.", kept.filename().string()) : "");
                 return VERIFY_OK;
             }
 
-            // The reset did not help. The file goes back as it was, so that what follows works
-            // on the file the owner had, and no copy is left behind at each start.
-            fs::rename(kept, file, ec);
-            if (ec) {
-                LogPrintf("%s: cannot put %s back as %s: %s", __func__, kept.filename().string(), strFile,
-                          ec.message());
+            // A file that still does not verify goes to the salvage with its numbers reset, which
+            // the salvage needs to read it.
+            if (kept_copy) {
+                LogPrintf("%s: %s does not verify. The file as it was is kept as %s.", __func__, strFile,
+                          kept.filename().string());
             }
         }
     }

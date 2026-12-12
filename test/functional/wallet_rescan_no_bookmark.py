@@ -49,7 +49,7 @@ class WalletRescanNoBookmarkTest(GridcoinTestFramework):
         balance = node.getbalance()
         assert_greater_than(balance, 0)
 
-        # A restart writes the best block records, so that there is something to erase.
+        # By now the node has written the best block records, so there is something to erase.
         self.restart_node(0)
         node = self.nodes[0]
         assert_equal(node.getbalance(), balance)
@@ -69,7 +69,11 @@ class WalletRescanNoBookmarkTest(GridcoinTestFramework):
         self.start_node(0)
         node = self.nodes[0]
         assert_equal(node.getbalance(), balance)
-        assert_greater_than(record_counts(node)["tx"], 0)
+        counts = record_counts(node)
+        assert_greater_than(counts["tx"], 0)
+
+        self.log.info("The rescan writes the best block records, so the next start does not scan again")
+        assert_greater_than(counts["bestblock"] + counts["bestblock_nomerkle"], 0)
 
 
 if __name__ == "__main__":

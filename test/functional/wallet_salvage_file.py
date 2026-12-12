@@ -11,6 +11,8 @@ database environment.
     environment that is gone (the node was killed, and the log files were not
     moved with the wallet) loads with every record it has, with and without
     -salvagewallet.
+  - A wallet file with one damaged page is salvaged when the node starts, with
+    the aggressive salvage behind the plain one.
   - A wallet file that is not a database stops the start with one message. The
     file is left as it is under its own name, and the next start says the same
     instead of making a new, empty wallet.
@@ -18,10 +20,12 @@ database environment.
 
 import os
 import shutil
+import struct
 
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_greater_than, chain_subdir
+from test_framework.wallet_records import record_counts
 
 
 # What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
@@ -102,8 +106,8 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         with open(wallet_file, "wb") as f:
             f.write(garbage)
 
-        message = ("Gridcoin: wallet.dat cannot be read, and no key could be recovered from it. The file is left as it "
-                   "is. Restore the wallet from a backup, or move the file away to start with a new wallet.")
+        message = ("Gridcoin: wallet.dat cannot be read, and no key could be recovered from it. It is not removed. "
+                   "Restore the wallet from a backup, or move the file away to start with a new wallet.")
         node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
         with open(wallet_file, "rb") as f:
             assert f.read() == garbage, "the wallet file was changed or replaced"
@@ -119,6 +123,39 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         node = self.nodes[0]
         assert_equal(node.getwalletinfo()["masterkeyid"], seed)
         assert_equal(node.getbalance(), balance)
+
+        self.log.info("A wallet file with a damaged page is salvaged, the aggressive pass behind the plain one")
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            data = bytearray(f.read())
+        # The page size is a field of the file's first page, at byte 20.
+        page_size = struct.unpack_from("<I", data, 20)[0]
+        pages = len(data) // page_size
+        assert pages >= 4, pages
+        damaged = pages // 2
+        data[damaged * page_size:(damaged + 1) * page_size] = bytes((i * 37 + 11) % 256 for i in range(page_size))
+        with open(wallet_file, "wb") as f:
+            f.write(data)
+
+        with node.assert_debug_log(["Salvage(aggressive) found", "Salvage recovered"], timeout=60):
+            self.start_node(0)
+        node = self.nodes[0]
+        assert_greater_than(record_counts(node)["key"], 0)
+        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own.
+        node.stderr.seek(0)
+        warnings = node.stderr.read().decode("utf-8").strip()
+        assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
+        self.stop_node(0, expected_stderr=warnings)
+
+        self.log.info("A start without -diskwallet keeps the wallet in memory and leaves the file alone")
+        with open(wallet_file, "rb") as f:
+            on_disk = f.read()
+        in_memory = [arg for arg in self.extra_args[0] if arg != "-diskwallet"]
+        with node.assert_debug_log(["wallet.dat is not used, because the wallet is in memory"], timeout=30):
+            self.start_node(0, extra_args=in_memory)
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == on_disk, "the wallet file was changed"
 
 
 if __name__ == "__main__":

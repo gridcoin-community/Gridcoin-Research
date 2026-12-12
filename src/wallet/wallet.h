@@ -272,8 +272,8 @@ public:
 
     CPubKey vchDefaultKey GUARDED_BY(cs_wallet);
 
-    //! How many keys NoteUnopenedKeys() has reported.
-    size_t m_unopened_keys_noted GUARDED_BY(cs_wallet){0};
+    //! The keys NoteUnopenedKeys() has reported.
+    std::set<CKeyID> m_unopened_keys_noted GUARDED_BY(cs_wallet);
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -1170,8 +1170,21 @@ public:
 
     //! Says, once per key, which keys an unlock set aside because they did not open, and has
     //! the wallet stop counting on them: what was paid to them is no longer its own, and a
-    //! default key among them is replaced.
-    void NoteUnopenedKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! default key among them is replaced by a key the pool holds, given in \p new_default_key.
+    //! Returns the addresses of the keys it reported this time. Throws nothing.
+    std::vector<CTxDestination> NoteUnopenedKeys(std::optional<CPubKey>& new_default_key)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Gives the wallet a new HD seed when it does not hold the one its HD chain names and may
+    //! make keys. Returns the warning to show when it did.
+    std::optional<std::string> ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! The work after an unlock: notes the keys it set aside and replaces a seed the wallet
+    //! does not hold. Throws nothing.
+    void AfterUnlock();
+
+    //! Adds \p warning to the standing warning, after what it already says.
+    static void AddMiscWarning(const std::string& warning);
 
     // signify that a particular wallet feature is now used.
     bool SetMinVersion(enum wallet::WalletFeature, CWalletDB* pwalletdbIn = nullptr);

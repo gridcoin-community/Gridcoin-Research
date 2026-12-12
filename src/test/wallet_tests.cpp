@@ -2327,30 +2327,59 @@ BOOST_AUTO_TEST_CASE(new_key_pool_refused_keeps_the_pool)
 
 //! The thread walletpassphrase starts to top the pool up lets no exception
 //! out. After a staking-only unlock it makes nothing and ends cleanly. Fully
-//! unlocked, a wallet whose HD seed is missing cannot make a key and the top-up
-//! throws; the thread catches and logs that.
+//! unlocked, a wallet whose HD seed is missing gets a new seed and makes its
+//! keys (#3643). One whose seed is there and does not open cannot make a key,
+//! and the top-up throws; the thread catches and logs that.
 BOOST_AUTO_TEST_CASE(the_top_up_thread_lets_no_exception_out)
 {
-    EncryptedHdKeyPoolWallet fx;
-    fx.DrainPool();
+    const std::string saved_warning = strMiscWarning;
 
-    fx.UnlockFor(UnlockScope::StakingOnly);
-    BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
-    BOOST_CHECK_EQUAL(fx.PoolSize(), 0U);
-
-    fx.UnlockFor(UnlockScope::Full);
     {
-        LOCK(fx.wallet.cs_wallet);
+        EncryptedHdKeyPoolWallet fx;
+        fx.DrainPool();
+
+        fx.UnlockFor(UnlockScope::StakingOnly);
+        BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
+        BOOST_CHECK_EQUAL(fx.PoolSize(), 0U);
+
+        fx.UnlockFor(UnlockScope::Full);
 
         CKey absent;
         absent.MakeNewKey(true);
-        CHDChain orphaned = fx.wallet.GetHDChain();
-        orphaned.masterKeyID = absent.GetPubKey().GetID();
-        BOOST_REQUIRE(fx.wallet.SetHDChain(orphaned, /*memonly=*/true));
-    }
-    BOOST_CHECK_THROW(fx.wallet.TopUpKeyPool(), std::runtime_error);
+        {
+            LOCK(fx.wallet.cs_wallet);
 
-    BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
+            CHDChain orphaned = fx.wallet.GetHDChain();
+            orphaned.masterKeyID = absent.GetPubKey().GetID();
+            BOOST_REQUIRE(fx.wallet.SetHDChain(orphaned, /*memonly=*/true));
+        }
+        BOOST_CHECK_NO_THROW(fx.wallet.TopUpKeyPool());
+        BOOST_CHECK_GE(fx.PoolSize(), EncryptedHdKeyPoolWallet::TARGET);
+        {
+            LOCK(fx.wallet.cs_wallet);
+            BOOST_CHECK(fx.wallet.GetHDChain().masterKeyID != absent.GetPubKey().GetID());
+            BOOST_CHECK(fx.wallet.HaveKey(fx.wallet.GetHDChain().masterKeyID));
+        }
+
+        // A seed the wallet holds and that does not open: its record came in after the
+        // session's first unlock had checked the keys, which no wallet file does.
+        fx.DrainPool();
+        CKey unreadable;
+        unreadable.MakeNewKey(true);
+        BOOST_REQUIRE(fx.wallet.LoadCryptedKey(unreadable.GetPubKey(), std::vector<unsigned char>(48, 0x5a)));
+        {
+            LOCK(fx.wallet.cs_wallet);
+
+            CHDChain broken = fx.wallet.GetHDChain();
+            broken.masterKeyID = unreadable.GetPubKey().GetID();
+            BOOST_REQUIRE(fx.wallet.SetHDChain(broken, /*memonly=*/true));
+        }
+        BOOST_CHECK_THROW(fx.wallet.TopUpKeyPool(), std::runtime_error);
+
+        BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
+    }
+
+    strMiscWarning = saved_warning;
 }
 
 //! How many address book entries carry the label a generated beacon key gets.
@@ -5655,12 +5684,12 @@ struct LoadedEncryptedWallet
     }
 
     //! Loads a key whose record holds the data of \p neighbour, as a salvage can pair them.
-    CPubKey LoadWithDataOf(const CKey& neighbour)
+    CKey LoadWithDataOf(const CKey& neighbour)
     {
         CKey key;
         key.MakeNewKey(true);
         BOOST_REQUIRE(wallet.LoadCryptedKey(key.GetPubKey(), Crypted(neighbour, neighbour.GetPubKey())));
-        return key.GetPubKey();
+        return key;
     }
 };
 } // namespace
@@ -5678,7 +5707,7 @@ BOOST_AUTO_TEST_CASE(unlock_sets_aside_an_encrypted_key_that_does_not_open)
 
         const CKey first = fx.LoadGood();
         const CKey second = fx.LoadGood();
-        const CPubKey bad = fx.LoadWithDataOf(first);
+        const CPubKey bad = fx.LoadWithDataOf(first).GetPubKey();
 
         // At load nothing tells the record from a good one.
         BOOST_REQUIRE(wallet.IsCrypted());
@@ -5716,6 +5745,43 @@ BOOST_AUTO_TEST_CASE(unlock_sets_aside_an_encrypted_key_that_does_not_open)
     strMiscWarning = saved_warning;
 }
 
+// A key that is set aside is not the wallet's own any more, and the address book says so to
+// its listeners, as a row that is now a sending address.
+BOOST_AUTO_TEST_CASE(unlock_tells_the_address_book_of_a_key_set_aside)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        LoadedEncryptedWallet fx;
+        CWallet& wallet = fx.wallet;
+
+        const CKey good = fx.LoadGood();
+        const CPubKey bad = fx.LoadWithDataOf(good).GetPubKey();
+        {
+            LOCK(wallet.cs_wallet);
+            wallet.mapAddressBook[bad.GetID()].name = "set aside";
+        }
+
+        std::vector<std::tuple<CTxDestination, std::string, bool, ChangeType>> calls;
+        auto conn = wallet.NotifyAddressBookChanged.connect(
+            [&](CWallet*, const CTxDestination& address, const std::string& label, bool is_mine,
+                const std::string&, ChangeType status) {
+                calls.emplace_back(address, label, is_mine, status);
+            });
+
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        conn.disconnect();
+
+        BOOST_REQUIRE_EQUAL(calls.size(), 1u);
+        BOOST_CHECK(std::get<0>(calls[0]) == CTxDestination(bad.GetID()));
+        BOOST_CHECK_EQUAL(std::get<1>(calls[0]), "set aside");
+        BOOST_CHECK(!std::get<2>(calls[0]));
+        BOOST_CHECK(std::get<3>(calls[0]) == CT_UPDATED);
+    }
+
+    strMiscWarning = saved_warning;
+}
+
 // With no key that opens, the passphrase is taken for wrong, as before, and nothing is set
 // aside.
 BOOST_AUTO_TEST_CASE(unlock_fails_when_no_encrypted_key_opens)
@@ -5725,8 +5791,8 @@ BOOST_AUTO_TEST_CASE(unlock_fails_when_no_encrypted_key_opens)
 
     CKey outside;
     outside.MakeNewKey(true);
-    const CPubKey first = fx.LoadWithDataOf(outside);
-    const CPubKey second = fx.LoadWithDataOf(outside);
+    const CPubKey first = fx.LoadWithDataOf(outside).GetPubKey();
+    const CPubKey second = fx.LoadWithDataOf(outside).GetPubKey();
 
     BOOST_CHECK(!wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
     BOOST_CHECK(wallet.IsLocked());
@@ -5747,7 +5813,7 @@ BOOST_AUTO_TEST_CASE(passphrase_change_goes_through_with_a_key_that_does_not_ope
         CWallet& wallet = fx.wallet;
 
         const CKey good = fx.LoadGood();
-        const CPubKey bad = fx.LoadWithDataOf(good);
+        const CPubKey bad = fx.LoadWithDataOf(good).GetPubKey();
 
         const SecureString changed{"changed passphrase"};
         BOOST_REQUIRE(wallet.ChangeWalletPassphrase(LoadedEncryptedWallet::PASSPHRASE, changed));
@@ -5759,6 +5825,113 @@ BOOST_AUTO_TEST_CASE(passphrase_change_goes_through_with_a_key_that_does_not_ope
         BOOST_REQUIRE(wallet.Unlock(changed));
         BOOST_CHECK(!wallet.HaveKey(bad.GetID()));
         BOOST_CHECK(wallet.HaveKey(good.GetPubKey().GetID()));
+    }
+
+    strMiscWarning = saved_warning;
+}
+
+// The true key of one that was set aside, added again, by an import of its secret or by
+// deriving it from its seed, replaces the record that did not open, and the key is back.
+BOOST_AUTO_TEST_CASE(a_key_added_for_one_set_aside_is_back)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        LoadedEncryptedWallet fx;
+        CWallet& wallet = fx.wallet;
+
+        const CKey good = fx.LoadGood();
+        const CKey bad = fx.LoadWithDataOf(good);
+
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_REQUIRE(!wallet.HaveKey(bad.GetPubKey().GetID()));
+        BOOST_REQUIRE(wallet.IsUnopenedKey(bad.GetPubKey().GetID()));
+
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.AddKeyPubKey(bad, bad.GetPubKey()));
+        }
+
+        BOOST_CHECK(wallet.HaveKey(bad.GetPubKey().GetID()));
+        BOOST_CHECK(!wallet.IsUnopenedKey(bad.GetPubKey().GetID()));
+        BOOST_CHECK(wallet.UnopenedKeys().empty());
+
+        CKey back;
+        BOOST_CHECK(wallet.GetKey(bad.GetPubKey().GetID(), back));
+        BOOST_CHECK(back == bad);
+    }
+
+    strMiscWarning = saved_warning;
+}
+
+// A wallet whose seed does not open gets a new one where a key is made: also under a
+// staking-only unlock with an elevation, where the unlock itself may make no key and so did
+// not replace it (#3643).
+BOOST_AUTO_TEST_CASE(a_key_made_under_an_elevation_replaces_a_seed_that_does_not_open)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        const std::string file{"wallet_elevation_seed.dat"};
+        grc_test::ForcedArgGuard target{"keypool", "5"};
+        MockWalletDbScope db{file};
+        BOOST_REQUIRE(db.isolated());
+
+        // Its master key and its encryption, for a wallet that is file backed.
+        LoadedEncryptedWallet source;
+
+        CWallet wallet{file};
+        grc_test::SwapMainWallet swap{&wallet};
+        {
+            LOCK2(source.wallet.cs_wallet, wallet.cs_wallet);
+            wallet.mapMasterKeys = source.wallet.mapMasterKeys;
+        }
+
+        CKey good;
+        good.MakeNewKey(true);
+        CKey seed;
+        seed.MakeNewKey(true);
+        BOOST_REQUIRE(wallet.LoadCryptedKey(good.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+        // The seed's record holds the data of the other key.
+        BOOST_REQUIRE(wallet.LoadCryptedKey(seed.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+
+        CHDChain chain;
+        chain.masterKeyID = seed.GetPubKey().GetID();
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.SetHDChain(chain, /*memonly=*/true));
+        }
+
+        const auto active_seed = [&wallet] {
+            LOCK(wallet.cs_wallet);
+            return wallet.GetHDChain().masterKeyID;
+        };
+
+        // The unlock sets the seed aside and, for staking only, may make no key.
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE, UnlockScope::StakingOnly));
+        BOOST_REQUIRE(!wallet.HaveKey(seed.GetPubKey().GetID()));
+        BOOST_REQUIRE(active_seed() == seed.GetPubKey().GetID());
+
+        const std::optional<CapabilityId> id = wallet.BeginElevation(LoadedEncryptedWallet::PASSPHRASE,
+                                                                     CapabilityKind::Send);
+        BOOST_REQUIRE(id.has_value());
+        {
+            CapabilityScope scope(wallet, id, CapabilityKind::Send);
+            BOOST_REQUIRE(scope.Active());
+
+            CPubKey made;
+            bool drawn = false;
+            BOOST_CHECK_NO_THROW(drawn = wallet.GetKeyFromPool(made, false));
+            BOOST_CHECK(drawn);
+            BOOST_CHECK(made.IsValid());
+            BOOST_CHECK(wallet.HaveKey(made.GetID()));
+        }
+        wallet.EndElevation(*id);
+
+        BOOST_CHECK(active_seed() != seed.GetPubKey().GetID());
+        BOOST_CHECK(wallet.HaveKey(active_seed()));
+
+        wallet.Lock();
     }
 
     strMiscWarning = saved_warning;

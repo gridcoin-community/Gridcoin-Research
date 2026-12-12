@@ -17,6 +17,9 @@ database environment and survives a restart, an encryption and a salvage.
   - An encrypted wallet starts after a salvage, locked, with the HD seed it
     had and its coins. It unlocks with its passphrase, the key pool refills,
     and it starts again afterwards.
+  - An encrypted wallet whose seed record does not open gets a new seed at
+    its unlock, says that new addresses are not covered by its seed phrase,
+    and makes new keys.
 """
 
 import os
@@ -59,6 +62,11 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert node.getwalletinfo()["masterkeyid"] != lost_seed
         assert node.validateaddress(before)["ismine"]
         assert node.validateaddress(node.getnewaddress())["ismine"]
+        # The start says so, on the console as on the screen.
+        self.stop_node(0, expected_stderr=f"Gridcoin: The wallet does not hold its HD seed {lost_seed} and has a new "
+                                          "one. New addresses come from the new seed.")
+        self.start_node(0)
+        node = self.nodes[0]
 
         self.log.info("A plain HD wallet keeps its seed, its coins and its addresses through a salvage")
         phrase = node.makeseedphrase()
@@ -147,6 +155,38 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert_equal(node.getwalletinfo()["masterkeyid"], seed)
         assert_equal(node.getbalance(), balance)
         assert node.validateaddress(fresh)["ismine"]
+
+        self.log.info("An encrypted wallet whose seed does not open gets a new seed at its unlock")
+        node.walletpassphrase(PASSPHRASE, 600)
+        # The seed's key data has the path "m" and names the seed itself, in the byte order of the
+        # record (getwalletinfo shows the id reversed).
+        seed_pubkey = [key[len(b"\x07keymeta"):] for key, value in records_of(node, "keymeta")
+                       if value[13:13 + value[12]] == b"m"
+                       and value[13 + value[12]:33 + value[12]][::-1].hex() == seed]
+        assert_equal(len(seed_pubkey), 1)
+        ckeys = records_of(node, "ckey")
+        seed_record = b"\x04ckey" + seed_pubkey[0]
+        other = [value for key, value in ckeys if key != seed_record][0]
+        node.walletrecord("put", seed_record.hex(), other.hex())
+        self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        info = node.getwalletinfo()
+        assert_equal(len(info["keys_set_aside"]), 1)
+        assert info["masterkeyid"] != seed
+        assert "not covered by your seed phrase" in node.getinfo()["errors"]
+        newer = node.getnewaddress()
+        assert node.validateaddress(newer)["ismine"]
+        assert node.validateaddress(fresh)["ismine"]
+        assert_equal(node.getbalance(), balance)
+
+        self.log.info("It starts again with the new seed")
+        new_seed = info["masterkeyid"]
+        self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        assert_equal(node.getwalletinfo()["masterkeyid"], new_seed)
+        assert node.validateaddress(newer)["ismine"]
 
 
 if __name__ == "__main__":

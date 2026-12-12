@@ -193,7 +193,9 @@ public:
         return Write(std::make_pair(std::string("key"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchPrivKey, false);
     }
 
-    bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta)
+    //! \p overwrite replaces a record the key already has, for a key whose record did not open.
+    bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta,
+                         bool overwrite = false)
     {
         nWalletDBUpdated++;
         bool fEraseUnencryptedKey = true;
@@ -201,7 +203,7 @@ public:
         if(!Write(std::make_pair(std::string("keymeta"), vchPubKey), keyMeta))
             return false;
 
-        if (!Write(std::make_pair(std::string("ckey"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchCryptedSecret, false))
+        if (!Write(std::make_pair(std::string("ckey"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchCryptedSecret, overwrite))
             return false;
         if (fEraseUnencryptedKey)
         {
@@ -314,10 +316,14 @@ public:
 
     DBErrors LoadWallet(CWallet* pwallet);
     //! Rebuilds a wallet file from what a salvage can read of it, record by record, each by
-    //! the salvage class of its type. Both entries use it, -salvagewallet and the recovery of
-    //! a file that fails the verify. The file as it was becomes wallet.<time>.bak. False says
-    //! that no key was recovered and that the file is back under its name.
-    static bool Recover(CDBEnv& dbenv, std::string filename);
+    //! the salvage class of its type. Both entries use it, -salvagewallet on a file that
+    //! verifies and the recovery of a file that does not (\p damaged, which adds the aggressive
+    //! salvage). The file as it was becomes wallet.<time>.bak. False says that no key was
+    //! recovered and that the file is back under its name.
+    static bool Recover(CDBEnv& dbenv, std::string filename, bool damaged);
+
+    //! Recover() for a file that does not verify, in the form CDBEnv::Verify() calls.
+    static bool RecoverDamaged(CDBEnv& dbenv, std::string filename);
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);

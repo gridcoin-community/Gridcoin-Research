@@ -409,8 +409,12 @@ CTxDestination GetAccountAddress(string strAccount, bool bForceNew=false) EXCLUS
 
     bool bKeyUsed = false;
 
+    // A key the wallet does not have, as an unlock that set it aside leaves, is not given out.
+    if (account.vchPubKey.IsValid() && !pwalletMain->HaveKey(account.vchPubKey.GetID()))
+        bKeyUsed = true;
+
     // Check if the current key has been used
-    if (account.vchPubKey.IsValid())
+    if (account.vchPubKey.IsValid() && !bKeyUsed)
     {
         CScript scriptPubKey;
         scriptPubKey.SetDestination(account.vchPubKey.GetID());
