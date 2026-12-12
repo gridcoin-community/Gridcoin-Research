@@ -25,8 +25,7 @@
 //!
 
 //! EscapeTests starts test_gridcoin-qt again as a child, which needs POSIX
-//! signals and QProcess. The depends build's Qt is configured without
-//! QProcess on Linux, so there the cases skip.
+//! signals and QProcess. Where either is missing, the cases skip.
 #if !defined(Q_OS_WIN) && QT_CONFIG(process)
 #define ESCAPE_TESTS_RUN_CHILD
 #endif
