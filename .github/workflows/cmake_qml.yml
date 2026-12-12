@@ -219,8 +219,11 @@ jobs:
             -DENABLE_PIE=ON \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-Bdynamic"
 
+      # check-build-warnings.sh fails the step on any compiler or linker warning in
+      # the tree's own build. Every build of the tree in these workflows goes
+      # through it.
       - name: Build
-        run: cmake --build build_qml_depends
+        run: ./contrib/devtools/check-build-warnings.sh -- cmake --build build_qml_depends
 
       - name: Test (test_gridcoin-qml)
         timeout-minutes: 10
