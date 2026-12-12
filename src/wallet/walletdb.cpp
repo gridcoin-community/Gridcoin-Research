@@ -795,16 +795,27 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
         return false;
     }
 
+    // A salvage that recovers nothing must not leave the data directory without its wallet
+    // file. The next start would make a new, empty wallet there and say nothing of the one
+    // that was renamed aside.
+    const auto restore_name = [&]() {
+        if (dbenv.dbenv.dbrename(nullptr, newFilename.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) == 0)
+            LogPrintf("Renamed %s back to %s", newFilename, filename);
+        else
+            LogPrintf("Failed to rename %s back to %s", newFilename, filename);
+    };
+
     std::vector<CDBEnv::KeyValPair> salvagedData;
-    bool allOK = dbenv.Salvage(newFilename, true, salvagedData);
+    const bool allOK = dbenv.Salvage(newFilename, true, salvagedData);
     if (salvagedData.empty())
     {
         LogPrintf("Salvage(aggressive) found no records in %s.", newFilename);
+        restore_name();
         return false;
     }
-    LogPrintf("Salvage(aggressive) found %" PRIszu " records", salvagedData.size());
+    LogPrintf("Salvage(aggressive) found %" PRIszu " records%s", salvagedData.size(),
+              allOK ? "" : ", and errors in the file");
 
-    bool fSuccess = allOK;
     //Db* pdbCopy = new Db(&dbenv.dbenv, 0);
     boost::scoped_ptr<Db> pdbCopy(new Db(&dbenv.dbenv, 0));
     int ret = pdbCopy->open(nullptr,          // Txn pointer
@@ -813,9 +824,10 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
                             DB_BTREE,         // Database type
                             DB_CREATE,        // Flags
                             0);
-    if (ret > 0)
+    if (ret != 0)
     {
         LogPrintf("Cannot create database file %s", filename);
+        restore_name();
         return false;
     }
     CWallet dummyWallet;
@@ -824,6 +836,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
     LOCK(dummyWallet.cs_wallet);
 
     CWalletScanState wss;
+
+    unsigned int written = 0;
 
     DbTxn* ptxn = dbenv.TxnBegin();
     for (auto &row : salvagedData)
@@ -849,12 +863,20 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
         }
         Dbt datKey(&row.first[0], row.first.size());
         Dbt datValue(&row.second[0], row.second.size());
-        int ret2 = pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE);
-        if (ret2 > 0)
-            fSuccess = false;
+        if (pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE) == 0)
+            ++written;
     }
     ptxn->commit(0);
     pdbCopy->close(0);
+
+    if (written == 0)
+    {
+        LogPrintf("Salvage wrote no record of %s back.", newFilename);
+        if (dbenv.dbenv.dbremove(nullptr, filename.c_str(), nullptr, DB_AUTO_COMMIT) != 0)
+            LogPrintf("Failed to remove the empty %s", filename);
+        restore_name();
+        return false;
+    }
 
     // The recreated wallet file takes the permissions of the one renamed aside. A mock
     // environment has no files.
@@ -862,7 +884,10 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
         (void)CDB::KeepRewrittenFilePermissions(GetDataDir() / newFilename, GetDataDir() / filename);
     }
 
-    return fSuccess;
+    // True says that a wallet file with what could be recovered is in place. The salvage may
+    // have met errors on the way, which the log has.
+    LogPrintf("Salvage wrote %u records back to %s. The file as it was is %s.", written, filename, newFilename);
+    return true;
 }
 
 bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename)

@@ -2471,16 +2471,21 @@ bool AppInit2(ThreadHandlerPtr threads)
     }
 
 
-    if (gArgs.GetBoolArg("-salvagewallet"))
-    {
-        // Recover readable key pairs:
-        if (!CWalletDB::Recover(bitdb, walletFileName.string(), true))
-            return false;
-    }
+    // Said when no record of the wallet file can be recovered. The file is then still in place
+    // under its name, so every later start meets it again and says the same.
+    const std::string wallet_unreadable = strprintf(
+        _("%s cannot be read, and no key could be recovered from it. The file is left as it is. Restore the "
+          "wallet from a backup, or move the file away to start with a new wallet."),
+        walletFileName.string());
 
     if (fs::exists(GetDataDir() / walletFileName))
     {
+        // The verify comes before a salvage on request. It resets the log sequence numbers of
+        // a file from another database environment, without which a salvage reads nothing.
         CDBEnv::VerifyResult r = bitdb.Verify(walletFileName.string(), CWalletDB::Recover);
+        if (r == CDBEnv::RECOVER_FAIL)
+            return InitError(wallet_unreadable);
+
         if (r == CDBEnv::RECOVER_OK)
         {
             string msg = strprintf(_("Warning: wallet.dat corrupt, data salvaged!"
@@ -2489,8 +2494,13 @@ bool AppInit2(ThreadHandlerPtr threads)
                                      " restore from a backup."), fsbridge::LongPathString(datadir));
             InitWarning(msg);
         }
-        if (r == CDBEnv::RECOVER_FAIL)
-            return InitError(_("wallet.dat corrupt, salvage failed"));
+        else if (gArgs.GetBoolArg("-salvagewallet"))
+        {
+            // The file verifies and a salvage is asked for. A file that did not verify was
+            // salvaged just now.
+            if (!CWalletDB::Recover(bitdb, walletFileName.string(), true))
+                return InitError(wallet_unreadable);
+        }
     }
 
     g_timer.GetTimes("Finished verifying database integrity", "init");

@@ -129,6 +129,13 @@ static void MockDbErrcall(const DbEnv*, const char* errpfx, const char* msg)
     LogPrintf("BerkeleyDB(mock): %s%s", errpfx ? errpfx : "", msg ? msg : "");
 }
 
+// The environment that resets a file's log sequence numbers in Verify() has no error file. Its
+// messages go to the debug log, not to libdb's default, which is stderr.
+static void LsnResetErrcall(const DbEnv*, const char* errpfx, const char* msg)
+{
+    LogPrintf("BerkeleyDB(lsn reset): %s%s", errpfx ? errpfx : "", msg ? msg : "");
+}
+
 void CDBEnv::MakeMock()
 {
     if (fDbEnvInit)
@@ -180,11 +187,61 @@ CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDB
     LOCK(cs_db);
     assert(mapFileUseCount.count(strFile) == 0);
 
-    Db db(&dbenv, 0);
-    int result = db.verify(strFile.c_str(), nullptr, nullptr, 0);
-    if (result == 0)
-        return VERIFY_OK;
-    else if (recoverFunc == nullptr)
+    {
+        Db db(&dbenv, 0);
+        if (db.verify(strFile.c_str(), nullptr, nullptr, 0) == 0)
+            return VERIFY_OK;
+    }
+
+    // A file that left its database environment without a clean shutdown, or whose log files
+    // were not moved with it, carries that environment's log sequence numbers in its pages.
+    // The verify fails on them although every record may be intact, and a salvage then finds
+    // nothing. Berkeley DB's remedy is to reset the numbers. The reset writes to every page,
+    // so the file as it was is kept beside it first. A mock environment has no files.
+    if (!fMockDb) {
+        const fs::path file = pathEnv / strFile;
+        const fs::path kept = pathEnv / strprintf("%s.%" PRId64 ".lsn.bak", fs::path(strFile).stem().string(), GetTime());
+
+        boost::system::error_code ec;
+        fs::copy_file(file, kept, ec);
+        if (ec) {
+            LogPrintf("%s: cannot copy %s to %s before a reset of its log sequence numbers: %s",
+                      __func__, strFile, kept.filename().string(), ec.message());
+        } else {
+            (void)CDB::KeepRewrittenFilePermissions(file, kept);
+
+            // This environment will not do the reset. It checks the numbers against its own log
+            // before it opens the file, which is the failure at hand. An environment of its own
+            // with no log does it, as db_load -r lsn does. The path is given as Open() gives it.
+            int reset = -1;
+            {
+                DbEnv plain(DB_CXX_NO_EXCEPTIONS);
+                plain.set_errcall(LsnResetErrcall);
+                if (plain.open(nullptr, DB_CREATE | DB_PRIVATE | DB_INIT_MPOOL, S_IRUSR | S_IWUSR) == 0) {
+                    reset = plain.lsn_reset(file.string().c_str(), 0);
+                }
+                plain.close(0);
+            }
+
+            Db db(&dbenv, 0);
+            if (reset == 0 && db.verify(strFile.c_str(), nullptr, nullptr, 0) == 0) {
+                LogPrintf("%s: %s carried the log sequence numbers of another database environment. They "
+                          "were reset, and the file verifies. The file as it was is kept as %s.",
+                          __func__, strFile, kept.filename().string());
+                return VERIFY_OK;
+            }
+
+            // The reset did not help. The file goes back as it was, so that what follows works
+            // on the file the owner had, and no copy is left behind at each start.
+            fs::rename(kept, file, ec);
+            if (ec) {
+                LogPrintf("%s: cannot put %s back as %s: %s", __func__, kept.filename().string(), strFile,
+                          ec.message());
+            }
+        }
+    }
+
+    if (recoverFunc == nullptr)
         return RECOVER_FAIL;
 
     // Try to recover:
@@ -236,7 +293,7 @@ bool CDBEnv::Salvage(std::string strFile, bool fAggressive,
     while (!strDump.eof() && keyHex != "DATA=END")
     {
         getline(strDump, keyHex);
-        if (keyHex != "DATA_END")
+        if (keyHex != "DATA=END" && !keyHex.empty())
         {
             getline(strDump, valueHex);
             vResult.push_back(make_pair(ParseHex(keyHex),ParseHex(valueHex)));
