@@ -5486,7 +5486,13 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
     {
         LOCK(cs_wallet);
 
-        fFirstRunRet = !vchDefaultKey.IsValid();
+        // A first run is a wallet file that holds no key, no master key record and no default
+        // key. The default key does not decide it alone, because -salvagewallet writes the keys
+        // back without it, and init makes a new HD master key in a wallet in its first run.
+        std::set<CKeyID> keys;
+        GetKeys(keys);
+
+        fFirstRunRet = !vchDefaultKey.IsValid() && keys.empty() && mapMasterKeys.empty();
     }
 
     // Mint a persistent per-wallet UUID on first load if absent, for the

@@ -5511,6 +5511,141 @@ BOOST_AUTO_TEST_CASE(incoming_payment_rotates_default_key)
     pwalletMain->EraseFromWallet(tx.GetHash());
 }
 
+// A wallet is in its first run only while its file holds no key, no master key record and no
+// default key. A file that -salvagewallet wrote holds the keys and no default key, and a node
+// that takes it for a new wallet makes a new HD master key in it (#3643).
+BOOST_AUTO_TEST_CASE(load_wallet_reports_a_first_run_for_a_file_without_keys)
+{
+    const std::string file = "wallet_first_run_empty.dat";
+    MockWalletDbScope db_scope(file);
+    BOOST_REQUIRE(db_scope.isolated());
+
+    // A bad record on load would soft-set -rescan for the rest of the process.
+    grc_test::StateGuard guard;
+
+    bool first = false;
+    CWallet w(file);
+    BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+    BOOST_CHECK(first);
+
+    // Loading adds no key, so a second load of the same file is a first run too.
+    first = false;
+    CWallet w2(file);
+    BOOST_REQUIRE_EQUAL(w2.LoadWallet(first), DB_LOAD_OK);
+    BOOST_CHECK(first);
+}
+
+BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_plain_keys_without_a_default_key)
+{
+    const std::string file = "wallet_first_run_plain.dat";
+    MockWalletDbScope db_scope(file);
+    BOOST_REQUIRE(db_scope.isolated());
+    grc_test::StateGuard guard;
+
+    CKey key;
+    key.MakeNewKey(true);
+
+    bool first = false;
+    {
+        CWallet w(file);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        LOCK(w.cs_wallet);
+        BOOST_REQUIRE(w.AddKey(key));
+    }
+
+    first = true;
+    CWallet w2(file);
+    BOOST_REQUIRE_EQUAL(w2.LoadWallet(first), DB_LOAD_OK);
+
+    // Non-vacuity: the key came back, and the wallet has no default key.
+    BOOST_REQUIRE(w2.HaveKey(key.GetPubKey().GetID()));
+    BOOST_REQUIRE(!w2.IsCrypted());
+    {
+        LOCK(w2.cs_wallet);
+        BOOST_REQUIRE(!w2.vchDefaultKey.IsValid());
+    }
+
+    BOOST_CHECK(!first);
+}
+
+BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_an_encrypted_wallet_without_a_default_key)
+{
+    const std::string file = "wallet_first_run_crypted.dat";
+    MockWalletDbScope db_scope(file);
+    BOOST_REQUIRE(db_scope.isolated());
+    grc_test::StateGuard guard;
+
+    CKey key;
+    key.MakeNewKey(true);
+    const CPubKey pubkey = key.GetPubKey();
+
+    // The records -salvagewallet keeps of an encrypted wallet. The load stores a master key
+    // record and a crypted key without opening either, so placeholder bytes stand for both.
+    {
+        CWalletDB db(file);
+        BOOST_REQUIRE(db.WriteMasterKey(1, CMasterKey()));
+        BOOST_REQUIRE(db.WriteCryptedKey(pubkey, std::vector<unsigned char>(48, 0x5a), CKeyMetadata()));
+    }
+
+    bool first = true;
+    CWallet w(file);
+    BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+
+    // Non-vacuity: an encrypted, locked wallet that has the key and no default key.
+    BOOST_REQUIRE(w.IsCrypted());
+    BOOST_REQUIRE(w.IsLocked());
+    BOOST_REQUIRE(w.HaveKey(pubkey.GetID()));
+    {
+        LOCK(w.cs_wallet);
+        BOOST_REQUIRE(!w.vchDefaultKey.IsValid());
+    }
+
+    BOOST_CHECK(!first);
+}
+
+BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_a_master_key_record_or_a_default_key_alone)
+{
+    grc_test::StateGuard guard;
+
+    {
+        const std::string file = "wallet_first_run_mkey.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+
+        BOOST_REQUIRE(CWalletDB(file).WriteMasterKey(1, CMasterKey()));
+
+        bool first = true;
+        CWallet w(file);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        {
+            LOCK(w.cs_wallet);
+            BOOST_REQUIRE_EQUAL(w.mapMasterKeys.size(), 1u);
+            BOOST_REQUIRE(!w.vchDefaultKey.IsValid());
+        }
+        BOOST_CHECK(!first);
+    }
+
+    {
+        const std::string file = "wallet_first_run_defaultkey.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+
+        CKey key;
+        key.MakeNewKey(true);
+        BOOST_REQUIRE(CWalletDB(file).WriteDefaultKey(key.GetPubKey()));
+
+        bool first = true;
+        CWallet w(file);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        {
+            LOCK(w.cs_wallet);
+            BOOST_REQUIRE(w.vchDefaultKey.IsValid());
+        }
+        BOOST_REQUIRE(!w.HaveKey(key.GetPubKey().GetID()));
+        BOOST_CHECK(!first);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ===========================================================================

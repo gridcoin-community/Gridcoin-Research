@@ -2816,7 +2816,26 @@ bool AppInit2(ThreadHandlerPtr threads)
             strErrors << _("Error loading wallet.dat") << "\n";
     }
 
-    if (fFirstRun)
+    // A wallet whose HD chain names a seed it does not hold cannot make another key. A salvage
+    // that could not read the record of the seed leaves a wallet so. An unencrypted one gets
+    // a new seed here, as a new wallet does, and keeps the keys it has. An encrypted wallet
+    // is locked at this point and can be given no key.
+    bool new_seed = fFirstRun;
+    if (!fFirstRun && nLoadWalletRet == DB_LOAD_OK)
+    {
+        LOCK(pwalletMain->cs_wallet);
+
+        if (pwalletMain->IsHDEnabled() && !pwalletMain->IsCrypted()
+            && !pwalletMain->HaveKey(pwalletMain->GetHDChain().masterKeyID))
+        {
+            LogPrintf("WARNING: %s: the wallet does not hold the HD seed %s that its HD chain names. It gets a new "
+                      "seed for the keys it makes from now on, and keeps the keys it has.",
+                      __func__, pwalletMain->GetHDChain().masterKeyID.GetHex());
+            new_seed = true;
+        }
+    }
+
+    if (new_seed)
     {
         // So Clang doesn't complain, even though we are really essentially single-threaded here.
         LOCK(pwalletMain->cs_wallet);
@@ -2827,13 +2846,23 @@ bool AppInit2(ThreadHandlerPtr threads)
         CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
         if (!pwalletMain->SetHDMasterKey(masterPubKey))
             throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
+    }
 
-        // Create new keyUser and set as default key
-        CPubKey newDefaultKey;
-        if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
-            pwalletMain->SetDefaultKey(newDefaultKey);
-            if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
-                strErrors << _("Cannot write default address") << "\n";
+    // A wallet that loaded without a default key takes one from the key pool. A new wallet has
+    // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
+    // default key. While the pool is empty and no key can be made, as in a locked wallet, the
+    // wallet stays without one, and the next start tries again.
+    if (nLoadWalletRet == DB_LOAD_OK)
+    {
+        LOCK(pwalletMain->cs_wallet);
+
+        if (!pwalletMain->vchDefaultKey.IsValid()) {
+            CPubKey newDefaultKey;
+            if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
+                pwalletMain->SetDefaultKey(newDefaultKey);
+                if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
+                    strErrors << _("Cannot write default address") << "\n";
+            }
         }
     }
 

@@ -835,7 +835,11 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
             string strType, strErr;
             bool fReadOK = ReadKeyValue(&dummyWallet, ssKey, ssValue,
                                         wss, strType, strErr);
-            if (!IsKeyType(strType) && strType != "hdchain" && strType != "walletuuid")
+            // The wallet version goes with the keys. It says what the kept records need, such
+            // as an HD chain, and a wallet without it makes its next keys as a wallet of the
+            // earliest version does.
+            if (!IsKeyType(strType) && strType != "hdchain" && strType != "walletuuid"
+                && strType != "minversion")
                 continue;
             if (!fReadOK)
             {
