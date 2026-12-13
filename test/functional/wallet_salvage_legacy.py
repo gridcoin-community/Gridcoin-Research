@@ -26,13 +26,15 @@ another key too and is the key of an account.
     start, and a salvage leaves it out of the file. The wallet loads both
     times.
   - Importing the key's true secret replaces its record, and the key is back.
+  - Without its master key record the wallet loads, and an unlock or a
+    passphrase change says that no passphrase can open it.
 """
 
 import os
 import struct
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, chain_subdir
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error, chain_subdir
 from test_framework.wallet_records import records, records_of
 
 PASSPHRASE = "salvage test passphrase"
@@ -255,6 +257,12 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         self.restart_node(0)
         node = self.nodes[0]
         assert node.validateaddress(good)["ismine"]
+
+        self.log.info("An unlock and a passphrase change say so, instead of calling the passphrase wrong")
+        no_master_key = "The wallet holds encrypted keys and no master key record, so no passphrase can open them."
+        assert_raises_rpc_error(-4, no_master_key, node.walletpassphrase, PASSPHRASE, 600)
+        assert_raises_rpc_error(-4, no_master_key, node.walletpassphrasechange, PASSPHRASE, "another passphrase")
+        assert "holds encrypted keys and no master key record" in node.getinfo()["errors"]
         self.stop_node(0, expected_stderr="Gridcoin: wallet.dat holds encrypted keys and no master key record, so no "
                                           "passphrase can open them. Restore the wallet from a backup.")
 

@@ -2894,10 +2894,14 @@ bool AppInit2(ThreadHandlerPtr threads)
             LOCK(pwalletMain->cs_wallet);
 
             // No passphrase opens an encrypted key without the master key record, which a salvage
-            // of a damaged file can lose. The wallet loads, so its addresses can be seen.
+            // of a damaged file can lose. The wallet loads, so its addresses can be seen. The
+            // warning stands, since every unlock is refused, and the GUI shows it there.
             if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
-                InitWarning(strprintf(_("%s holds encrypted keys and no master key record, so no passphrase can "
-                                        "open them. Restore the wallet from a backup."), walletFileName.string()));
+                const std::string no_master_key = strprintf(_("%s holds encrypted keys and no master key record, so "
+                                                              "no passphrase can open them. Restore the wallet from "
+                                                              "a backup."), walletFileName.string());
+                InitWarning(no_master_key);
+                CWallet::AddMiscWarning(no_master_key);
             }
 
             // A salvage that could not read the record of the HD seed leaves a wallet that cannot

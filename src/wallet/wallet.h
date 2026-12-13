@@ -568,7 +568,20 @@ public:
         //! shutdown was requested or its caller cancelled it
         //! (PassphraseAttemptCancel). The passphrase was not checked.
         Abandoned,
+
+        //! The wallet holds encrypted keys and no master key record, so no
+        //! passphrase can open them. The passphrase was not checked, and the
+        //! attempt is neither counted nor delayed.
+        NoMasterKey,
     };
+
+    //! What to say when an attempt fails with UnlockFailure::NoMasterKey.
+    static constexpr const char* NO_MASTER_KEY_TEXT =
+        "The wallet holds encrypted keys and no master key record, so no passphrase can open them. Restore the "
+        "wallet from a backup.";
+
+    //! Whether the wallet holds encrypted keys and no master key record.
+    bool HasNoMasterKeyRecord() const;
 
     //! The attempt first waits for its turn (AwaitPassphraseTurn()), and one
     //! given up while it waits fails with UnlockFailure::Abandoned. A wrong

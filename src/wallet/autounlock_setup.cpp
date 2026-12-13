@@ -80,6 +80,9 @@ AutoUnlockSetupResult CheckThenAct(CWallet& wallet, const SecureString& passphra
             error = "the wallet passphrase was accepted, but the wallet's relock could not be scheduled, as "
                     "happens while the node starts or stops; nothing was changed";
             return AutoUnlockSetupResult::StoreFailed;
+        case CWallet::UnlockFailure::NoMasterKey:
+            error = std::string(CWallet::NO_MASTER_KEY_TEXT) + " Nothing was changed.";
+            return AutoUnlockSetupResult::StoreFailed;
         case CWallet::UnlockFailure::None:
         case CWallet::UnlockFailure::AlreadyUnlocked:
             break;

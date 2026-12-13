@@ -626,10 +626,24 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, UnlockScope scope)
     return Unlock(strWalletPassphrase, scope, /*relock_after=*/std::nullopt);
 }
 
+bool CWallet::HasNoMasterKeyRecord() const
+{
+    LOCK(cs_wallet);
+    return IsCrypted() && mapMasterKeys.empty();
+}
+
 bool CWallet::Unlock(const SecureString& strWalletPassphrase, UnlockScope scope,
                      std::optional<std::chrono::seconds> relock_after,
                      UnlockFailure* failure_out)
 {
+    // No passphrase opens encrypted keys whose master key record is gone. Nothing is checked,
+    // so nothing is counted or delayed.
+    if (HasNoMasterKeyRecord()) {
+        if (failure_out) *failure_out = UnlockFailure::NoMasterKey;
+
+        return false;
+    }
+
     PassphraseTurn turn = AwaitPassphraseTurn();
 
     // Given up while it waited, by a shutdown or by its caller. The passphrase
@@ -1106,6 +1120,13 @@ std::optional<CapabilityId> CWallet::BeginElevation(const SecureString& passphra
     std::optional<uint64_t> matched_epoch;
 
     if (IsCrypted()) {
+        // As Unlock() refuses it.
+        if (HasNoMasterKeyRecord()) {
+            if (failure_out) *failure_out = UnlockFailure::NoMasterKey;
+
+            return std::nullopt;
+        }
+
         PassphraseTurn turn = AwaitPassphraseTurn();
 
         // Given up while it waited, with the passphrase never checked.
@@ -1377,6 +1398,13 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                                      UnlockFailure* failure_out)
 {
     if (failure_out) *failure_out = UnlockFailure::None;
+
+    // As Unlock() refuses it.
+    if (HasNoMasterKeyRecord()) {
+        if (failure_out) *failure_out = UnlockFailure::NoMasterKey;
+
+        return false;
+    }
 
     // The old passphrase is a passphrase attempt like any other: it waits for
     // its turn, and a wrong one is counted and delayed.

@@ -297,6 +297,10 @@ UniValue ExecuteWithElevation(const std::optional<SecureString>& header, const s
             throw JSONRPCError(RPC_WALLET_ERROR,
                                "Error: the node is shutting down; the wallet passphrase was not checked.");
         }
+
+        if (failure == CWallet::UnlockFailure::NoMasterKey) {
+            throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
+        }
     }
 
     if (!id) {

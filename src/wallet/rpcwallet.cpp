@@ -3579,6 +3579,10 @@ static UniValue WalletPassphraseBody(const SecureString& strWalletPass, const Un
                                    "Error: the node is shutting down; the wallet passphrase was not checked.");
             }
 
+            if (failure == CWallet::UnlockFailure::NoMasterKey) {
+                throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
+            }
+
             if (failure == CWallet::UnlockFailure::RelockUnavailable) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                                    "Error: the wallet passphrase was accepted, but the automatic "
@@ -3654,6 +3658,10 @@ static UniValue WalletPassphraseChangeBody(const SecureString& strOldWalletPass,
         if (failure == CWallet::UnlockFailure::Abandoned) {
             throw JSONRPCError(RPC_WALLET_ERROR,
                                "Error: the node is shutting down; the wallet passphrase was not checked.");
+        }
+
+        if (failure == CWallet::UnlockFailure::NoMasterKey) {
+            throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
         }
 
         // Check if the old passphrase had a null character
