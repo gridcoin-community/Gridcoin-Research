@@ -290,7 +290,7 @@ public:
 // Instead, the original mutex needs to be passed back to the reverse_lock for
 // the sake of thread-safety analysis; at run time it is only compared with the
 // lock's own mutex, in an Assume (a Debug build aborts on a mismatch).
-#define REVERSE_LOCK(g, cs) typename std::decay<decltype(g)>::type::reverse_lock PASTE2(revlock, __COUNTER__)(g, cs, #g, __FILE__, __LINE__)
+#define REVERSE_LOCK(g, cs) typename std::decay<decltype(g)>::type::reverse_lock PASTE2(revlock, __COUNTER__)(g, cs, #cs, __FILE__, __LINE__)
 
 template<typename MutexArg>
 using DebugLock = UniqueLock<typename std::remove_reference<typename std::remove_pointer<MutexArg>::type>::type>;
