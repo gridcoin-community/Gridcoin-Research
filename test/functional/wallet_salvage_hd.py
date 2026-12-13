@@ -11,8 +11,10 @@ database environment and survives a restart, an encryption and a salvage.
     and keeps the keys it has.
   - A plain HD wallet starts after a salvage with the HD seed it had, finds its
     coins again and still owns its addresses. Its seed phrase, the path and
-    seed of every key, its redeem script and its address label come through,
-    and the transactions, the key pool and the default key are made again.
+    seed of every key, its redeem script and its address label come through.
+    So do its transactions, with what the user wrote on them and a send that
+    no block holds yet, and a new transaction comes after them. The key pool
+    and the default key are made again.
     A sound file is read as the database holds it, with no aggressive salvage.
   - An encrypted wallet starts after a salvage, locked, with the HD seed it
     had and its coins. It unlocks with its passphrase, the key pool refills,
@@ -46,6 +48,11 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         """Restart the node with -salvagewallet. A node that stops here fails the test."""
         self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
 
+    def mine(self, node, address):
+        """One block, which takes in what the memory pool holds."""
+        node.setmocktime(node.mock_now() + 64)
+        node.generatetoaddress(1, address)
+
     def run_test(self):
         node = self.nodes[0]
 
@@ -74,6 +81,11 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         labelled = node.getnewaddress("salvage label")
         multisig = node.addmultisigaddress(1, [address])
         node.generatetoaddress(10, address)
+        # A payment with what the user wrote on it, and a send that no block holds yet. The
+        # wallet's records are the only place either is kept.
+        commented = node.sendtoaddress(labelled, 3, "salvage comment", "salvage to")
+        self.mine(node, address)
+        pending = node.sendtoaddress(labelled, 2)
         balance = node.getbalance()
         assert_greater_than(balance, 0)
         seed = node.getwalletinfo()["masterkeyid"]
@@ -98,6 +110,16 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert after["keys"]["covered"] >= coverage["keys"]["covered"]
         assert node.validateaddress(multisig)["ismine"]
         assert labelled in node.getaddressesbylabel("salvage label")
+
+        self.log.info("The transactions are kept: what the user wrote, and the send no block holds yet")
+        paid = node.gettransaction(commented)
+        assert_equal(paid["comment"], "salvage comment")
+        assert_equal(paid["to"], "salvage to")
+        assert_equal(node.gettransaction(pending)["confirmations"], 0)
+        # A new transaction comes after the kept ones in the wallet's order.
+        latest = node.sendtoaddress(labelled, 1)
+        assert_equal(node.listtransactions()[-1]["txid"], latest)
+        balance = node.getbalance()
 
         self.log.info("What the node makes again is there again, and no aggressive salvage ran on the sound file")
         counts = record_counts(node)

@@ -791,8 +791,14 @@ void ThreadFlushWalletDB(void* parg)
 // reads or writes a type that has no row, so a new record type gets its class on purpose.
 //
 // KEEP is key material and what describes it, and the user's own data that is in no other
-// place. REBUILD is what the node makes again, from the key pool or from the chain. The best
-// block records must not survive, because their absence is what orders the rescan.
+// place. KEEP_HELD is the wallet's own records of transactions and accounts: what the user wrote
+// on a transaction, when it was first seen, a send that is not in a block yet, and the moves
+// between accounts are on no chain. They are kept only as the database holds them, because the
+// wallet deletes transactions on purpose (one replaced in the memory pool, one that became
+// invalid), and an aggressive salvage can bring such a one back. The order counter is written
+// from the records kept. REBUILD is what the node makes again, from the key pool or from the
+// chain. The best block records must not survive, because their absence is what orders the
+// rescan, which also brings every kept transaction up to date with the chain.
 // SALVAGE-RECORD-CLASSES-BEGIN
 static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
     {"key", SalvageClass::KEEP},
@@ -808,17 +814,17 @@ static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
     {"walletuuid", SalvageClass::KEEP},
     {"name", SalvageClass::KEEP},
     {"purpose", SalvageClass::KEEP},
+    {"tx", SalvageClass::KEEP_HELD},
+    {"orderposnext", SalvageClass::KEEP_HELD},
+    {"acc", SalvageClass::KEEP_HELD},
+    {"acentry", SalvageClass::KEEP_HELD},
     {"defaultkey", SalvageClass::REBUILD},
     {"pool", SalvageClass::REBUILD},
-    {"tx", SalvageClass::REBUILD},
-    {"orderposnext", SalvageClass::REBUILD},
     {"bestblock", SalvageClass::REBUILD},
     {"bestblock_nomerkle", SalvageClass::REBUILD},
     {"version", SalvageClass::REBUILD},
     {"backuptime", SalvageClass::REBUILD},
     {"attribute", SalvageClass::REBUILD},
-    {"acc", SalvageClass::DROP},
-    {"acentry", SalvageClass::DROP},
 };
 // SALVAGE-RECORD-CLASSES-END
 
@@ -939,6 +945,37 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
                 error = "the version is not whole";
                 return false;
             }
+        } else if (type == "orderposnext") {
+            int64_t next;
+            value >> next;
+            if (!value.empty() || next < 0) {
+                error = "the order counter is not whole";
+                return false;
+            }
+        } else if (type == "acc") {
+            std::string account;
+            CAccount record;
+            key >> account;
+            value >> record;
+            if (!value.empty() || !record.vchPubKey.IsFullyValid()) {
+                error = "the account's key is not valid";
+                return false;
+            }
+        } else if (type == "acentry") {
+            std::string account;
+            uint64_t number;
+            CAccountingEntry entry;
+            key >> account >> number;
+            value >> entry;
+            if (!value.empty() || entry.nCreditDebit < -MAX_MONEY || entry.nCreditDebit > MAX_MONEY) {
+                error = "the account entry is not whole";
+                return false;
+            }
+        } else if (type == "tx") {
+            // Under its hash. The load reads the transaction, checks it, and checks its hash
+            // against this one.
+            uint256 hash;
+            key >> hash;
         }
 
         // The load reads a record key only as far as its type needs, so a record whose key
@@ -968,6 +1005,30 @@ bool HDKeyData(const CDBEnv::KeyValPair& row)
     }
 }
 
+//! The position of a kept transaction or account entry in the wallet's order, or nothing if it
+//! has none.
+std::optional<int64_t> SalvagedOrderPosition(const std::string& type, const CDBEnv::KeyValPair& row)
+{
+    if (type != "tx" && type != "acentry") return std::nullopt;
+
+    try {
+        CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+        int64_t position = -1;
+        if (type == "tx") {
+            CWalletTx wtx;
+            value >> wtx;
+            position = wtx.nOrderPos;
+        } else if (type == "acentry") {
+            CAccountingEntry entry;
+            value >> entry;
+            position = entry.nOrderPos;
+        }
+        if (position >= 0) return position;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
 //! What a salvage did with the records of one type.
 struct SalvageTally
 {
@@ -976,6 +1037,7 @@ struct SalvageTally
     unsigned int dropped{0};
     unsigned int failed{0};
     unsigned int repeated{0};
+    unsigned int not_held{0};
 };
 } // namespace
 
@@ -992,7 +1054,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // get as much data as possible.
     // Write the salvaged records back to wallet.dat by their salvage class.
     // The missing best block record orders the rescan that finds
-    // the transactions again.
+    // the transactions again and brings the kept ones up to date.
     int64_t now = GetTime();
     std::string newFilename = strprintf("wallet.%" PRId64 ".bak", now);
 
@@ -1254,6 +1316,12 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // The value written under each record key, to tell a repeated record from a different one.
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> written;
 
+    // The order counter the database holds, and the highest position of a kept transaction or
+    // account entry. The counter written back follows every kept position, so that a transaction
+    // made after the salvage does not take the position of one kept.
+    std::optional<int64_t> held_order_next;
+    std::optional<int64_t> highest_order;
+
     DbTxn* ptxn = dbenv.TxnBegin();
 
     const auto write_back = [&](const std::string& type, const CDBEnv::KeyValPair& row) {
@@ -1293,8 +1361,21 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             ++tally[*type].rebuilt;
             continue;
         }
-        if (*salvage_class == SalvageClass::DROP) {
-            ++tally[*type].dropped;
+        if (*salvage_class == SalvageClass::KEEP_HELD && !from_database(row)) {
+            ++tally[*type].not_held;
+            continue;
+        }
+        if (*type == "orderposnext") {
+            std::string error;
+            if (!ValidSalvagedRecord(*type, row, error)) {
+                LogPrintf("WARNING: CWalletDB::Recover leaving out an orderposnext record: %s", error);
+                ++tally[*type].failed;
+                continue;
+            }
+            CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+            int64_t next;
+            value >> next;
+            held_order_next = next;
             continue;
         }
         if (*type == "keymeta") {
@@ -1362,12 +1443,18 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
         if (!fReadOK)
         {
+            // A transaction that fails the checks of the load says nothing of why.
+            if (strErr.empty()) strErr = "the record does not pass the checks of the wallet's load";
             LogPrintf("WARNING: CWalletDB::Recover leaving out a %s record: %s", *type, strErr);
             ++tally[*type].failed;
             continue;
         }
 
         if (!write_back(*type, row)) continue;
+
+        if (const std::optional<int64_t> position = SalvagedOrderPosition(*type, row)) {
+            highest_order = std::max(highest_order.value_or(*position), *position);
+        }
 
         if (plain_key || *type == "ckey") {
             ++keys_kept;
@@ -1417,12 +1504,27 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         write_back("keymeta", *row);
     }
 
+    if (held_order_next || highest_order) {
+        const int64_t next = std::max(held_order_next.value_or(0), highest_order ? *highest_order + 1 : 0);
+        CDataStream key(SER_DISK, CLIENT_VERSION);
+        CDataStream value(SER_DISK, CLIENT_VERSION);
+        key << std::string("orderposnext");
+        value << next;
+        const CDBEnv::KeyValPair row{
+            std::vector<unsigned char>{UCharCast(key.data()), UCharCast(key.data()) + key.size()},
+            std::vector<unsigned char>{UCharCast(value.data()), UCharCast(value.data()) + value.size()}};
+        if (write_back("orderposnext", row)) {
+            LogPrintf("Salvage: the next transaction takes the order position %d", next);
+        }
+    }
+
     ptxn->commit(0);
     pdbCopy->close(0);
 
     for (const auto& [type, count] : tally) {
-        LogPrintf("Salvage: %s: %u kept, %u left to be made again, %u dropped, %u unreadable, %u repeated",
-                  type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated);
+        LogPrintf("Salvage: %s: %u kept, %u left to be made again, %u dropped, %u unreadable, %u repeated, "
+                  "%u found only by the aggressive salvage",
+                  type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated, count.not_held);
     }
 
     if (keys_kept == 0)

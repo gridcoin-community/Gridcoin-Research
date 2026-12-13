@@ -20,7 +20,8 @@ another key too and is the key of an account.
     give out the account address that names the second one. A dump passes
     over a pool entry for a key the wallet does not have.
   - The wallet locks and unlocks again, and starts again, in the same state.
-  - A salvage of the file logs the two keys that hold the same data.
+  - A salvage of the file logs the two keys that hold the same data, and
+    keeps the account and a move between accounts.
   - A plain key record put into the encrypted wallet is left out by a
     salvage, and the wallet loads.
   - Importing the key's true secret replaces its record, and the key is back.
@@ -197,6 +198,10 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
         assert node.validateaddress(fresh)["ismine"]
         assert_equal(node.getbalance(), balance - bad_coins)
+        # A move between accounts is in the wallet's records and in no transaction.
+        node.move("", "salvage account", 1)
+        account_balance = node.getbalance("salvage account")
+        assert_equal(account_balance, 1)
 
         self.log.info("A salvage logs the two keys that hold the same data")
         with node.assert_debug_log(["hold the same data", "Salvage recovered"], timeout=60):
@@ -208,6 +213,10 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         assert any(unpaid in line for line in same_data), same_data
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
+
+        self.log.info("The salvage keeps the account and the move between accounts")
+        assert_equal(node.getaccountaddress("salvage account"), account)
+        assert_equal(node.getbalance("salvage account"), account_balance)
 
         self.log.info("A plain key record in the encrypted wallet is left out by a salvage, and the wallet loads")
         node.walletrecord("put", plain_record[0][0].hex(), plain_record[0][1].hex())

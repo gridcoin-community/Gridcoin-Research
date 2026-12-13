@@ -36,7 +36,7 @@ def table_types():
     text = (ROOT / "src/wallet/walletdb.cpp").read_text(encoding="utf-8")
     begin = text.index("// SALVAGE-RECORD-CLASSES-BEGIN")
     end = text.index("// SALVAGE-RECORD-CLASSES-END")
-    return re.findall(r'\{"([A-Za-z0-9_]+)",\s*SalvageClass::(?:KEEP|REBUILD|DROP)\}', text[begin:end])
+    return re.findall(r'\{"([A-Za-z0-9_]+)",\s*SalvageClass::(?:KEEP|KEEP_HELD|REBUILD)\}', text[begin:end])
 
 
 def used_types():
@@ -67,7 +67,8 @@ def main():
         if name not in table:
             print(f'lint-wallet-record-types: {source} uses the record type "{name}", which has no salvage class. '
                   'Add a row to SALVAGE_RECORD_CLASSES in src/wallet/walletdb.cpp: KEEP for key material and '
-                  'what describes it, REBUILD for what the node makes again, DROP for the rest.')
+                  'what describes it and for data of the user that is in no other place, KEEP_HELD for such data '
+                  'that the wallet also deletes on purpose, REBUILD for what the node makes again.')
             failed = True
 
     for name in table:

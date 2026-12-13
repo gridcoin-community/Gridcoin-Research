@@ -141,9 +141,10 @@ public:
 //! What a salvage does with a record of a wallet file.
 enum class SalvageClass
 {
-    KEEP,    //!< Written back if it validates.
-    REBUILD, //!< Left out. The node makes it again, from the key pool or from the chain.
-    DROP,    //!< Left out, and not made again.
+    KEEP,      //!< Written back if it validates.
+    KEEP_HELD, //!< Written back if it validates and the database holds it. A copy that only the
+               //!< aggressive salvage found is left out: it can be one the wallet deleted on purpose.
+    REBUILD,   //!< Left out. The node makes it again, from the key pool or from the chain.
 };
 
 //! The salvage class of a record type, or nothing for a type the wallet code does not write.
