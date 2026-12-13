@@ -15,6 +15,8 @@ each of their encrypted records is given the data of another key.
     what was paid to it drops out of the balance. The wallet keeps its seed.
   - The next start opens the two records made again, and the imported key
     is still set aside.
+  - A salvage of a file that has lost the records of another paid child of
+    each seed keeps their key data, and the unlock makes both children again.
 """
 
 from test_framework.test_framework import GridcoinTestFramework
@@ -56,6 +58,7 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
         self.log.info("A child of the first seed, an imported key, and after the encryption a child of the new seed")
         old_seed = node.getwalletinfo()["masterkeyid"]
         old_child = node.getnewaddress()
+        old_lost = node.getnewaddress()
         imported = self.nodes[1].getnewaddress()
         node.importprivkey(self.nodes[1].dumpprivkey(imported), "", False)
         self.stop_node(1)
@@ -68,9 +71,10 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
         new_seed = node.getwalletinfo()["masterkeyid"]
         assert new_seed != old_seed
         new_child = node.getnewaddress()
+        new_lost = node.getnewaddress()
 
         paid = 7
-        for address in (old_child, imported, new_child):
+        for address in (old_child, imported, new_child, old_lost, new_lost):
             node.sendtoaddress(address, paid)
         self.mine(node, funded)
         balance = node.getbalance()
@@ -101,6 +105,23 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(node.getwalletinfo()["keys_set_aside"], [imported])
         assert node.validateaddress(old_child)["ismine"]
+        assert_equal(node.getbalance(), balance - paid)
+
+        self.log.info("A salvage loses the records of a paid child of each seed, and the unlock makes both again")
+        for address in (old_lost, new_lost):
+            node.walletrecord("erase", (b"\x04ckey" + serialized_pubkey(node, address)).hex())
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
+        node = self.nodes[0]
+        for address in (old_lost, new_lost):
+            assert not node.validateaddress(address)["ismine"]
+        # The child of the first seed is known only by its key data, which the salvage keeps: no
+        # counter covers a seed that is no longer the active one.
+        with node.assert_debug_log([f"the key of {old_lost} is made again from the HD seed {old_seed}",
+                                    f"the key of {new_lost} is made again from the HD seed {new_seed}"], timeout=60):
+            node.walletpassphrase(PASSPHRASE, 600)
+        for address in (old_lost, new_lost):
+            assert node.validateaddress(address)["ismine"]
+        assert_equal(node.getwalletinfo()["keys_set_aside"], [imported])
         assert_equal(node.getbalance(), balance - paid)
 
 

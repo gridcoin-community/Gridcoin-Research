@@ -5812,6 +5812,56 @@ BOOST_AUTO_TEST_CASE(unlock_tells_coin_control_of_a_key_set_aside)
     strMiscWarning = saved_warning;
 }
 
+// A key the repair makes again from its seed is the wallet's own again, and what was paid to it
+// with it: the repair tells coin control, as the unlock does when it sets a key aside.
+BOOST_AUTO_TEST_CASE(a_key_made_again_from_its_seed_tells_coin_control)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        const std::string file{"wallet_repair_signal.dat"};
+        MockWalletDbScope db{file};
+        BOOST_REQUIRE(db.isolated());
+        grc_test::StateGuard guard;
+
+        // A seed and a child of it in the wallet file. The child's key record then goes.
+        CPubKey child;
+        {
+            CWallet source{file};
+            LOCK(source.cs_wallet);
+            BOOST_REQUIRE(source.SetHDMasterKey(source.GenerateNewHDMasterKey()));
+            child = source.GenerateNewKey();
+        }
+        CDataStream record_key(SER_DISK, CLIENT_VERSION);
+        record_key << std::string("key") << child;
+        BOOST_REQUIRE(CWalletDB(file).EraseRawRecord(
+            {UCharCast(record_key.data()), UCharCast(record_key.data()) + record_key.size()}));
+
+        // The wallet loads the seed, its HD chain and the child's key data, and not the child.
+        bool first = true;
+        CWallet wallet{file};
+        BOOST_REQUIRE_EQUAL(wallet.LoadWallet(first), DB_LOAD_OK);
+        unsigned int calls = 0;
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.IsHDEnabled());
+            BOOST_REQUIRE(wallet.mapKeyMetadata.count(child.GetID()));
+            BOOST_REQUIRE(!wallet.HaveKey(child.GetID()));
+
+            auto conn = wallet.NotifyTransactionsBulkChanged.connect([&calls] { ++calls; });
+            const CWallet::SeedRepair repair = wallet.RepairFromSeeds();
+            conn.disconnect();
+
+            BOOST_REQUIRE_EQUAL(repair.added.size(), 1u);
+            BOOST_CHECK(repair.added.front() == child);
+            BOOST_CHECK(wallet.HaveKey(child.GetID()));
+        }
+        BOOST_CHECK_EQUAL(calls, 1u);
+    }
+
+    strMiscWarning = saved_warning;
+}
+
 // A default key that is set aside loses its record as well, also where the key pool has no
 // key to take its place: a locked start loads the record, and gives the key out while the
 // pool is empty.

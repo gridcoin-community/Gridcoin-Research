@@ -11,10 +11,13 @@ Nothing below needs that copy, but nothing below can be undone without it either
 
 At every start the node checks `wallet.dat` before it loads it.
 
-- **A file moved from another data directory.** A wallet file copied from a node that was not
-  shut down cleanly carries the log sequence numbers of that node's database environment. The
-  node copies it aside as `wallet.<time>.lsn.bak`, resets the numbers and checks it again. A
-  sound file then loads with every record it has.
+- **A file moved from another data directory.** A wallet file copied from a node that was running,
+  or that was not shut down cleanly, carries the log sequence numbers of that node's database
+  environment, and the log files that go with it stay behind. The node copies it aside as
+  `wallet.<time>.lsn.bak`, resets the numbers and checks it again. A sound file then loads with
+  every record it has. What the running node had written only to its log when the file was
+  copied is not in the file: the changes since its last flush, which comes two seconds after
+  the wallet's last change while no database is in use. The rescan finds the transactions again.
 - **A file that does not pass the check.** The node salvages it at the start and warns that the
   file was corrupt and its data salvaged.
 - **`-salvagewallet`.** Salvages the file at the start on request, also when it passes the check.
@@ -36,12 +39,30 @@ Every record type has one of three classes:
 
 | Class | Records | What the salvage does |
 |---|---|---|
-| Kept | keys, the master key record, the HD chain, the seed phrase record, key data of kept keys, redeem scripts, address labels, the wallet version, the wallet id | Written back if it reads and passes its checks |
+| Kept | keys, the master key record, the HD chain, the seed phrase record, key data of kept keys and of every key made from an HD seed, redeem scripts, address labels, the wallet version, the wallet id | Written back if it reads and passes its checks |
 | Kept as the database holds them | transactions, accounts and account entries, the order counter | Written back only from the records the database holds, never from the aggressive salvage; the order counter follows every kept transaction |
 | Made again | the default key, the key pool, the best block records, the client version, the backup time, attributes | Left out; the node makes them again |
 
 The best block records are left out on purpose: without them the start scans the chain from the
 wallet's first key, finds every confirmed transaction again and brings the kept ones up to date.
+
+Whether the wallet is plain or encrypted, the key records the database holds decide, and only
+those that pass the checks. A master key record that is whole makes it encrypted, and a plain key
+or seed phrase record beside it is from before the encryption. Without one, plain keys make it
+plain, and an encrypted key, master key or seed phrase record beside them is left out. Encrypted
+keys alone make it encrypted, without its master key record, and a copy of that record that the
+aggressive salvage found can stand in for it. Where the database gave no key record at all, the
+records of the aggressive salvage decide in the same order. The load decides the same way. The
+records left out stay in `wallet.<time>.bak`.
+
+Every kept record is under a record key that ends where the wallet stops reading it: the records
+of a key under its public key, a master key record under its id, the HD chain under its name
+alone. A record under such a key and more bytes is left out, since the load would read it as the
+record it names. An encrypted key must hold 48 bytes, what a key's 32 encrypt to. A master key
+record must be of a method the wallet knows, of one round or more, with the salt size every wallet
+writes and a master key of 48 bytes. A seed phrase record must hold a phrase of 33 bytes, or 48
+encrypted. The key data of a key made from an HD seed is kept even where the key's own record is
+lost: it names the seed and the key's place under it, from which the key is made again.
 
 The debug log has a count by record type, and names every key whose record holds another key's
 data, every record left out, and a seed of the HD chain that the salvage could not keep.
@@ -109,5 +130,5 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 - On regtest, the hidden `-diskwallet` keeps the wallet on disk in the real database environment,
   and the regtest-only RPC `walletrecord` lists, writes and erases raw records of the wallet file.
   See [regtest.md](regtest.md). The functional tests `wallet_salvage_hd.py`,
-  `wallet_salvage_legacy.py`, `wallet_salvage_hybrid.py`, `wallet_salvage_file.py` and
-  `wallet_rescan_no_bookmark.py` build damaged wallets with them.
+  `wallet_salvage_legacy.py`, `wallet_salvage_hybrid.py`, `wallet_salvage_records.py`,
+  `wallet_salvage_file.py` and `wallet_rescan_no_bookmark.py` build damaged wallets with them.

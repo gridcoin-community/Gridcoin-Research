@@ -6142,9 +6142,11 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
             }
         }
 
-        // What was paid to a key made again is the wallet's again.
+        // What was paid to a key made again is the wallet's again, and coin control, which lists
+        // the outputs the wallet owns, reads them again.
         if (!repair.repaired.empty() || !repair.added.empty()) {
             MarkDirty();
+            NotifyTransactionsBulkChanged();
         }
     } catch (const std::exception& e) {
         LogPrintf("WARNING: %s: %s", __func__, e.what());
