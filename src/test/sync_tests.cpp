@@ -386,7 +386,7 @@ BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef DEBUG_LOCKORDER
 // Disabled, so a run with no filter and the per-suite isolation script skip
-// it: its case calls abort(), which Boost catches and reports as a failure.
+// it: its cases call abort(), which Boost catches and reports as a failure.
 BOOST_AUTO_TEST_SUITE(sync_abort_tests, *boost::unit_test::disabled())
 
 // With neither flag set, the checker's default, a double lock aborts.
@@ -397,6 +397,35 @@ BOOST_AUTO_TEST_CASE(double_lock_aborts_by_default)
 
     Mutex outer;
     LOCK(outer);
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+// Sets both flags for one case and puts back the values it found, as
+// sync_tests' ThrowOnReport does.
+struct AbortAndThrowOnReport
+{
+    const bool m_abort;
+    const bool m_throw;
+    AbortAndThrowOnReport() : m_abort(GetLockOrderDebugAbort()), m_throw(GetLockOrderDebugThrowException())
+    {
+        SetLockOrderDebugAbort(true);
+        SetLockOrderDebugThrowException(true);
+    }
+    ~AbortAndThrowOnReport()
+    {
+        SetLockOrderDebugAbort(m_abort);
+        SetLockOrderDebugThrowException(m_throw);
+    }
+};
+
+// With both flags set, the abort flag wins: a double lock aborts and does
+// not throw.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_when_both_flags_are_set)
+{
+    AbortAndThrowOnReport guard;
+
     Mutex m;
     LOCK(m);
     [&] { TRY_LOCK(m, l2); }();
