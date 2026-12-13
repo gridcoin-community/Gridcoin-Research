@@ -107,6 +107,16 @@ key and not the wallet.
   well. A key that comes back, by `importprivkey` or from its seed, leaves the list; the warning
   stays until the next start. An HD seed is not listed: a lost seed has a warning of its own, and
   nothing is paid to it.
+- **Acknowledged.** `acknowledgelostkeys` records that the user knows of lost keys: every one, or
+  those whose addresses it is given. `getwalletinfo` then lists them under `keys_lost_acknowledged`,
+  and the standing warning leaves them out; it goes once no lost key is left unacknowledged. The
+  user judges what the loss cost by the balance, which is complete only once the keys that the HD
+  seeds cover are made again and the chain is scanned. So the acknowledgement is refused on an
+  encrypted wallet before a full unlock of the session (the passphrase sent with the request alone
+  makes no key again), while the node is not in sync, while the wallet file has no record of a
+  finished scan, and after keys were made again until the next start has scanned for them. The
+  record of an acknowledgement survives a salvage, and goes when its key comes back; a load drops
+  one whose key the wallet holds.
 - **Encrypting.** `encryptwallet` refuses while key records cannot be read: the encryption
   encrypts the keys the wallet holds, and would leave those records in the file unencrypted.
   Salvage the wallet or restore it from a backup first.
@@ -134,7 +144,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 | `Some key records of wallet.dat cannot be read.` | The load set some keys aside; the others loaded | `getwalletinfo` lists them. An HD key is made again from its seed |
 | `Some wallet keys do not open with the passphrase and are set aside.` | The unlock set some keys aside; the others opened | As above |
 | `Keys were made again from the HD seed. Restart the wallet: ...` | An unlock made keys again that may have been paid while the wallet did not hold them | Restart the wallet. The next start scans the chain, and the balance is complete after it |
-| `Some wallet keys are lost: the wallet file holds no record of them that it can use.` | The wallet knows of keys whose records are gone and that no seed it holds makes again | `getwalletinfo` lists them under `keys_lost`. Import each from a backup, or from the file as it was before a salvage, with `importprivkey` |
+| `Some wallet keys are lost: the wallet file holds no record of them that it can use.` | The wallet knows of keys whose records are gone and that no seed it holds makes again | `getwalletinfo` lists them under `keys_lost`. Import each from a backup, or from the file as it was before a salvage, with `importprivkey`. Once a rescan has rebuilt the balance, `acknowledgelostkeys` stops the warning for those that stay lost |
 | `The wallet does not hold its HD seed ... and has a new one.` | The seed was lost and could not be made again | Keep the seed phrase; run `restoreseedphrase` to use its seed again |
 | `wallet.dat holds encrypted keys and no master key record, so no passphrase can open them.` | The record that the passphrase opens is lost | Restore from a backup. Every unlock says the same |
 

@@ -257,6 +257,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     // Special case non-string parameter types
     //
     // Wallet
+    { "acknowledgelostkeys"    , 0 },
     { "addmultisigaddress"     , 0 },
     { "addmultisigaddress"     , 1 },
     { "burn"                   , 0 },

@@ -19,6 +19,12 @@ makes the keys below again: what the wallet cannot make again, it names.
   - A key imported again leaves the list.
   - A start that finds a default key it does not hold names it before
     another key takes its place.
+  - acknowledgelostkeys is refused without the record of a finished scan
+    and while the node is not in sync. It acknowledges one key or every
+    one; the acknowledged keys move to keys_lost_acknowledged, and the
+    warning goes once none is left unacknowledged. The acknowledgements
+    survive a salvage, which leaves out one under a longer record key, and
+    one goes when its key is imported again.
   - An account record that only the aggressive salvage of a damaged file
     finds names no key.
 """
@@ -27,11 +33,11 @@ import os
 import struct
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, chain_subdir
+from test_framework.util import assert_equal, assert_raises_rpc_error, chain_subdir
 from test_framework.wallet_records import records_of
 
-LOST = ("Some wallet keys are lost: the wallet file holds no record of them that it can use. getwalletinfo lists "
-        "their addresses under keys_lost. A backup, or the file as it was before a salvage, may hold them.")
+# The start of the standing warning about lost keys.
+LOST = "Some wallet keys are lost: the wallet file holds no record of them that it can use."
 
 
 def compact_size_string(text):
@@ -169,6 +175,66 @@ class WalletSalvageLostTest(GridcoinTestFramework):
         node = self.nodes[0]
         assert_equal(sorted(node.getwalletinfo()["keys_lost"]), lost)
         assert records_of(node, "defaultkey")[0][1] != imported_pubkey
+
+        self.log.info("Lost keys are acknowledged only once a finished scan has rebuilt the balance")
+        # Without the record of a finished scan the balance may not be complete.
+        bookmarks = records_of(node, "bestblock") + records_of(node, "bestblock_nomerkle")
+        assert bookmarks
+        for key, _ in bookmarks:
+            node.walletrecord("erase", key.hex())
+        assert_raises_rpc_error(-4, "no record of a finished scan", node.acknowledgelostkeys)
+        for key, value in bookmarks:
+            node.walletrecord("put", key.hex(), value.hex())
+        # Nor while the node is not in sync: its last block is three hours old.
+        tip_time = node.getblock(node.getbestblockhash())["time"]
+        node.setmocktime(tip_time + 3 * 60 * 60)
+        assert_raises_rpc_error(-10, "not in sync", node.acknowledgelostkeys)
+        node.setmocktime(0)
+        # A block of now: the node is in sync however long the test has run, as under Valgrind.
+        node.generatetoaddress(1, funded)
+
+        self.log.info("One lost key is acknowledged, then the others, and the warning goes")
+        assert_raises_rpc_error(-5, "is not a lost key", node.acknowledgelostkeys, [funded])
+        assert_equal(node.acknowledgelostkeys([account]), [account])
+        info = node.getwalletinfo()
+        assert_equal(info["keys_lost_acknowledged"], [account])
+        assert_equal(sorted(info["keys_lost"]), sorted(set(lost) - {account}))
+        assert LOST in node.getinfo()["errors"]
+        assert_equal(sorted(node.acknowledgelostkeys()), lost)
+        info = node.getwalletinfo()
+        assert "keys_lost" not in info
+        assert_equal(sorted(info["keys_lost_acknowledged"]), lost)
+        assert LOST not in node.getinfo()["errors"]
+
+        self.log.info("The acknowledgements stay through a salvage, and the start says nothing of them")
+        # And one more record under the id of an acknowledged key and a byte more, which the
+        # salvage leaves out.
+        ack_key, ack_value = records_of(node, "lostkeyack")[0]
+        node.walletrecord("put", (ack_key + b"\x00").hex(), ack_value.hex())
+        with node.assert_debug_log(["leaving out a lostkeyack record: the record key goes on after what the wallet reads"]):
+            self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
+        node = self.nodes[0]
+        info = node.getwalletinfo()
+        assert "keys_lost" not in info
+        assert_equal(sorted(info["keys_lost_acknowledged"]), lost)
+        assert LOST not in node.getinfo()["errors"]
+        assert_equal(len(records_of(node, "lostkeyack")), len(lost))
+
+        self.log.info("An acknowledged key that comes back leaves the list, and its record goes")
+        acknowledgements = dict(records_of(node, "lostkeyack"))
+        node.importprivkey(secret, "", False)
+        assert_equal(sorted(node.getwalletinfo()["keys_lost_acknowledged"]), sorted(set(lost) - {imported}))
+        assert_equal(len(records_of(node, "lostkeyack")), len(lost) - 1)
+
+        self.log.info("An acknowledgement of a key the wallet holds goes at the next load")
+        # As one stays when the erase fails as its key comes back.
+        [(stale_key, stale_value)] = [(key, value) for key, value in acknowledgements.items()
+                                      if key not in dict(records_of(node, "lostkeyack"))]
+        node.walletrecord("put", stale_key.hex(), stale_value.hex())
+        self.restart_node(0)
+        node = self.nodes[0]
+        assert stale_key not in dict(records_of(node, "lostkeyack"))
+        assert_equal(sorted(node.getwalletinfo()["keys_lost_acknowledged"]), sorted(set(lost) - {imported}))
 
         self.log.info("An account record that only the aggressive salvage finds names no key")
         foreign_pubkey = bytes.fromhex(node.makekeypair()["PublicKey"])

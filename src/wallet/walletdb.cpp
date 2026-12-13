@@ -488,6 +488,14 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "lostkeyack")
+        {
+            CKeyID id;
+            ssKey >> id;
+            int64_t time;
+            ssValue >> time;
+            pwallet->LoadLostKeyAcknowledged(id);
+        }
         else if (strType == "walletuuid")
         {
             std::vector<unsigned char> vchUuid;
@@ -655,6 +663,18 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
                       key_records_unread);
             result = DB_CORRUPT;
         }
+    }
+
+    // An acknowledgement of a lost key that the wallet holds is left from a key that came back
+    // when its record could not be erased. It goes, so that a later loss of the key is said
+    // again. The record goes too where the load may write.
+    for (auto it = pwallet->m_lost_keys_acknowledged.begin(); it != pwallet->m_lost_keys_acknowledged.end();) {
+        if (!pwallet->HaveKey(*it)) {
+            ++it;
+            continue;
+        }
+        if (result == DB_LOAD_OK && !fNoncriticalErrors) EraseLostKeyAcknowledged(*it);
+        it = pwallet->m_lost_keys_acknowledged.erase(it);
     }
 
     if (fNoncriticalErrors && result == DB_LOAD_OK)
@@ -884,6 +904,7 @@ static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
     {"cscript", SalvageClass::KEEP},
     {"minversion", SalvageClass::KEEP},
     {"walletuuid", SalvageClass::KEEP},
+    {"lostkeyack", SalvageClass::KEEP},
     {"name", SalvageClass::KEEP},
     {"purpose", SalvageClass::KEEP},
     {"tx", SalvageClass::KEEP_HELD},
@@ -1022,6 +1043,11 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
                 error = "the version is not whole";
                 return false;
             }
+        } else if (type == "lostkeyack") {
+            // Under the key's id. An erase of the acknowledgement reaches only a record under the
+            // id and nothing after it, which the check below asks of every record.
+            CKeyID id;
+            key >> id;
         } else if (type == "hdchain") {
             // Key material, kept whenever it reads. Bytes after what the wallet reads cost nothing,
             // and leaving the record out for them could cost the wallet every key.

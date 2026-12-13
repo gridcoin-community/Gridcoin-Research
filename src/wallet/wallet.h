@@ -198,6 +198,12 @@ public:
     //! The load also gives key data in memory to a key pool entry without any; that does not
     //! count here.
     std::set<CKeyID> m_key_data_ids GUARDED_BY(cs_wallet);
+    //! The lost keys that the user has acknowledged, as the records of the file say. The standing
+    //! warning about lost keys does not count them.
+    std::set<CKeyID> m_lost_keys_acknowledged GUARDED_BY(cs_wallet);
+    //! Whether RepairFromSeeds() has run this session with the keys open: the keys that the HD
+    //! seeds cover are made again, and what is still lost is lost.
+    bool m_seeds_repaired GUARDED_BY(cs_wallet){false};
 
 
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
@@ -1238,9 +1244,22 @@ public:
     //! nothing for a key that has key data already. Throws nothing.
     void RememberLostKey(const CPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
-    //! Logs each lost key and sets the standing warning that names them, when there are any, and
-    //! returns that warning.
+    //! Logs each lost key that the user has not acknowledged and sets the standing warning that
+    //! names them, when there are any, and returns that warning.
     std::optional<std::string> NoteLostKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Takes in a record that the user knows the key \p id to be lost.
+    void LoadLostKeyAcknowledged(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Whether the user has acknowledged the key \p id as lost.
+    bool IsLostKeyAcknowledged(const CKeyID& id) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Records that the user knows the lost key \p id to be lost. False when the record cannot be
+    //! written. The caller checks that the key is lost.
+    bool AcknowledgeLostKey(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Forgets that the user acknowledged the key \p id as lost, which is back. Throws nothing.
+    void ForgetLostKeyAcknowledgement(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! What RepairFromSeeds() made again.
     struct SeedRepair
@@ -1296,6 +1315,12 @@ public:
 
     //! Adds \p warning to the standing warning, after what it already says.
     static void AddMiscWarning(const std::string& warning);
+
+    //! Takes \p warning, as AddMiscWarning() added it, out of the standing warning.
+    static void RemoveMiscWarning(const std::string& warning);
+
+    //! The standing warning about lost keys that the user has not acknowledged.
+    static std::string LostKeysWarning();
 
     // signify that a particular wallet feature is now used.
     bool SetMinVersion(enum wallet::WalletFeature, CWalletDB* pwalletdbIn = nullptr);

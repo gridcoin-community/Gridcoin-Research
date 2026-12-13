@@ -522,6 +522,8 @@ bool CWallet::AddKey(const CKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 
     if (!CCryptoKeyStore::AddKey(key))
         return false;
+    // A key the user acknowledged as lost is lost no more.
+    ForgetLostKeyAcknowledgement(pubkey.GetID());
     if (!fFileBacked)
         return true;
     if (!IsCrypted()) {
@@ -1025,6 +1027,30 @@ void CWallet::AddMiscWarning(const std::string& warning)
     if (strMiscWarning.find(warning) != std::string::npos) return;
 
     strMiscWarning = strMiscWarning.empty() ? warning : strMiscWarning + " " + warning;
+}
+
+void CWallet::RemoveMiscWarning(const std::string& warning)
+{
+    const std::string::size_type at = strMiscWarning.find(warning);
+    if (at == std::string::npos) return;
+
+    // With the space that joined it to what came before it, or else to what follows it.
+    std::string::size_type from = at;
+    std::string::size_type length = warning.size();
+    if (from > 0 && strMiscWarning[from - 1] == ' ') {
+        --from;
+        ++length;
+    } else if (from + length < strMiscWarning.size() && strMiscWarning[from + length] == ' ') {
+        ++length;
+    }
+    strMiscWarning.erase(from, length);
+}
+
+std::string CWallet::LostKeysWarning()
+{
+    return _("Some wallet keys are lost: the wallet file holds no record of them that it can use. getwalletinfo "
+             "lists their addresses under keys_lost. A backup, or the file as it was before a salvage, may hold "
+             "them. Once a rescan has rebuilt the balance, acknowledgelostkeys stops this warning.");
 }
 
 CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
@@ -6001,18 +6027,51 @@ void CWallet::RememberLostKey(const CPubKey& pubkey)
 
 std::optional<std::string> CWallet::NoteLostKeys()
 {
-    const std::vector<CKeyID> lost = LostKeys();
-    if (lost.empty()) return std::nullopt;
-
-    for (const CKeyID& id : lost) {
+    bool unacknowledged = false;
+    for (const CKeyID& id : LostKeys()) {
+        if (IsLostKeyAcknowledged(id)) continue;
+        unacknowledged = true;
         LogPrintf("WARNING: %s: the wallet knows of the key of %s and holds no record of it that it can use",
                   __func__, EncodeDestination(id));
     }
-    const std::string warning = _("Some wallet keys are lost: the wallet file holds no record of them that it can "
-                                  "use. getwalletinfo lists their addresses under keys_lost. A backup, or the file "
-                                  "as it was before a salvage, may hold them.");
+    if (!unacknowledged) return std::nullopt;
+
+    const std::string warning = LostKeysWarning();
     AddMiscWarning(warning);
     return warning;
+}
+
+void CWallet::LoadLostKeyAcknowledged(const CKeyID& id)
+{
+    m_lost_keys_acknowledged.insert(id);
+}
+
+bool CWallet::IsLostKeyAcknowledged(const CKeyID& id) const
+{
+    return m_lost_keys_acknowledged.count(id) > 0;
+}
+
+bool CWallet::AcknowledgeLostKey(const CKeyID& id)
+{
+    if (IsLostKeyAcknowledged(id)) return true;
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteLostKeyAcknowledged(id, GetTime())) return false;
+    m_lost_keys_acknowledged.insert(id);
+    LogPrintf("%s: the key of %s is acknowledged as lost", __func__, EncodeDestination(id));
+    return true;
+}
+
+void CWallet::ForgetLostKeyAcknowledgement(const CKeyID& id)
+{
+    if (!m_lost_keys_acknowledged.erase(id)) return;
+    try {
+        if (fFileBacked && !CWalletDB(strWalletFile).EraseLostKeyAcknowledged(id)) {
+            LogPrintf("WARNING: %s: the acknowledgement of %s as lost could not be erased", __func__,
+                      EncodeDestination(id));
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: %s", __func__, e.what());
+    }
+    LogPrintf("%s: the key of %s, acknowledged as lost, is back", __func__, EncodeDestination(id));
 }
 
 namespace {
@@ -6214,6 +6273,9 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
             MarkDirty();
             NotifyTransactionsBulkChanged();
         }
+
+        // What the seeds cover is made again, and what is still lost is lost.
+        m_seeds_repaired = true;
     } catch (const std::exception& e) {
         LogPrintf("WARNING: %s: %s", __func__, e.what());
     }

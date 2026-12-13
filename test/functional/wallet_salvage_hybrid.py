@@ -19,11 +19,20 @@ each of their encrypted records is given the data of another key.
     each seed, and of another imported key, keeps their key data. Before the
     unlock getwalletinfo lists all three as lost; the unlock makes both
     children again, and the imported key stays lost, with a standing
-    warning, until it is imported again.
+    warning. acknowledgelostkeys is refused with only the passphrase sent with
+    the request, before the full unlock that makes keys again, and until the
+    next start has scanned the chain for the children made again; then it
+    acknowledges the imported key, and the warning goes. Imported again, the
+    key leaves the list and its acknowledgement goes.
 """
 
+import base64
+import http.client
+import json
+import urllib.parse
+
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_records import records_of
 
 PASSPHRASE = "salvage test passphrase"
@@ -47,6 +56,20 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
     def setup_network(self):
         self.add_nodes(self.num_nodes, self.extra_args)
         self.start_nodes()
+
+    def call_elevated(self, node, method, params=None):
+        """One RPC call that carries the passphrase in the X-Gridcoin-Elevate header, as a
+        client does for a single command, without an unlock. Returns the JSON reply."""
+        url = urllib.parse.urlparse(node.url)
+        auth = base64.b64encode(f"{url.username}:{url.password}".encode()).decode()
+        connection = http.client.HTTPConnection(url.hostname, url.port, timeout=60)
+        try:
+            connection.request("POST", "/", json.dumps({"method": method, "params": params or [], "id": 1}),
+                               {"Authorization": "Basic " + auth, "Content-Type": "application/json",
+                                "X-Gridcoin-Elevate": base64.b64encode(PASSPHRASE.encode()).decode()})
+            return json.loads(connection.getresponse().read())
+        finally:
+            connection.close()
 
     def mine(self, node, address):
         """One block, which takes in what the memory pool holds."""
@@ -123,6 +146,11 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
             assert not node.validateaddress(address)["ismine"]
         # Before the unlock the wallet holds none of the three, and names each by its key data.
         assert_equal(sorted(node.getwalletinfo()["keys_lost"]), sorted([old_lost, new_lost, imported_lost]))
+        # The passphrase sent with a request opens the keys for that call alone, and makes no key
+        # again: the acknowledgement waits for a full unlock.
+        error = self.call_elevated(node, "acknowledgelostkeys")["error"]
+        assert_equal(error["code"], -13)
+        assert "Unlock the wallet fully first" in error["message"], error
         # The child of the first seed is known only by its key data, which the salvage keeps: no
         # counter covers a seed that is no longer the active one.
         with node.assert_debug_log([f"the key of {old_lost} is made again from the HD seed {old_seed}",
@@ -133,13 +161,31 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
         info = node.getwalletinfo()
         assert_equal(info["keys_set_aside"], [imported])
 
-        self.log.info("The imported key that no seed covers stays lost, until it is imported again")
+        self.log.info("The imported key that no seed covers stays lost")
         assert_equal(info["keys_lost"], [imported_lost])
         assert "Some wallet keys are lost" in node.getinfo()["errors"]
         assert_equal(node.getbalance(), balance - 2 * paid)
+
+        self.log.info("It is acknowledged only after the start that scans for the keys made again")
+        assert_raises_rpc_error(-4, "the next start scans the chain", node.acknowledgelostkeys)
+        self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        assert "Some wallet keys are lost" in node.getinfo()["errors"]
+        # A block of now: the node is in sync however long the test has run, as under Valgrind.
+        self.mine(node, funded)
+        assert_equal(node.acknowledgelostkeys(), [imported_lost])
+        info = node.getwalletinfo()
+        assert "keys_lost" not in info
+        assert_equal(info["keys_lost_acknowledged"], [imported_lost])
+        assert "Some wallet keys are lost" not in node.getinfo()["errors"]
+
+        self.log.info("Imported again, it leaves the list, and its acknowledgement goes")
+        before = node.getbalance()
         node.importprivkey(lost_secret, "", False)
-        assert "keys_lost" not in node.getwalletinfo()
-        assert_equal(node.getbalance(), balance - paid)
+        assert "keys_lost_acknowledged" not in node.getwalletinfo()
+        assert_equal(records_of(node, "lostkeyack"), [])
+        assert_equal(node.getbalance(), before + paid)
 
 
 if __name__ == "__main__":

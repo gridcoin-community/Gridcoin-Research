@@ -290,6 +290,20 @@ public:
         return Erase(std::string("defaultkey"));
     }
 
+    //! Records that the user knows the key \p id to be lost, at the time \p time.
+    bool WriteLostKeyAcknowledged(const CKeyID& id, int64_t time)
+    {
+        nWalletDBUpdated++;
+        return Write(std::make_pair(std::string("lostkeyack"), id), time);
+    }
+
+    //! Erases that record. A file without one succeeds.
+    bool EraseLostKeyAcknowledged(const CKeyID& id)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("lostkeyack"), id));
+    }
+
     bool ReadPool(int64_t nPool, CKeyPool& keypool)
     {
         return Read(std::make_pair(std::string("pool"), nPool), keypool);

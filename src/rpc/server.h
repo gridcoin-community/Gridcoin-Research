@@ -317,6 +317,7 @@ extern std::vector<unsigned char> ParseHexV(const UniValue& v, std::string strNa
 // Rpc reordered by category
 
 // Wallet
+extern UniValue acknowledgelostkeys(const UniValue& params);
 extern UniValue addmultisigaddress(const UniValue& params);
 extern UniValue addredeemscript(const UniValue& params);
 extern UniValue backupwallet(const UniValue& params);
@@ -564,6 +565,7 @@ int GetDefaultRPCPort();
 extern const RPCHelpMan& abandontransaction_helpman();
 extern const RPCHelpMan& cancelunbroadcasttransaction_helpman();
 extern const RPCHelpMan& addkey_helpman();
+extern const RPCHelpMan& acknowledgelostkeys_helpman();
 extern const RPCHelpMan& addmultisigaddress_helpman();
 extern const RPCHelpMan& addnode_helpman();
 extern const RPCHelpMan& addpoll_helpman();
