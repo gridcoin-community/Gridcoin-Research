@@ -298,7 +298,7 @@ private:
             int read = -1;
             bool stopped = false;
             {
-                REVERSE_LOCK(lock);
+                REVERSE_LOCK(lock, m_mutex);
 
                 // A delivery queued before StopGuiCache can be handled after it.
                 node::GuiCache* cache = node::GetGuiCache();
