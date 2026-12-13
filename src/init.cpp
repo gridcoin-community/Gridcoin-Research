@@ -2905,10 +2905,11 @@ bool AppInit2(ThreadHandlerPtr threads)
             // The keys of an unencrypted wallet are open here, and what can be made again from its
             // seeds is made now: a key whose record could not be read, a child the file lost, and
             // a lost seed from the seed phrase record. An encrypted one does this at its first
-            // full unlock. A child added back may have been paid, so the start scans the chain.
+            // full unlock, and the start after it scans the chain. A key made again here may have
+            // been paid while the wallet did not hold it, so this start scans the chain.
             if (!pwalletMain->IsCrypted()) {
                 const CWallet::SeedRepair repair = pwalletMain->RepairFromSeeds();
-                if (!repair.added.empty()) {
+                if (repair.needs_scan) {
                     gArgs.SoftSetBoolArg("-rescan", true);
                 }
             }
@@ -3087,7 +3088,10 @@ bool AppInit2(ThreadHandlerPtr threads)
         // The wallet has seen the chain to its tip. A block connected later writes this too,
         // but not during the initial block download, and a wallet without the record would
         // scan from the first block again at the next start.
-        CWalletDB(walletFileName.string()).WriteBestBlock(CBlockLocator(pindexBest));
+        // Not when a key made again during this start needs the chain scanned at the next one.
+        if (!pwalletMain->m_rescan_at_next_start) {
+            CWalletDB(walletFileName.string()).WriteBestBlock(CBlockLocator(pindexBest));
+        }
     }
 
     // ********************************************************* Step 9: initialize GRC code

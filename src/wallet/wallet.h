@@ -290,6 +290,9 @@ public:
     //! data names no seed. Such a key that no seed covers would otherwise cost a walk at every unlock.
     bool m_all_seeds_walked GUARDED_BY(cs_wallet){false};
 
+    //! Set by RescanAtNextStart(): the best block records are erased and stay so until the restart.
+    std::atomic<bool> m_rescan_at_next_start{false};
+
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -880,8 +883,14 @@ public:
     void TransactionReplacedInMempool(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void BlockDisconnected(const CBlock& block, int height) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     //! Persist the best-block locator so a restored wallet can detect its
-    //! position. Writes wallet DB only; takes no cs_wallet.
+    //! position. Writes wallet DB only; takes no cs_wallet. Writes nothing once
+    //! RescanAtNextStart() has erased the locator.
     void ChainStateFlushed(const CBlockLocator& locator) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
+
+    //! Erases the best block records so that the next start scans the chain, keeps them erased
+    //! for the rest of the run, and warns that the wallet needs a restart. For keys made again
+    //! that may have been paid while the wallet could not see them.
+    void RescanAtNextStart();
 
     //!
     //! \brief Note that a block's connect displaced these transactions from the
@@ -1224,6 +1233,9 @@ public:
         //! The seed of the seed phrase record, made again from that record because its own record was
         //! lost or set aside.
         std::optional<CKeyID> seed_from_phrase;
+        //! Whether a key was added or replaced. Either may have been paid while the wallet did not
+        //! hold it, so the chain must be scanned again for it.
+        bool needs_scan{false};
     };
 
     //! Makes keys again from the HD seeds the wallet holds: the keys whose records do not open or

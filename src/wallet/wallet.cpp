@@ -455,7 +455,7 @@ CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     // can, and gets a new one otherwise, where a key is made. An unlock does this too, but under
     // a staking-only unlock no key may be made until an elevation is live.
     if (IsHDEnabled() && !HaveKey(hdChain.masterKeyID)) {
-        RepairFromSeeds();
+        if (RepairFromSeeds().needs_scan) RescanAtNextStart();
         if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
             AddMiscWarning(*warning);
         }
@@ -1027,8 +1027,10 @@ CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet
     UnlockOutcome outcome;
 
     // Keys are made again from their seeds before the keys that do not open are noted, so
-    // that a key made again is not reported as set aside. It needs a full unlock.
+    // that a key made again is not reported as set aside. It needs a full unlock. A key made
+    // again that may have been paid unseen needs the chain scanned, which the next start does.
     outcome.repair = RepairFromSeeds();
+    if (outcome.repair.needs_scan) RescanAtNextStart();
 
     // The key records the load could not read and the repair did not replace. The start of
     // an encrypted wallet warned of them once; the warning stands from here.
@@ -1623,8 +1625,28 @@ bool CWallet::ChangeWalletPassphraseWithoutDelay(const SecureString& strOldWalle
 
 void CWallet::ChainStateFlushed(const CBlockLocator& loc)
 {
+    // Once RescanAtNextStart() has erased the locator, it stays erased until the restart.
+    if (m_rescan_at_next_start) return;
+
     CWalletDB walletdb(strWalletFile);
     walletdb.WriteBestBlock(loc);
+
+    // A rescan asked for while the locator was written keeps it erased.
+    if (m_rescan_at_next_start) walletdb.EraseBestBlock();
+}
+
+void CWallet::RescanAtNextStart()
+{
+    // The flag goes first, so that a locator written meanwhile is erased again.
+    if (m_rescan_at_next_start.exchange(true)) return;
+
+    if (fFileBacked && !CWalletDB(strWalletFile).EraseBestBlock()) {
+        LogPrintf("WARNING: %s: the best block records could not be erased", __func__);
+    }
+    LogPrintf("%s: keys were made again that may have been paid while the wallet could not see them. The best "
+              "block records are erased, and the next start scans the chain.", __func__);
+    AddMiscWarning(_("Keys were made again from the HD seed. Restart the wallet: the next start scans the chain "
+                     "for what was paid to them."));
 }
 
 bool CWallet::SetMinVersion(enum wallet::WalletFeature nVersion, CWalletDB* pwalletdbIn)
@@ -6085,6 +6107,10 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
                     continue;
                 }
 
+                // What was paid to a key while the wallet did not hold it is unseen: a child the
+                // file lost, a key whose record could not be read, or one set aside at an unlock,
+                // which an earlier run may have set aside too and moved the bookmark past.
+                repair.needs_scan = true;
                 (aside ? repair.repaired : repair.added).push_back(pubkey);
                 LogPrintf("%s: the key of %s is made again from the HD seed %s at %s, %s", __func__,
                           EncodeDestination(id), seed_id.GetHex(), path,

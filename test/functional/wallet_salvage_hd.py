@@ -51,6 +51,14 @@ def key_record(node, address):
     return b"\x03key" + serialized_pubkey(node, address)
 
 
+def wallet_transaction(node, txid):
+    """gettransaction for a transaction the wallet holds. For one it does not hold, gettransaction looks in the
+    chain instead, and its result has no details."""
+    tx = node.gettransaction(txid)
+    assert "details" in tx, f"the wallet does not hold {txid}"
+    return tx
+
+
 class WalletSalvageHdTest(GridcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
@@ -181,7 +189,7 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         paid = node.gettransaction(commented)
         assert_equal(paid["comment"], "salvage comment")
         assert_equal(paid["to"], "salvage to")
-        assert_equal(node.gettransaction(pending)["confirmations"], 0)
+        assert_equal(wallet_transaction(node, pending)["confirmations"], 0)
         # A new transaction comes after the kept ones in the wallet's order.
         latest = node.sendtoaddress(labelled, 1)
         assert_equal(node.listtransactions()[-1]["txid"], latest)
@@ -222,7 +230,25 @@ class WalletSalvageHdTest(GridcoinTestFramework):
             self.restart_node(0)
         node = self.nodes[0]
         assert node.validateaddress(lost_child)["ismine"]
-        assert_greater_than(node.gettransaction(paid)["confirmations"], 0)
+        assert_greater_than(wallet_transaction(node, paid)["confirmations"], 0)
+        assert_equal(node.getbalance(), balance)
+
+        self.log.info("A child whose record cannot be read is made again at the start, which finds what was paid to it")
+        damaged_child = node.getnewaddress()
+        paid_damaged = node.sendtoaddress(damaged_child, 4)
+        self.mine(node, address)
+        balance = node.getbalance()
+        plain_keys = dict(records_of(node, "key"))
+        node.walletrecord("put", key_record(node, damaged_child).hex(), plain_keys[key_record(node, address)].hex())
+        for key, _ in records_of(node, "tx"):
+            if key[3:][::-1].hex() == paid_damaged:
+                node.walletrecord("erase", key.hex())
+        with node.assert_debug_log([f"the key of {damaged_child} is made again from the HD seed",
+                                    "and replaces the record that was set aside"], timeout=60):
+            self.restart_node(0)
+        node = self.nodes[0]
+        assert node.validateaddress(damaged_child)["ismine"]
+        assert_greater_than(wallet_transaction(node, paid_damaged)["confirmations"], 0)
         assert_equal(node.getbalance(), balance)
 
         self.log.info("A salvage that cannot keep the seed says so, and the start makes it again from the phrase")
@@ -322,6 +348,31 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         node.walletpassphrase(PASSPHRASE, 600)
         assert "keys_set_aside" not in node.getwalletinfo()
         assert node.validateaddress(fresh)["ismine"]
+
+        self.log.info("A child an encrypted wallet lost is made again at its unlock, and the wallet asks for a restart")
+        unseen_child = node.getnewaddress()
+        unseen_paid = node.sendtoaddress(unseen_child, 5)
+        self.mine(node, address)
+        node.walletrecord("erase", (b"\x04ckey" + serialized_pubkey(node, unseen_child)).hex())
+        for key, _ in records_of(node, "tx"):
+            if key[3:][::-1].hex() == unseen_paid:
+                node.walletrecord("erase", key.hex())
+        self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        assert node.validateaddress(unseen_child)["ismine"]
+        assert "Restart the wallet: the next start scans the chain" in node.getinfo()["errors"]
+        # The best block records are erased, and stay so until the restart, also when a block
+        # connected since would write them.
+        self.mine(node, address)
+        assert_equal(len(records_of(node, "bestblock_nomerkle")), 0)
+
+        self.log.info("The next start scans the chain and finds what was paid to it")
+        self.restart_node(0)
+        node = self.nodes[0]
+        assert_greater_than(wallet_transaction(node, unseen_paid)["confirmations"], 0)
+        assert_equal(node.getreceivedbyaddress(unseen_child), 5)
+        node.walletpassphrase(PASSPHRASE, 600)
 
         self.log.info("A seed whose phrase has a password of its own is not made again, and the wallet gets a new one")
         # A wallet keeps one seed phrase, so this is a new wallet whose phrase has a password.

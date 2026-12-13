@@ -61,6 +61,13 @@ bool CWalletDB::ReadBestBlock(CBlockLocator& locator)
     return Read(std::string("bestblock_nomerkle"), locator);
 }
 
+bool CWalletDB::EraseBestBlock()
+{
+    nWalletDBUpdated++;
+    const bool erased = Erase(std::string("bestblock"));
+    return Erase(std::string("bestblock_nomerkle")) && erased;
+}
+
 bool CWalletDB::ReadAccount(const string& strAccount, CAccount& account)
 {
     account.SetNull();

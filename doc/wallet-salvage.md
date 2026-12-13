@@ -58,10 +58,12 @@ key and not the wallet.
 - **Made again from the HD seed.** Every HD key derives from its seed. When the keys are open and
   may be made (at the start for an unencrypted wallet, at a full unlock for an encrypted one), the
   wallet makes again from each seed it holds the keys that are set aside, and the children of the
-  seed that the file lost, and replaces their records. A child added back at the start of an
-  unencrypted wallet may have been paid, so that start scans the chain. A staking-only unlock
-  makes no keys; the next full unlock does it, or the next operation that carries the passphrase
-  and needs a new key.
+  seed that the file lost, and replaces their records. A key made again may have been paid while
+  the wallet did not hold it. At the start of an unencrypted wallet, that start scans the chain.
+  At an unlock, the wallet erases its record of the last block it saw, keeps it erased while it
+  runs, and asks with a standing warning to be restarted; the next start scans the chain. A
+  staking-only unlock makes no keys; the next full unlock does it, or the next operation that
+  carries the passphrase and needs a new key.
 - **The seed itself.** A seed whose own record is lost or does not open is made again from the
   seed phrase record, when the phrase was made without a password of its own. Otherwise the
   wallet gets a new seed and says so: new addresses come from the new seed, and are not covered
@@ -94,6 +96,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 | `wallet.dat is damaged and cannot be loaded.` | The file has key records and none can be read | Start with `-salvagewallet`, or restore from a backup |
 | `Some key records of wallet.dat cannot be read.` | The load set some keys aside; the others loaded | `getwalletinfo` lists them. An HD key is made again from its seed |
 | `Some wallet keys do not open with the passphrase and are set aside.` | The unlock set some keys aside; the others opened | As above |
+| `Keys were made again from the HD seed. Restart the wallet: ...` | An unlock made keys again that may have been paid while the wallet did not hold them | Restart the wallet. The next start scans the chain, and the balance is complete after it |
 | `The wallet does not hold its HD seed ... and has a new one.` | The seed was lost and could not be made again | Keep the seed phrase; run `restoreseedphrase` to use its seed again |
 | `wallet.dat holds encrypted keys and no master key record, so no passphrase can open them.` | The record that the passphrase opens is lost | Restore from a backup. Every unlock says the same |
 

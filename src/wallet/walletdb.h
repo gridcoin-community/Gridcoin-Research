@@ -172,6 +172,10 @@ public:
     bool WriteBestBlock(const CBlockLocator& locator);
     bool ReadBestBlock(CBlockLocator& locator);
 
+    //! Erases the best block records. Without them the next start scans the chain from the
+    //! wallet's first key.
+    bool EraseBestBlock();
+
     bool WriteTx(uint256 hash, const CWalletTx& wtx)
     {
         nWalletDBUpdated++;
