@@ -925,6 +925,24 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         return false;
     }
 
+    // The rename above, and the file built, the file removed and the rename back below, are in
+    // the environment's log. Nothing else checkpoints them when the start stops after the
+    // salvage, and the recovery at the next open of the environment replays them over the files
+    // as they are then: after a salvage that recovered no key, it gave an empty database under
+    // the wallet's name, and the start took it for a new wallet. A checkpoint when Recover()
+    // returns leaves nothing of the salvage for that recovery to replay.
+    struct CheckpointOnExit
+    {
+        DbEnv& env;
+        ~CheckpointOnExit()
+        {
+            if (const int ret = env.txn_checkpoint(0, 0, 0); ret != 0) {
+                LogPrintf("WARNING: CWalletDB::Recover: the checkpoint after the salvage failed: %s",
+                          DbEnv::strerror(ret));
+            }
+        }
+    } checkpoint{dbenv.dbenv};
+
     // A salvage that recovers nothing must not leave the data directory without its wallet
     // file. The next start would make a new, empty wallet there and say nothing of the one
     // that was renamed aside.

@@ -16,6 +16,9 @@ database environment.
   - A wallet file that is not a database stops the start with one message. The
     file is left as it is under its own name, and the next start says the same
     instead of making a new, empty wallet.
+  - A salvage of a wallet file it can read, and in which no key record can be
+    read, says no key could be recovered; the next start finds the file as it
+    was, and does not take it for a new wallet.
 """
 
 import os
@@ -25,7 +28,7 @@ import struct
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_greater_than, chain_subdir
-from test_framework.wallet_records import record_counts
+from test_framework.wallet_records import record_counts, records_of
 
 
 # What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
@@ -56,6 +59,24 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         node.rpc = None
         node.stdout.close()
         node.stderr.close()
+
+    def start_until_it_stops(self, i):
+        """Start node i and wait for it to stop by itself, and return what it wrote to stderr. A start that fails
+        late in init can answer RPC first, so the wait is for the process, not for an RPC connection."""
+        node = self.nodes[i]
+        node.start()
+        node.process.wait(timeout=self.rpc_timeout)
+        assert node.process.returncode != 0, "the node started"
+        node.stderr.seek(0)
+        stderr = node.stderr.read().decode("utf-8").strip()
+
+        node.running = False
+        node.process = None
+        node.rpc_connected = False
+        node.rpc = None
+        node.stdout.close()
+        node.stderr.close()
+        return stderr
 
     def run_test(self):
         node = self.nodes[0]
@@ -146,6 +167,28 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         warnings = node.stderr.read().decode("utf-8").strip()
         assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
         self.stop_node(0, expected_stderr=warnings)
+
+        self.log.info("A salvage that finds no key in a file it can read leaves the file for the next start")
+        self.start_node(0)
+        node = self.nodes[0]
+        keys = records_of(node, "key")
+        assert_greater_than(len(keys), 1)
+        # Each key record gets the data of the next, so that no private key matches its public key.
+        for (key, _), (_, value) in zip(keys, keys[1:] + keys[:1]):
+            node.walletrecord("put", key.hex(), value.hex())
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            unreadable_keys = f.read()
+        with node.assert_debug_log(["Salvage recovered no key", ".bak back to wallet.dat"],
+                                   unexpected_msgs=["Failed to rename"], timeout=60):
+            node.assert_start_raises_init_error(extra_args=self.extra_args[0] + ["-salvagewallet"],
+                                                expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == unreadable_keys, "the salvage changed the wallet file"
+        # The next start reads the same file, whose key records it cannot read, and does not take it for a new
+        # wallet. It says so at the end of its init, where it can already answer RPC.
+        stderr = self.start_until_it_stops(0)
+        assert "Error loading wallet.dat: Wallet corrupted" in stderr, stderr
 
         self.log.info("A start without -diskwallet keeps the wallet in memory and leaves the file alone")
         with open(wallet_file, "rb") as f:
