@@ -254,6 +254,13 @@ public:
         return Write(std::string("defaultkey"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end()));
     }
 
+    //! Erases the default key record. A file without one succeeds.
+    bool EraseDefaultKey()
+    {
+        nWalletDBUpdated++;
+        return Erase(std::string("defaultkey"));
+    }
+
     bool ReadPool(int64_t nPool, CKeyPool& keypool)
     {
         return Read(std::make_pair(std::string("pool"), nPool), keypool);

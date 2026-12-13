@@ -117,9 +117,12 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         self.log.info("Give one key the data of its neighbour, and make it the default key and a pool entry")
         ckeys = records_of(node, "ckey")
         bad_key = compact_size_string("ckey") + bad_pubkey
-        position = [key for key, _ in ckeys].index(bad_key)
-        neighbour = ckeys[position + 1] if position + 1 < len(ckeys) else ckeys[position - 1]
-        assert neighbour[1] != ckeys[position][1]
+        # Not the key of the account below, whose record gets the data of another key as well: then
+        # no record would hold the data this key gets but its own.
+        neighbours = [(key, value) for key, value in ckeys if key != compact_size_string("ckey") + unpaid_pubkey]
+        position = [key for key, _ in neighbours].index(bad_key)
+        neighbour = neighbours[position + 1] if position + 1 < len(neighbours) else neighbours[position - 1]
+        assert neighbour[1] != neighbours[position][1]
         node.walletrecord("put", bad_key.hex(), neighbour[1].hex())
         good_value = [value for key, value in ckeys
                       if key == compact_size_string("ckey") + serialized_pubkey(node.validateaddress(good)["pubkey"])][0]

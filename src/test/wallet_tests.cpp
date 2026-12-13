@@ -5782,6 +5782,94 @@ BOOST_AUTO_TEST_CASE(unlock_tells_the_address_book_of_a_key_set_aside)
     strMiscWarning = saved_warning;
 }
 
+// Coin control lists the outputs the wallet owns. An unlock that sets a key aside tells it to
+// read them again, and one that sets nothing new aside does not.
+BOOST_AUTO_TEST_CASE(unlock_tells_coin_control_of_a_key_set_aside)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        LoadedEncryptedWallet fx;
+        CWallet& wallet = fx.wallet;
+
+        const CKey good = fx.LoadGood();
+        fx.LoadWithDataOf(good);
+
+        unsigned int calls = 0;
+        auto conn = wallet.NotifyTransactionsBulkChanged.connect([&calls] { ++calls; });
+
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_REQUIRE_EQUAL(wallet.UnopenedKeys().size(), 1u);
+        BOOST_CHECK_EQUAL(calls, 1u);
+
+        BOOST_REQUIRE(wallet.Lock());
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_CHECK_EQUAL(calls, 1u);
+
+        conn.disconnect();
+    }
+
+    strMiscWarning = saved_warning;
+}
+
+// A default key that is set aside loses its record as well, also where the key pool has no
+// key to take its place: a locked start loads the record, and gives the key out while the
+// pool is empty.
+BOOST_AUTO_TEST_CASE(unlock_erases_the_record_of_a_default_key_set_aside)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        const std::string file{"wallet_default_key_set_aside.dat"};
+        MockWalletDbScope db{file};
+        BOOST_REQUIRE(db.isolated());
+        grc_test::StateGuard guard;
+
+        // Its master key and its encryption, for a wallet that is file backed.
+        LoadedEncryptedWallet source;
+
+        CWallet wallet{file};
+        {
+            LOCK2(source.wallet.cs_wallet, wallet.cs_wallet);
+            wallet.mapMasterKeys = source.wallet.mapMasterKeys;
+        }
+
+        CKey good;
+        good.MakeNewKey(true);
+        CKey bad;
+        bad.MakeNewKey(true);
+        BOOST_REQUIRE(wallet.LoadCryptedKey(good.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+        BOOST_REQUIRE(wallet.LoadCryptedKey(bad.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.SetDefaultKey(bad.GetPubKey()));
+            BOOST_REQUIRE(wallet.setKeyPool.empty());
+        }
+
+        const auto default_key_in_file = [&file] {
+            bool first = false;
+            CWallet loaded{file};
+            BOOST_REQUIRE_EQUAL(loaded.LoadWallet(first), DB_LOAD_OK);
+            LOCK(loaded.cs_wallet);
+            return loaded.vchDefaultKey;
+        };
+
+        // Non-vacuity: the file holds the record.
+        BOOST_REQUIRE(default_key_in_file() == bad.GetPubKey());
+
+        BOOST_REQUIRE(wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE));
+        BOOST_REQUIRE(!wallet.HaveKey(bad.GetPubKey().GetID()));
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_CHECK(!wallet.vchDefaultKey.IsValid());
+        }
+
+        BOOST_CHECK(!default_key_in_file().IsValid());
+    }
+
+    strMiscWarning = saved_warning;
+}
+
 // With no key that opens, the passphrase is taken for wrong, as before, and nothing is set
 // aside.
 BOOST_AUTO_TEST_CASE(unlock_fails_when_no_encrypted_key_opens)
@@ -5977,6 +6065,65 @@ BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_a_master_key_record_or
         }
         BOOST_REQUIRE(!w.HaveKey(key.GetPubKey().GetID()));
         BOOST_CHECK(!first);
+    }
+}
+
+// The wallet's birthday, the creation time of its first key, bounds every rescan. It is trusted
+// only where every key the wallet holds has key data. The key data of a key the wallet does not
+// hold, which a salvage keeps for a key made from an HD seed, neither spoils it nor stands in for
+// the key data a held key lacks.
+BOOST_AUTO_TEST_CASE(load_wallet_trusts_the_birthday_only_when_every_held_key_has_key_data)
+{
+    grc_test::StateGuard guard;
+
+    const auto record_key = [](const std::string& type, const CPubKey& pubkey) {
+        CDataStream stream(SER_DISK, CLIENT_VERSION);
+        stream << type << pubkey;
+        return std::vector<unsigned char>{UCharCast(stream.data()), UCharCast(stream.data()) + stream.size()};
+    };
+    const auto birthday = [](const std::string& file) {
+        bool first = false;
+        CWallet w(file);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        LOCK(w.cs_wallet);
+        return w.nTimeFirstKey;
+    };
+
+    CKey held;
+    held.MakeNewKey(true);
+    CKey lost;
+    lost.MakeNewKey(true);
+    CKey bare;
+    bare.MakeNewKey(true);
+
+    {
+        const std::string file = "wallet_birthday_lost_key_data.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+        {
+            CWalletDB db(file);
+            BOOST_REQUIRE(db.WriteKey(held.GetPubKey(), held.GetPrivKey(), CKeyMetadata(1'600'000'000)));
+            // The key data of a key whose record is gone.
+            BOOST_REQUIRE(db.WriteKey(lost.GetPubKey(), lost.GetPrivKey(), CKeyMetadata(1'500'000'000)));
+            BOOST_REQUIRE(db.EraseRawRecord(record_key("key", lost.GetPubKey())));
+        }
+        BOOST_CHECK_EQUAL(birthday(file), 1'500'000'000);
+    }
+
+    {
+        const std::string file = "wallet_birthday_bare_key.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+        {
+            CWalletDB db(file);
+            BOOST_REQUIRE(db.WriteKey(held.GetPubKey(), held.GetPrivKey(), CKeyMetadata(1'600'000'000)));
+            BOOST_REQUIRE(db.WriteKey(lost.GetPubKey(), lost.GetPrivKey(), CKeyMetadata(1'500'000'000)));
+            BOOST_REQUIRE(db.EraseRawRecord(record_key("key", lost.GetPubKey())));
+            // A held key without key data. There are as many key data records as keys.
+            BOOST_REQUIRE(db.WriteKey(bare.GetPubKey(), bare.GetPrivKey(), CKeyMetadata(1'700'000'000)));
+            BOOST_REQUIRE(db.EraseRawRecord(record_key("keymeta", bare.GetPubKey())));
+        }
+        BOOST_CHECK_EQUAL(birthday(file), 1);
     }
 }
 

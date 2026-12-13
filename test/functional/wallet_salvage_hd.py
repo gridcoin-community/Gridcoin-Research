@@ -103,7 +103,10 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         counts = record_counts(node)
         assert_equal(counts["seedphrase"], 1)
         assert_equal(counts["cscript"], 1)
-        assert_equal(counts["keymeta"], counts["key"])
+        # Every key has its key data, and the key data of the seed whose record was erased above
+        # stays too: the key data of a key from an HD seed is kept where the key is lost.
+        assert b"\x07keymeta" + seeds[0] in dict(records_of(node, "keymeta"))
+        assert_equal(counts["keymeta"], counts["key"] + 1)
         assert_equal(counts["defaultkey"], 1)
         assert_greater_than(counts["pool"], 0)
         assert_greater_than(counts["tx"], 0)
@@ -145,7 +148,9 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         counts = record_counts(node)
         assert_equal(counts["cseedphrase"], 1)
         assert_equal(counts["mkey"], 1)
-        assert_equal(counts["keymeta"], counts["ckey"])
+        # And the key data of the seed erased at the start of the test.
+        assert b"\x07keymeta" + seeds[0] in dict(records_of(node, "keymeta"))
+        assert_equal(counts["keymeta"], counts["ckey"] + 1)
         fresh = node.getnewaddress()
         assert node.validateaddress(fresh)["ismine"]
 

@@ -1007,6 +1007,11 @@ void CWallet::AfterUnlock()
         if (new_default_key) {
             SetAddressBookName(new_default_key->GetID(), "");
         }
+
+        // Coin control lists the outputs the wallet owns, and reads them again.
+        if (!set_aside.empty()) {
+            NotifyTransactionsBulkChanged();
+        }
     } catch (const std::exception& e) {
         LogPrintf("WARNING: %s: %s", __func__, e.what());
     }
@@ -5737,9 +5742,14 @@ std::vector<CTxDestination> CWallet::NoteUnopenedKeys(std::optional<CPubKey>& ne
         for (const int64_t index : std::set<int64_t>(setKeyPool)) {
             CKeyPool entry;
             if (walletdb.ReadPool(index, entry) && noted_ids.count(entry.vchPubKey.GetID())) {
-                walletdb.ErasePool(index);
                 setKeyPool.erase(index);
-                LogPrintf("%s: key pool entry %" PRId64 " is removed: its key is set aside", __func__, index);
+                if (walletdb.ErasePool(index)) {
+                    LogPrintf("%s: key pool entry %" PRId64 " is removed: its key is set aside", __func__, index);
+                } else {
+                    LogPrintf("WARNING: %s: key pool entry %" PRId64 " of a key set aside could not be erased from "
+                              "the wallet file. It is not given out in this session, and the first unlock after "
+                              "the next start tries again.", __func__, index);
+                }
             }
         }
     } catch (const std::exception& e) {
@@ -5753,6 +5763,13 @@ std::vector<CTxDestination> CWallet::NoteUnopenedKeys(std::optional<CPubKey>& ne
         vchDefaultKey = CPubKey();
 
         try {
+            // Its record goes first. A locked start loads it, and gives it out while the pool
+            // has no key.
+            if (fFileBacked && !CWalletDB(strWalletFile).EraseDefaultKey()) {
+                LogPrintf("WARNING: %s: the record of the default key, which is set aside, could not be erased",
+                          __func__);
+            }
+
             int64_t index = -1;
             CKeyPool entry;
             ReserveKeyFromKeyPool(index, entry, /*top_up=*/false);

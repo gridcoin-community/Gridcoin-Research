@@ -249,6 +249,8 @@ public:
     bool fAnyUnordered;
     int nFileVersion;
     vector<uint256> vWalletUpgrade;
+    //! The keys that have a key data record.
+    std::set<CKeyID> key_data;
 
     CWalletScanState() {
         nKeys = nCKeys = nKeyMeta = 0;
@@ -416,6 +418,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             CKeyMetadata keyMeta;
             ssValue >> keyMeta;
             wss.nKeyMeta++;
+            wss.key_data.insert(vchPubKey.GetID());
 
             pwallet->LoadKeyMetadata(vchPubKey, keyMeta);
 
@@ -600,9 +603,17 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     LogPrintf("Keys: %u plaintext, %u encrypted, %u w/ metadata, %u total",
            wss.nKeys, wss.nCKeys, wss.nKeyMeta, wss.nKeys + wss.nCKeys);
 
-    // nTimeFirstKey is only reliable if all keys have metadata
-    if ((wss.nKeys + wss.nCKeys) != wss.nKeyMeta)
-        pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
+    // nTimeFirstKey is only reliable if every key the wallet holds has metadata. The key data of
+    // a key it does not hold, which a salvage keeps for a key made from an HD seed, does not
+    // make up for a key without any.
+    std::set<CKeyID> held;
+    pwallet->GetKeys(held);
+    for (const CKeyID& id : held) {
+        if (!wss.key_data.count(id)) {
+            pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
+            break;
+        }
+    }
 
 
     for (auto const& hash : wss.vWalletUpgrade)
@@ -841,10 +852,20 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
         std::string read_type;
         key >> read_type;
 
-        if (type == "ckey") {
-            CPubKey pubkey;
-            std::vector<unsigned char> crypted_secret;
+        // The records of a key are under its public key, with nothing after it. The load reads
+        // the same public key from a record key with more bytes, so such a record would stand
+        // beside the key's own, and the one read later would win.
+        CPubKey pubkey;
+        if (type == "key" || type == "wkey" || type == "ckey" || type == "keymeta") {
             key >> pubkey;
+            if (!key.empty()) {
+                error = "the record key does not end at the public key";
+                return false;
+            }
+        }
+
+        if (type == "ckey") {
+            std::vector<unsigned char> crypted_secret;
             value >> crypted_secret;
             if (!pubkey.IsFullyValid()) {
                 error = "the public key is not valid";
@@ -853,6 +874,19 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
             // The cipher works in blocks of 16 bytes and pads, so no secret encrypts to less.
             if (crypted_secret.empty() || crypted_secret.size() % 16 != 0) {
                 error = "the encrypted secret is not whole";
+                return false;
+            }
+        } else if (type == "mkey") {
+            unsigned int id;
+            CMasterKey master_key;
+            key >> id;
+            value >> master_key;
+            // Every wallet writes a salt of one size, and the master key encrypted in blocks of
+            // 16 bytes. Bytes after what the wallet reads do not keep the passphrase from opening
+            // the record, and are no reason to leave the wallet without it.
+            if (master_key.vchSalt.size() != WALLET_CRYPTO_SALT_SIZE
+                || master_key.vchCryptedKey.empty() || master_key.vchCryptedKey.size() % 16 != 0) {
+                error = "the master key record is not whole";
                 return false;
             }
         } else if (type == "cscript") {
@@ -885,6 +919,19 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
     }
 
     return true;
+}
+
+//! Whether a key data record is that of a key made from an HD seed: one that names its seed.
+bool HDKeyData(const CDBEnv::KeyValPair& row)
+{
+    try {
+        CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+        CKeyMetadata meta;
+        value >> meta;
+        return !meta.hdMasterKeyID.IsNull();
+    } catch (...) {
+        return false;
+    }
 }
 
 //! What a salvage did with the records of one type.
@@ -1018,36 +1065,52 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         return static_cast<size_t>(&row - salvagedData.data()) < plain_records;
     };
 
-    // An encrypted wallet holds no plain key material. A plain key or seed phrase record beside
-    // encrypted ones is left from before the encryption, and a file with both does not load:
-    // the plain ones are left out, and stay in the file as it was. Whether the wallet is
-    // encrypted, the records the database holds say. An aggressive copy of an encrypted record
-    // can be left from an encryption that never finished. Only where the database gave no key
-    // at all does a master key record found on some page decide.
+    // An encrypted wallet holds no plain key material, and a plain wallet no encrypted record: a
+    // file with both does not load. Which one the wallet is, the records the database holds
+    // say, and only those that pass the checks of a kept record. A master key record is written
+    // by the encryption that erases the plain keys, so with one the wallet is encrypted, and a
+    // plain key or seed phrase record beside it is from before the encryption. Without one,
+    // plain keys say the wallet is plain, and an encrypted record beside them is from an
+    // encryption that did not finish, or a copy that the aggressive salvage found. Encrypted
+    // keys alone say the wallet is encrypted and lost its master key record, and a copy found
+    // on some page can stand in for it. Where the database gave no such key record at all, the
+    // records of the aggressive salvage decide in the same order. The records of the other
+    // kind are left out, and stay in the file as it was.
     bool encrypted = false;
-    bool database_keys = false;
-    for (const CDBEnv::KeyValPair& row : salvagedData)
     {
-        if (!from_database(row)) break;
-        const std::optional<std::string> type = SalvagedRecordType(row.first);
-        if (!type) continue;
-        if (*type == "ckey" || *type == "mkey") encrypted = true;
-        if (*type == "key" || *type == "wkey" || *type == "ckey" || *type == "mkey") database_keys = true;
-    }
-    if (!database_keys)
-    {
-        for (const CDBEnv::KeyValPair& row : salvagedData)
+        // Plain keys are read into a wallet of their own, which exists only to check them.
+        CWallet deciding;
+        LOCK(deciding.cs_wallet);
+
+        bool master_key = false;
+        bool plain = false;
+        bool crypted = false;
+        for (const bool database_only : {true, false})
         {
-            if (SalvagedRecordType(row.first) != std::optional<std::string>("mkey")) continue;
-            try {
-                CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
-                CMasterKey master_key;
-                value >> master_key;
-                encrypted = true;
-                break;
-            } catch (...) {
+            for (const CDBEnv::KeyValPair& row : salvagedData)
+            {
+                if (database_only && !from_database(row)) break;
+                const std::optional<std::string> type = SalvagedRecordType(row.first);
+                if (!type || (*type != "mkey" && *type != "ckey" && *type != "key" && *type != "wkey")) continue;
+
+                std::string error;
+                if (!ValidSalvagedRecord(*type, row, error)) continue;
+                if (*type == "mkey") {
+                    master_key = true;
+                } else if (*type == "ckey") {
+                    crypted = true;
+                } else if (!plain) {
+                    // The private key must belong to the public key. One sound plain key is enough.
+                    CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
+                    CDataStream ssValue(row.second, SER_DISK, CLIENT_VERSION);
+                    CWalletScanState scan;
+                    std::string read_type;
+                    if (ReadKeyValue(&deciding, ssKey, ssValue, scan, read_type, error)) plain = true;
+                }
             }
+            if (master_key || plain || crypted) break;
         }
+        encrypted = master_key || (!plain && crypted);
     }
 
     // The copies of each encrypted key that the salvage returned, those that pass the checks
@@ -1067,7 +1130,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 
     for (const CDBEnv::KeyValPair& row : salvagedData)
     {
-        if (SalvagedRecordType(row.first) != std::optional<std::string>("ckey")) continue;
+        if (!encrypted || SalvagedRecordType(row.first) != std::optional<std::string>("ckey")) continue;
 
         std::string error;
         if (!ValidSalvagedRecord("ckey", row, error)) continue;
@@ -1147,7 +1210,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     unsigned int keys_kept = 0;
 
     // What follows the type in the record key of a key that was written back. Key data is
-    // kept only for such a key.
+    // kept for such a key, and for a key made from an HD seed.
     std::set<std::vector<unsigned char>> kept_keys;
     std::vector<const CDBEnv::KeyValPair*> key_data;
 
@@ -1231,13 +1294,38 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             ++tally[*type].dropped;
             continue;
         }
+        if (!encrypted && (*type == "ckey" || *type == "mkey" || *type == "cseedphrase")) {
+            std::string what = "a master key record";
+            if (*type == "cseedphrase") {
+                what = "an encrypted seed phrase record";
+            } else if (*type == "ckey") {
+                what = "an encrypted key record of (unreadable)";
+                try {
+                    CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
+                    std::string read_type;
+                    CPubKey pubkey;
+                    key >> read_type >> pubkey;
+                    what = "an encrypted key record of " + EncodeDestination(pubkey.GetID());
+                } catch (...) {
+                }
+            }
+            LogPrintf("WARNING: CWalletDB::Recover: the wallet is not encrypted, and %s is left out. It is in %s.",
+                      what, newFilename);
+            ++tally[*type].dropped;
+            continue;
+        }
 
         CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
         CDataStream ssValue(row.second, SER_DISK, CLIENT_VERSION);
         string strType, strErr;
-        bool fReadOK = plain_key ? ReadKeyValue(&plain_keys, ssKey, ssValue, wss, strType, strErr)
-                                 : ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr);
-        if (fReadOK && !ValidSalvagedRecord(*type, row, strErr)) fReadOK = false;
+        // The checks come before the read. A record read into the wallets that check them stays
+        // there: a master key record that reads and is not whole would refuse a whole copy of
+        // itself, found later, as a second record of its id.
+        bool fReadOK = ValidSalvagedRecord(*type, row, strErr);
+        if (fReadOK) {
+            fReadOK = plain_key ? ReadKeyValue(&plain_keys, ssKey, ssValue, wss, strType, strErr)
+                                : ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr);
+        }
         if (!fReadOK)
         {
             LogPrintf("WARNING: CWalletDB::Recover leaving out a %s record: %s", *type, strErr);
@@ -1273,7 +1361,11 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 
     for (const CDBEnv::KeyValPair* row : key_data)
     {
-        if (!kept_keys.count(std::vector<unsigned char>(row->first.begin() + 1 + strlen("keymeta"), row->first.end()))) {
+        // The key data of a key made from an HD seed names the seed and the key's place under
+        // it, from which the key can be made again. It stays where the key's own record was
+        // lost.
+        if (!kept_keys.count(std::vector<unsigned char>(row->first.begin() + 1 + strlen("keymeta"), row->first.end()))
+            && !HDKeyData(*row)) {
             ++tally["keymeta"].dropped;
             continue;
         }
@@ -1281,7 +1373,9 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         CDataStream ssKey(row->first, SER_DISK, CLIENT_VERSION);
         CDataStream ssValue(row->second, SER_DISK, CLIENT_VERSION);
         string strType, strErr;
-        if (!ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr)) {
+        bool fReadOK = ValidSalvagedRecord("keymeta", *row, strErr);
+        if (fReadOK) fReadOK = ReadKeyValue(&others, ssKey, ssValue, wss, strType, strErr);
+        if (!fReadOK) {
             LogPrintf("WARNING: CWalletDB::Recover leaving out a keymeta record: %s", strErr);
             ++tally["keymeta"].failed;
             continue;
