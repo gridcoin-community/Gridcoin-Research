@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <set>
 #include <memory>
+#include <mutex>
 
 #ifdef DEBUG_LOCKCONTENTION
 void PrintLockContention(const char* pszName, const char* pszFile, int nLine)
@@ -175,7 +176,8 @@ static void potential_deadlock_detected(const LockPair& mismatch, const LockStac
     }
 }
 
-static void push_lock(void* c, const CLockLocation& locklocation)
+template <typename MutexType>
+static void push_lock(MutexType* c, const CLockLocation& locklocation)
 {
     LockData& lockdata = GetLockData();
     std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
@@ -236,14 +238,15 @@ void MarkGuiThread() { g_gui_thread = true; }
 bool IsGuiThread() { return g_gui_thread; }
 uint64_t GuiThreadCsMainReports() { return g_gui_thread_cs_main_reports; }
 
-void EnterCritical(const char* pszName, const char* pszFile, int nLine, void* cs, bool fTry, bool fOrderExempt)
+template <typename MutexType>
+void EnterCritical(const char* pszName, const char* pszFile, int nLine, MutexType* cs, bool fTry, bool fOrderExempt)
 {
     // The GUI never takes cs_main (doc/developer-notes.md, GUI). The lock is
     // identified by its address, not its stringified macro argument, so a lock
     // that merely has the same name is not matched and one reached through a
     // reference or another name is. The report is a log line and a count; it
     // never aborts and never throws, so the acquisition goes on as before.
-    if (g_gui_thread && cs == static_cast<void*>(&cs_main)) {
+    if (g_gui_thread && static_cast<void*>(cs) == static_cast<void*>(&cs_main)) {
         ++g_gui_thread_cs_main_reports;
         LogPrintf("GUI-THREAD-CS_MAIN: cs_main taken on the GUI thread at %s:%d%s",
                   pszFile, nLine, fTry ? " (try-lock)" : "");
@@ -251,6 +254,8 @@ void EnterCritical(const char* pszName, const char* pszFile, int nLine, void* cs
 
     push_lock(cs, CLockLocation(pszName, pszFile, nLine, fTry, fOrderExempt, util::ThreadGetInternalName()));
 }
+template void EnterCritical(const char*, const char*, int, std::mutex*, bool, bool);
+template void EnterCritical(const char*, const char*, int, std::recursive_mutex*, bool, bool);
 
 void CheckLastCritical(void* cs, std::string& lockname, const char* guardname, const char* file, int line)
 {
