@@ -334,8 +334,9 @@ public:
     //! Rebuilds a wallet file from what a salvage can read of it, record by record, each by
     //! the salvage class of its type. Both entries use it, -salvagewallet on a file that
     //! verifies and the recovery of a file that does not (\p damaged, which adds the aggressive
-    //! salvage). The file as it was becomes wallet.<time>.bak. False says that no key was
-    //! recovered and that the file is back under its name.
+    //! salvage). The file is read where it is, and only when the new file holds a key is the file
+    //! as it was renamed wallet.<time>.bak and the new one given its name. False says that no key
+    //! was recovered, or the new file could not take the name, and that the file keeps its name.
     static bool Recover(CDBEnv& dbenv, std::string filename, bool damaged);
 
     //! Recover() for a file that does not verify, in the form CDBEnv::Verify() calls.

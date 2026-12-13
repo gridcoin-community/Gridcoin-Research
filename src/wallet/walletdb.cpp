@@ -1117,31 +1117,21 @@ bool CWalletDB::RecoverDamaged(CDBEnv& dbenv, std::string filename)
 bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 {
     // Recovery procedure:
-    // move wallet.dat to wallet.timestamp.bak
-    // Call Salvage with fAggressive=true to
-    // get as much data as possible.
-    // Write the salvaged records back to wallet.dat by their salvage class.
+    // Salvage wallet.dat where it is, which reads it and changes nothing.
+    // Write the salvaged records by their salvage class to a new file of its own.
+    // Only when that file holds a key, move wallet.dat to wallet.timestamp.bak
+    // and give the new file its name, one rename after the other. Until then
+    // wallet.dat stays as it is under its name, whatever stops the salvage.
     // The missing best block record orders the rescan that finds
     // the transactions again and brings the kept ones up to date.
     int64_t now = GetTime();
     std::string newFilename = strprintf("wallet.%" PRId64 ".bak", now);
 
-    int result = dbenv.dbenv.dbrename(nullptr, filename.c_str(), nullptr,
-                                      newFilename.c_str(), DB_AUTO_COMMIT);
-    if (result == 0)
-        LogPrintf("Renamed %s to %s", filename, newFilename);
-    else
-    {
-        LogPrintf("Failed to rename %s to %s", filename, newFilename);
-        return false;
-    }
-
-    // The rename above, and the file built, the file removed and the rename back below, are in
-    // the environment's log. Nothing else checkpoints them when the start stops after the
-    // salvage, and the recovery at the next open of the environment replays them over the files
-    // as they are then: after a salvage that recovered no key, it gave an empty database under
-    // the wallet's name, and the start took it for a new wallet. A checkpoint when Recover()
-    // returns leaves nothing of the salvage for that recovery to replay.
+    // The file built and removed and the renames below are in the environment's log. Nothing
+    // else checkpoints them when the start stops after the salvage, and the recovery at the next
+    // open of the environment replays them over the files as they are then; that once gave an
+    // empty database under the wallet's name. A checkpoint when Recover() returns leaves nothing
+    // of the salvage for that recovery to replay.
     struct CheckpointOnExit
     {
         DbEnv& env;
@@ -1154,16 +1144,6 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
     } checkpoint{dbenv.dbenv};
 
-    // A salvage that recovers nothing must not leave the data directory without its wallet
-    // file. The next start would make a new, empty wallet there and say nothing of the one
-    // that was renamed aside.
-    const auto restore_name = [&]() {
-        if (dbenv.dbenv.dbrename(nullptr, newFilename.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) == 0)
-            LogPrintf("Renamed %s back to %s", newFilename, filename);
-        else
-            LogPrintf("Failed to rename %s back to %s", newFilename, filename);
-    };
-
     // The records the database holds come first. For a file that does not verify, or where that
     // salvage meets errors, an aggressive one adds to it, behind it, so that a record read from
     // the database itself wins over a copy of it found on some page. The plain salvage passes
@@ -1172,13 +1152,13 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // and pairs a key with data that is not its own, on a sound file too. An encrypted key with
     // another key's data cannot be told from a good one before the passphrase is known.
     std::vector<CDBEnv::KeyValPair> salvagedData;
-    const bool allOK = dbenv.Salvage(newFilename, false, salvagedData);
+    const bool allOK = dbenv.Salvage(filename, false, salvagedData);
     LogPrintf("Salvage found %" PRIszu " records%s", salvagedData.size(), allOK ? "" : ", and errors in the file");
     const size_t plain_records = salvagedData.size();
     if (damaged || !allOK)
     {
         std::vector<CDBEnv::KeyValPair> more;
-        dbenv.Salvage(newFilename, true, more);
+        dbenv.Salvage(filename, true, more);
         std::set<std::vector<unsigned char>> known;
         for (const CDBEnv::KeyValPair& row : salvagedData) known.insert(row.first);
         size_t new_keys = 0;
@@ -1191,8 +1171,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     }
     if (salvagedData.empty())
     {
-        LogPrintf("Salvage found no records in %s.", newFilename);
-        restore_name();
+        LogPrintf("Salvage found no records in %s. It keeps its name and is not changed.", filename);
         return false;
     }
 
@@ -1203,8 +1182,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     if (fs::exists(GetDataDir() / building)
         && dbenv.dbenv.dbremove(nullptr, building.c_str(), nullptr, DB_AUTO_COMMIT) != 0)
     {
-        LogPrintf("Cannot remove %s, left by an earlier salvage", building);
-        restore_name();
+        LogPrintf("Cannot remove %s, left by an earlier salvage. %s keeps its name and is not changed.", building,
+                  filename);
         return false;
     }
 
@@ -1218,8 +1197,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
                             0);
     if (ret != 0)
     {
-        LogPrintf("Cannot create database file %s", building);
-        restore_name();
+        LogPrintf("Cannot create database file %s. %s keeps its name and is not changed.", building, filename);
         return false;
     }
 
@@ -1353,8 +1331,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 
         if (differ) {
             LogPrintf("WARNING: CWalletDB::Recover: the salvage found %u different records for the encrypted key of %s. "
-                      "%s The others are in %s.",
-                      (unsigned int) copies.size(), EncodeDestination(pick->pubkey.GetID()), why, newFilename);
+                      "%s The others stay in the file as it was.",
+                      (unsigned int) copies.size(), EncodeDestination(pick->pubkey.GetID()), why);
         }
     }
 
@@ -1391,6 +1369,21 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     std::optional<int64_t> highest_order;
 
     DbTxn* ptxn = dbenv.TxnBegin();
+    if (!ptxn) {
+        LogPrintf("Cannot begin a transaction for %s. %s keeps its name and is not changed.", building, filename);
+        return false;
+    }
+
+    // A transaction that an exception leaves behind is ended, and the file built so far is not
+    // used: the wallet file keeps its name, and the next salvage removes it.
+    struct AbortUnlessCommitted
+    {
+        DbTxn*& txn;
+        ~AbortUnlessCommitted()
+        {
+            if (txn) txn->abort();
+        }
+    } abort_unless_committed{ptxn};
 
     const auto write_back = [&](const std::string& type, const CDBEnv::KeyValPair& row) {
         Dbt datKey(const_cast<unsigned char*>(row.first.data()), row.first.size());
@@ -1407,7 +1400,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             const auto first = written.find(row.first);
             if (first != written.end() && first->second != row.second) {
                 LogPrintf("WARNING: CWalletDB::Recover: the salvage found two different %s records under one key. "
-                          "The first is kept, and the other is in %s.", type, newFilename);
+                          "The first is kept, and the other stays in the file as it was.", type);
             }
         } else {
             ++tally[type].failed;
@@ -1458,7 +1451,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         const bool plain_key = (*type == "key" || *type == "wkey");
         if (encrypted && *type == "seedphrase") {
             LogPrintf("WARNING: CWalletDB::Recover: the wallet is encrypted, and a plain seed phrase record is left "
-                      "out. It is from before the encryption, and is in %s.", newFilename);
+                      "out. It is from before the encryption, and stays in the file as it was.");
             ++tally[*type].dropped;
             continue;
         }
@@ -1473,7 +1466,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             } catch (...) {
             }
             LogPrintf("WARNING: CWalletDB::Recover: the wallet is encrypted, and a plain key record of %s is left "
-                      "out. It is from before the encryption, and is in %s.", address, newFilename);
+                      "out. It is from before the encryption, and stays in the file as it was.", address);
             ++tally[*type].dropped;
             continue;
         }
@@ -1586,7 +1579,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
     }
 
-    ptxn->commit(0);
+    const int committed = ptxn->commit(0);
+    ptxn = nullptr;
     pdbCopy->close(0);
 
     for (const auto& [type, count] : tally) {
@@ -1595,19 +1589,29 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
                   type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated, count.not_held);
     }
 
-    if (keys_kept == 0)
+    if (keys_kept == 0 || committed != 0)
     {
-        LogPrintf("Salvage recovered no key from %s.", newFilename);
+        LogPrintf("Salvage recovered no key from %s%s. It keeps its name and is not changed.", filename,
+                  committed != 0 ? ", because the records could not be written" : "");
         if (dbenv.dbenv.dbremove(nullptr, building.c_str(), nullptr, DB_AUTO_COMMIT) != 0)
             LogPrintf("Failed to remove %s", building);
-        restore_name();
         return false;
     }
 
+    // The wallet file is set aside and the new one takes its name, one rename after the other.
+    if (dbenv.dbenv.dbrename(nullptr, filename.c_str(), nullptr, newFilename.c_str(), DB_AUTO_COMMIT) != 0)
+    {
+        LogPrintf("Failed to rename %s to %s. It keeps its name and is not changed, and the salvaged records are in "
+                  "%s.", filename, newFilename, building);
+        return false;
+    }
     if (dbenv.dbenv.dbrename(nullptr, building.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) != 0)
     {
         LogPrintf("Failed to rename %s to %s. The salvaged records are in %s.", building, filename, building);
-        restore_name();
+        if (dbenv.dbenv.dbrename(nullptr, newFilename.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) == 0)
+            LogPrintf("Renamed %s back to %s", newFilename, filename);
+        else
+            LogPrintf("Failed to rename %s back to %s", newFilename, filename);
         return false;
     }
 

@@ -230,8 +230,9 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         self.log.info("A salvage of it finds no key, says so and leaves the file for the next start")
         with open(wallet_file, "rb") as f:
             unreadable_keys = f.read()
-        with node.assert_debug_log(["Salvage recovered no key", ".bak back to wallet.dat"],
-                                   unexpected_msgs=["Failed to rename"], timeout=60):
+        # The salvage reads the file where it is, and renames nothing when it keeps no key.
+        with node.assert_debug_log(["Salvage recovered no key from wallet.dat. It keeps its name and is not changed."],
+                                   unexpected_msgs=["Renamed", "Failed to rename"], timeout=60):
             node.assert_start_raises_init_error(extra_args=self.extra_args[0] + ["-salvagewallet"],
                                                 expected_msg=message, match=ErrorMatch.FULL_TEXT)
         with open(wallet_file, "rb") as f:
