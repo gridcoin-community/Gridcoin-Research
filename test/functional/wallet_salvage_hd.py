@@ -123,6 +123,8 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         set_aside = node.getwalletinfo()["keys_set_aside"]
         assert_equal(len(set_aside), 2)
         assert unreadable in set_aside
+        # A key set aside is not lost, and neither is a seed, whose loss has a warning of its own.
+        assert "keys_lost" not in node.getwalletinfo()
         assert not node.validateaddress(unreadable)["ismine"]
         assert records_of(node, "defaultkey")[0][1] != unreadable_pubkey
         assert "Some wallet key records cannot be read" in node.getinfo()["errors"]
@@ -137,6 +139,8 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         # test starts from a wallet without them.
         node.walletrecord("erase", (b"\x03key" + unreadable_pubkey).hex())
         node.walletrecord("erase", foreign_record.hex())
+        # Without its record, the key's key data would name it among the keys the wallet lost.
+        node.walletrecord("erase", (b"\x07keymeta" + unreadable_pubkey).hex())
         # The start says so, on the console as on the screen.
         self.stop_node(0, expected_stderr="Gridcoin: Some key records of wallet.dat cannot be read. Their keys are "
                                           "set aside, and getwalletinfo lists their addresses. The other keys loaded.\n"

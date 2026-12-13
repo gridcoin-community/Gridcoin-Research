@@ -151,6 +151,8 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         node = self.nodes[0]
         assert_equal(node.getbalance(), balance)
         assert node.validateaddress(bad)["ismine"]
+        # The pool entry for a key that is not in the wallet names no lost key: no key data does.
+        assert "keys_lost" not in node.getwalletinfo()
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
         assert not node.validateaddress(bad)["ismine"]

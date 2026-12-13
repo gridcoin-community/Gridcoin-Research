@@ -269,6 +269,14 @@ static const RPCHelpMan getwalletinfo_help{
                 {
                     {RPCResult::Type::STR, "address", "The address of a key that is set aside."},
                 }},
+            {RPCResult::Type::ARR, "keys_lost", /*optional=*/true,
+                "Addresses of the keys the wallet knows of by their key data and holds no record of that it "
+                "can use, after a salvage or other damage lost their records. The wallet makes again the keys "
+                "of an HD seed it holds, at the start or at a full unlock; the others come back from a backup, "
+                "or by importprivkey.",
+                {
+                    {RPCResult::Type::STR, "address", "The address of a key that is lost."},
+                }},
             {RPCResult::Type::BOOL, "staking", "Whether the staking miner is currently active."},
             {RPCResult::Type::STR, "mining-error", "Most recent staking miner error, if any."},
         }},
@@ -318,6 +326,16 @@ UniValue getwalletinfo(const UniValue& params)
                 set_aside.push_back(EncodeDestination(pubkey.GetID()));
             }
             res.pushKV("keys_set_aside", set_aside);
+        }
+
+        // Keys the wallet knows of and holds no usable record of.
+        const std::vector<CKeyID> lost_keys = pwalletMain->LostKeys();
+        if (!lost_keys.empty()) {
+            UniValue lost(UniValue::VARR);
+            for (const CKeyID& id : lost_keys) {
+                lost.push_back(EncodeDestination(id));
+            }
+            res.pushKV("keys_lost", lost);
         }
     }
 

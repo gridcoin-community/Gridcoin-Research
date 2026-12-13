@@ -586,7 +586,7 @@ static const CRPCCommand vRPCCommands[] =
     { "gettransaction",          &gettransaction,          cat_wallet, &gettransaction_helpman, heritage_mixed, "b82e0de9cd38", access_read_only },
     { "abandontransaction",      &abandontransaction,      cat_wallet, &abandontransaction_helpman, heritage_mixed, "8a15aece8d9f", access_free },
     { "getunconfirmedbalance",   &getunconfirmedbalance,   cat_wallet, &getunconfirmedbalance_helpman, heritage_removed_upstream, "e169db2f48c0", access_read_only },
-    { "getwalletinfo",           &getwalletinfo,           cat_wallet, &getwalletinfo_helpman, heritage_mixed, "e3ea0016a490", access_read_only },
+    { "getwalletinfo",           &getwalletinfo,           cat_wallet, &getwalletinfo_helpman, heritage_mixed, "bbfadab0cdc0", access_read_only },
     { "importprivkey",           &importprivkey,           cat_wallet, &importprivkey_helpman, heritage_removed_upstream, "907321bb2292", access_elevate },
     { "importwallet",            &importwallet,            cat_wallet, &importwallet_helpman, heritage_removed_upstream, "eaad3c94f6a6", access_elevate },
     { "inspectwalletstate",      &inspectwalletstate,      cat_wallet, &inspectwalletstate_helpman, heritage_pure_gridcoin, "", access_read_only },

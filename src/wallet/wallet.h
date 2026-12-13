@@ -194,6 +194,10 @@ public:
 
     std::set<int64_t> setKeyPool GUARDED_BY(cs_wallet);
     std::map<CKeyID, CKeyMetadata> mapKeyMetadata GUARDED_BY(cs_wallet);
+    //! The keys that a key data record of the wallet file names, with a public key that is valid.
+    //! The load also gives key data in memory to a key pool entry without any; that does not
+    //! count here.
+    std::set<CKeyID> m_key_data_ids GUARDED_BY(cs_wallet);
 
 
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
@@ -1222,6 +1226,21 @@ public:
 
     //! The keys of key records the load could not read.
     std::vector<CPubKey> UnreadableKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! The keys the wallet knows of and holds no record of that it can use: keys that a key data
+    //! record of the file names, and that the wallet neither holds nor has set aside. An HD seed is
+    //! not among them. A salvage keeps the key data of the keys it could not keep, so that such a
+    //! key is named here until it is back, from its seed or by an import.
+    std::vector<CKeyID> LostKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Writes key data for a key that a record names and the wallet neither holds nor has set
+    //! aside, before that record goes, so that the wallet names the key among its lost keys. Does
+    //! nothing for a key that has key data already. Throws nothing.
+    void RememberLostKey(const CPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Logs each lost key and sets the standing warning that names them, when there are any, and
+    //! returns that warning.
+    std::optional<std::string> NoteLostKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! What RepairFromSeeds() made again.
     struct SeedRepair

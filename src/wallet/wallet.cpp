@@ -586,6 +586,7 @@ bool CWallet::LoadKeyMetadata(const CPubKey &pubkey, const CKeyMetadata &meta) E
         nTimeFirstKey = meta.nCreateTime;
 
     mapKeyMetadata[pubkey.GetID()] = meta;
+    if (pubkey.IsFullyValid()) m_key_data_ids.insert(pubkey.GetID());
     return true;
 }
 
@@ -1052,6 +1053,12 @@ CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet
         }
     } catch (const std::exception& e) {
         LogPrintf("WARNING: %s: no new HD seed: %s", __func__, e.what());
+    }
+
+    // The keys the wallet knows of and cannot use, once the repair has made again what it
+    // could. A staking-only unlock makes nothing again, and names nothing.
+    if (CanCreateKeys()) {
+        NoteLostKeys();
     }
 
     return outcome;
@@ -5947,6 +5954,65 @@ unsigned int CWallet::UnreadableKeyRecords() const
 std::vector<CPubKey> CWallet::UnreadableKeys() const
 {
     return {m_unreadable_keys.begin(), m_unreadable_keys.end()};
+}
+
+std::vector<CKeyID> CWallet::LostKeys() const
+{
+    std::set<CKeyID> unreadable;
+    for (const CPubKey& pubkey : m_unreadable_keys) {
+        unreadable.insert(pubkey.GetID());
+    }
+
+    std::vector<CKeyID> lost;
+    for (const CKeyID& id : m_key_data_ids) {
+        if (HaveKey(id) || IsUnopenedKey(id) || unreadable.count(id)) continue;
+        // A seed that is lost has a warning of its own, and nothing is paid to a seed.
+        const auto meta = mapKeyMetadata.find(id);
+        if (meta != mapKeyMetadata.end() && meta->second.hdKeypath == "m") continue;
+        lost.push_back(id);
+    }
+    return lost;
+}
+
+void CWallet::RememberLostKey(const CPubKey& pubkey)
+{
+    if (!pubkey.IsFullyValid()) return;
+    const CKeyID id = pubkey.GetID();
+    if (HaveKey(id) || IsUnopenedKey(id) || m_unreadable_keys.count(pubkey) || m_key_data_ids.count(id)) return;
+
+    // When it was made is not known, and the start of the chain stands for it, as for an imported
+    // key.
+    CKeyMetadata& meta = mapKeyMetadata[id];
+    if (!meta.nCreateTime) meta.nCreateTime = 1;
+    try {
+        if (fFileBacked && !CWalletDB(strWalletFile).WriteKeyMetadata(pubkey, meta)) {
+            LogPrintf("WARNING: %s: the key data of %s, which the wallet does not hold, could not be written",
+                      __func__, EncodeDestination(id));
+            return;
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: %s", __func__, e.what());
+        return;
+    }
+    m_key_data_ids.insert(id);
+    LogPrintf("%s: the wallet does not hold the key of %s, which a record names, and keeps key data for it so "
+              "that it names the key among its lost keys", __func__, EncodeDestination(id));
+}
+
+std::optional<std::string> CWallet::NoteLostKeys()
+{
+    const std::vector<CKeyID> lost = LostKeys();
+    if (lost.empty()) return std::nullopt;
+
+    for (const CKeyID& id : lost) {
+        LogPrintf("WARNING: %s: the wallet knows of the key of %s and holds no record of it that it can use",
+                  __func__, EncodeDestination(id));
+    }
+    const std::string warning = _("Some wallet keys are lost: the wallet file holds no record of them that it can "
+                                  "use. getwalletinfo lists their addresses under keys_lost. A backup, or the file "
+                                  "as it was before a salvage, may hold them.");
+    AddMiscWarning(warning);
+    return warning;
 }
 
 namespace {

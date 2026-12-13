@@ -2491,6 +2491,10 @@ bool AppInit2(ThreadHandlerPtr threads)
           "from a backup, or move the file away to start with a new wallet."),
         walletFileName.string());
 
+    // Whether this start salvaged the wallet file. The keys a salvage could not keep are said
+    // at the start that salvaged, and stand as a warning from then on.
+    bool salvaged = false;
+
     // A regtest wallet in memory reads no file. A wallet file in its data directory, from a run
     // with -diskwallet, is left alone: the in-memory environment would look for its name in
     // the working directory.
@@ -2513,6 +2517,7 @@ bool AppInit2(ThreadHandlerPtr threads)
                                      " your balance or transactions are incorrect you should"
                                      " restore from a backup."), fsbridge::LongPathString(datadir));
             InitWarning(msg);
+            salvaged = true;
         }
         else if (gArgs.GetBoolArg("-salvagewallet"))
         {
@@ -2520,6 +2525,7 @@ bool AppInit2(ThreadHandlerPtr threads)
             // salvaged just now.
             if (!CWalletDB::Recover(bitdb, walletFileName.string(), /*damaged=*/false))
                 return InitError(wallet_unreadable);
+            salvaged = true;
         }
     }
 
@@ -2935,6 +2941,23 @@ bool AppInit2(ThreadHandlerPtr threads)
             // encrypted one is locked here, and gets it at its first full unlock.
             if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
                 InitWarning(*warning);
+            }
+
+            // A default key that the wallet does not hold is replaced below, and its record is
+            // the last that names it. The wallet keeps key data for it first.
+            if (pwalletMain->vchDefaultKey.IsValid()) {
+                pwalletMain->RememberLostKey(pwalletMain->vchDefaultKey);
+            }
+
+            // The keys the wallet knows of and cannot use, once the repair of an unencrypted
+            // wallet has made again what it could. The warning stands while there are any; the
+            // start that salvaged the file says it on the console and the screen as well. An
+            // encrypted wallet names them at a full unlock, after its own repair.
+            if (!pwalletMain->IsCrypted()) {
+                const std::optional<std::string> warning = pwalletMain->NoteLostKeys();
+                if (warning && salvaged) {
+                    InitWarning(*warning);
+                }
             }
         }
 

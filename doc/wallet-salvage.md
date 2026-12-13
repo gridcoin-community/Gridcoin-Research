@@ -39,7 +39,7 @@ Every record type has one of three classes:
 
 | Class | Records | What the salvage does |
 |---|---|---|
-| Kept | keys, the master key record, the HD chain, the seed phrase record, key data of kept keys and of every key made from an HD seed, redeem scripts, address labels, the wallet version, the wallet id | Written back if it reads and passes its checks |
+| Kept | keys, the master key record, the HD chain, the seed phrase record, key data of every key but a lost one that the key pool had not handed out, redeem scripts, address labels, the wallet version, the wallet id | Written back if it reads and passes its checks |
 | Kept as the database holds them | transactions, accounts and account entries, the order counter | Written back only from the records the database holds, never from the aggressive salvage; the order counter follows every kept transaction |
 | Made again | the default key, the key pool, the best block records, the client version, the backup time, attributes | Left out; the node makes them again |
 
@@ -61,11 +61,14 @@ alone. A record under such a key and more bytes is left out, since the load woul
 record it names. An encrypted key must hold 48 bytes, what a key's 32 encrypt to. A master key
 record must be of a method the wallet knows, of one round or more, with the salt size every wallet
 writes and a master key of 48 bytes. A seed phrase record must hold a phrase of 33 bytes, or 48
-encrypted. The key data of a key made from an HD seed is kept even where the key's own record is
-lost: it names the seed and the key's place under it, from which the key is made again.
+encrypted. The key data of a key is kept even where the key's own record is lost: the key data of
+a key made from an HD seed names the seed and the key's place under it, from which the key is
+made again, and the key data of any key lets the wallet name a key it lost (see below). The key
+data of a lost key that the key pool had not handed out goes: nothing was paid to it.
 
 The debug log has a count by record type, and names every key whose record holds another key's
-data, every record left out, and a seed of the HD chain that the salvage could not keep.
+data, every record left out, every key the salvage could not keep, and a seed of the HD chain that
+the salvage could not keep.
 
 ## Keys the wallet cannot use
 
@@ -91,6 +94,19 @@ key and not the wallet.
   by the seed phrase. `restoreseedphrase` makes the phrase's seed the wallet's seed again.
 - **Keys no seed covers.** An imported key, or a key from before the wallet was HD, cannot be made
   again. Importing its secret with `importprivkey` replaces its record, and the key is back.
+- **Lost.** A key the wallet knows of and holds no record of that it can use: its record was on a
+  page that could not be read, or the salvage could not keep it. The wallet knows of a key by a key
+  data record of its file. A salvage keeps the key data of every key it could not keep, and writes
+  key data for one that only the default key or an account names, as the database holds them, so
+  that the wallet goes on naming it. A start that finds a default key it does not hold writes key
+  data for it before another key takes its place. A key that the key pool had not handed out is not
+  named: nothing was paid to it. What the wallet cannot make again from a seed it holds,
+  `getwalletinfo` lists under `keys_lost` and the debug log names. A standing warning says that
+  keys are lost while there are any, from the start of an unencrypted wallet and from a full unlock
+  of an encrypted one; the start that salvaged the file says it on the console and the screen as
+  well. A key that comes back, by `importprivkey` or from its seed, leaves the list; the warning
+  stays until the next start. An HD seed is not listed: a lost seed has a warning of its own, and
+  nothing is paid to it.
 - **Encrypting.** `encryptwallet` refuses while key records cannot be read: the encryption
   encrypts the keys the wallet holds, and would leave those records in the file unencrypted.
   Salvage the wallet or restore it from a backup first.
@@ -118,6 +134,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 | `Some key records of wallet.dat cannot be read.` | The load set some keys aside; the others loaded | `getwalletinfo` lists them. An HD key is made again from its seed |
 | `Some wallet keys do not open with the passphrase and are set aside.` | The unlock set some keys aside; the others opened | As above |
 | `Keys were made again from the HD seed. Restart the wallet: ...` | An unlock made keys again that may have been paid while the wallet did not hold them | Restart the wallet. The next start scans the chain, and the balance is complete after it |
+| `Some wallet keys are lost: the wallet file holds no record of them that it can use.` | The wallet knows of keys whose records are gone and that no seed it holds makes again | `getwalletinfo` lists them under `keys_lost`. Import each from a backup, or from the file as it was before a salvage, with `importprivkey` |
 | `The wallet does not hold its HD seed ... and has a new one.` | The seed was lost and could not be made again | Keep the seed phrase; run `restoreseedphrase` to use its seed again |
 | `wallet.dat holds encrypted keys and no master key record, so no passphrase can open them.` | The record that the passphrase opens is lost | Restore from a backup. Every unlock says the same |
 

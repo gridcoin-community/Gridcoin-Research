@@ -678,7 +678,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
            wss.nKeys, wss.nCKeys, wss.nKeyMeta, wss.nKeys + wss.nCKeys);
 
     // nTimeFirstKey is only reliable if every key the wallet holds has metadata. The key data of
-    // a key it does not hold, which a salvage keeps for a key made from an HD seed, does not
+    // a key it does not hold, which a salvage keeps for every key it could not keep, does not
     // make up for a key without any.
     std::set<CKeyID> held;
     pwallet->GetKeys(held);
@@ -1078,19 +1078,6 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
     return true;
 }
 
-//! Whether a key data record is that of a key made from an HD seed: one that names its seed.
-bool HDKeyData(const CDBEnv::KeyValPair& row)
-{
-    try {
-        CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
-        CKeyMetadata meta;
-        value >> meta;
-        return !meta.hdMasterKeyID.IsNull();
-    } catch (...) {
-        return false;
-    }
-}
-
 //! The position of a kept transaction or account entry in the wallet's order, or nothing if it
 //! has none.
 std::optional<int64_t> SalvagedOrderPosition(const std::string& type, const CDBEnv::KeyValPair& row)
@@ -1369,12 +1356,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     std::map<std::string, SalvageTally> tally;
     unsigned int keys_kept = 0;
 
-    // What follows the type in the record key of a key that was written back. Key data is
-    // kept for such a key, and for a key made from an HD seed.
-    std::set<std::vector<unsigned char>> kept_keys;
-
-    // The ids of the keys written back, to see whether the seed of the HD chain written back is
-    // among them.
+    // The ids of the keys written back: a key the records name and that is not among them is
+    // lost, and the seed of the HD chain written back should be among them.
     std::set<CKeyID> kept_ids;
     CKeyID chain_seed;
     std::vector<const CDBEnv::KeyValPair*> key_data;
@@ -1508,8 +1491,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
                 } catch (...) {
                 }
             }
-            LogPrintf("WARNING: CWalletDB::Recover: the wallet is not encrypted, and %s is left out. It is in %s.",
-                      what, newFilename);
+            LogPrintf("WARNING: CWalletDB::Recover: the wallet is not encrypted, and %s is left out. It stays in the "
+                      "file as it was.", what);
             ++tally[*type].dropped;
             continue;
         }
@@ -1552,7 +1535,6 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 
         if (plain_key || *type == "ckey") {
             ++keys_kept;
-            kept_keys.insert(std::vector<unsigned char>(row.first.begin() + 1 + type->size(), row.first.end()));
             try {
                 CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
                 std::string read_type;
@@ -1582,17 +1564,29 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
     }
 
+    // The keys that the key pool had not handed out, as the database holds its entries. Nothing
+    // was paid to such a key, so one that the salvage could not keep is not named as lost.
+    std::set<CKeyID> in_pool;
+    for (const CDBEnv::KeyValPair& row : salvagedData)
+    {
+        if (!from_database(row)) break;
+        if (SalvagedRecordType(row.first) != std::optional<std::string>("pool")) continue;
+        try {
+            CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+            CKeyPool entry;
+            value >> entry;
+            if (entry.vchPubKey.IsFullyValid()) in_pool.insert(entry.vchPubKey.GetID());
+        } catch (...) {
+        }
+    }
+
+    // The key data of every key is kept, also where the key's own record was lost: the key data
+    // of a key made from an HD seed names the seed and the key's place under it, from which the
+    // key is made again, and the key data of any key lets the wallet go on naming a key it lost.
+    // The key data of a lost key that the key pool had not handed out goes.
+    std::set<CKeyID> key_data_written;
     for (const CDBEnv::KeyValPair* row : key_data)
     {
-        // The key data of a key made from an HD seed names the seed and the key's place under
-        // it, from which the key can be made again. It stays where the key's own record was
-        // lost.
-        if (!kept_keys.count(std::vector<unsigned char>(row->first.begin() + 1 + strlen("keymeta"), row->first.end()))
-            && !HDKeyData(*row)) {
-            ++tally["keymeta"].dropped;
-            continue;
-        }
-
         CDataStream ssKey(row->first, SER_DISK, CLIENT_VERSION);
         CDataStream ssValue(row->second, SER_DISK, CLIENT_VERSION);
         string strType, strErr;
@@ -1603,7 +1597,89 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             ++tally["keymeta"].failed;
             continue;
         }
-        write_back("keymeta", *row);
+        // The check above read the public key.
+        CDataStream key(row->first, SER_DISK, CLIENT_VERSION);
+        std::string read_type;
+        CPubKey pubkey;
+        key >> read_type >> pubkey;
+        if (in_pool.count(pubkey.GetID()) && !kept_ids.count(pubkey.GetID())) {
+            ++tally["keymeta"].dropped;
+            continue;
+        }
+        if (write_back("keymeta", *row)) {
+            key_data_written.insert(pubkey.GetID());
+        }
+    }
+
+    // The keys that the salvaged records name: a key record or key data names its key in its
+    // record key, from either salvage. The default key and an account name a key in their data,
+    // and only the records the database holds are read for them: the aggressive salvage can pair
+    // a record key with the data of another record.
+    std::map<CKeyID, CPubKey> named;
+    for (const CDBEnv::KeyValPair& row : salvagedData)
+    {
+        const std::optional<std::string> type = SalvagedRecordType(row.first);
+        if (!type) continue;
+        try {
+            CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
+            CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+            std::string read_type;
+            key >> read_type;
+            CPubKey pubkey;
+            if (*type == "key" || *type == "wkey" || *type == "ckey" || *type == "keymeta") {
+                key >> pubkey;
+            } else if (!from_database(row)) {
+                continue;
+            } else if (*type == "defaultkey") {
+                value >> pubkey;
+            } else if (*type == "acc") {
+                CAccount account;
+                value >> account;
+                pubkey = account.vchPubKey;
+            } else {
+                continue;
+            }
+            if (!pubkey.IsFullyValid()) continue;
+            named.emplace(pubkey.GetID(), pubkey);
+        } catch (...) {
+        }
+    }
+
+    // A key named and not kept is lost. Its key data stays, so that the wallet names it among
+    // the keys it lost until the key is back; a key the records give no key data gets some. When
+    // it was made is then not known, and the start of the chain stands for it, as for an
+    // imported key. A key that the key pool had not handed out is not named, and neither is the
+    // seed of the HD chain, which has a message of its own below.
+    unsigned int keys_lost = 0;
+    unsigned int pool_keys_lost = 0;
+    for (const auto& [id, pubkey] : named)
+    {
+        if (kept_ids.count(id) || id == chain_seed) continue;
+        if (in_pool.count(id)) {
+            ++pool_keys_lost;
+            continue;
+        }
+        ++keys_lost;
+        if (!key_data_written.count(id)) {
+            const CKeyMetadata meta(1);
+            CDataStream key(SER_DISK, CLIENT_VERSION);
+            CDataStream value(SER_DISK, CLIENT_VERSION);
+            key << std::string("keymeta") << pubkey;
+            value << meta;
+            write_back("keymeta", CDBEnv::KeyValPair{
+                std::vector<unsigned char>{UCharCast(key.data()), UCharCast(key.data()) + key.size()},
+                std::vector<unsigned char>{UCharCast(value.data()), UCharCast(value.data()) + value.size()}});
+        }
+        LogPrintf("WARNING: CWalletDB::Recover: the salvage could not keep the key of %s. Its key data stays.",
+                  EncodeDestination(id));
+    }
+    if (keys_lost > 0) {
+        LogPrintf("Salvage: %u keys could not be kept. The file as it was holds what is left of their records.",
+                  keys_lost);
+    }
+    if (pool_keys_lost > 0) {
+        LogPrintf("Salvage: %u keys that the key pool had not handed out could not be kept. Nothing was paid to "
+                  "them, and the wallet does not name them.", pool_keys_lost);
     }
 
     // The HD chain names the seed that new keys come from. A salvage that could not keep that
