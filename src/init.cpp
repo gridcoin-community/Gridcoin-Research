@@ -2904,6 +2904,17 @@ bool AppInit2(ThreadHandlerPtr threads)
                 CWallet::AddMiscWarning(no_master_key);
             }
 
+            // The keys of an unencrypted wallet are open here, and what can be made again from its
+            // seeds is made now: a key whose record could not be read, a child the file lost, and
+            // a lost seed from the seed phrase record. An encrypted one does this at its first
+            // full unlock. A child added back may have been paid, so the start scans the chain.
+            if (!pwalletMain->IsCrypted()) {
+                const CWallet::SeedRepair repair = pwalletMain->RepairFromSeeds();
+                if (!repair.added.empty()) {
+                    gArgs.SoftSetBoolArg("-rescan", true);
+                }
+            }
+
             // A salvage that could not read the record of the HD seed leaves a wallet that cannot
             // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
             // encrypted one is locked here, and gets it at its first full unlock.

@@ -1199,6 +1199,25 @@ public:
     //! The keys of key records the load could not read.
     std::vector<CPubKey> UnreadableKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    //! What RepairFromSeeds() made again.
+    struct SeedRepair
+    {
+        //! Keys whose records did not open or could not be read, made again from their seed.
+        std::vector<CPubKey> repaired;
+        //! Children of a seed that the file had lost, below the last child the wallet knew of.
+        std::vector<CPubKey> added;
+        //! The seed of the seed phrase record, made again from that record because its own record was
+        //! lost or set aside.
+        std::optional<CKeyID> seed_from_phrase;
+    };
+
+    //! Makes keys again from the HD seeds the wallet holds: the keys whose records do not open or
+    //! cannot be read, and the children of a seed that the file lost, below the last child it knew
+    //! of. A seed whose own record is lost or set aside is made again from the seed phrase record,
+    //! when the phrase has no password of its own. Does nothing unless the wallet may make keys
+    //! (CanCreateKeys()). Writes what it makes. Throws nothing.
+    SeedRepair RepairFromSeeds() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     //! Gives the wallet a new HD seed when it does not hold the one its HD chain names and may
     //! make keys. Returns the warning to show when it did.
     std::optional<std::string> ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -1210,14 +1229,17 @@ public:
         std::vector<CTxDestination> set_aside;
         //! The key that took the place of a default key set aside.
         std::optional<CPubKey> new_default_key;
+        //! What RepairFromSeeds() made again.
+        SeedRepair repair;
     };
 
-    //! The work after an unlock: notes the keys it set aside and replaces a seed the wallet
-    //! does not hold. It runs in the hold of cs_wallet that made the unlock, also where that
-    //! unlock was ended at once for its relock: the keys stay set aside on the locked wallet.
-    //! A caller between the two would find a key pool entry of a key the wallet no longer holds
-    //! and pass over it, and the entry's record would stay in the file. The seed is replaced
-    //! only where the wallet may make keys. Throws nothing.
+    //! The work after an unlock: makes keys again from the HD seeds the wallet holds, notes the
+    //! keys it set aside and replaces a seed the wallet does not hold. It runs in the hold of
+    //! cs_wallet that made the unlock, also where that unlock was ended at once for its relock:
+    //! the keys stay set aside on the locked wallet. A caller between the two would find a key
+    //! pool entry of a key the wallet no longer holds and pass over it, and the entry's record
+    //! would stay in the file. Keys are made again, and the seed replaced, only where the wallet
+    //! may make keys. Throws nothing.
     UnlockOutcome AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Tells the address book and coin control what AfterUnlock() changed, after the hold of

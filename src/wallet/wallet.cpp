@@ -427,6 +427,22 @@ const CTxDestination CWallet::MasterAddress(int height)
     return CPubKey(Params().MasterKey(height)).GetID();
 }
 
+//! The extended key at m/0'/0' of an HD seed. Its hardened children m/0'/0'/<n>' are the keys of
+//! the seed: GenerateNewKey() derives new ones from it, and RepairFromSeeds() makes lost ones again.
+static CExtKey HDExternalChain(const CKey& seed)
+{
+    CExtKey master;
+    CExtKey account;
+    CExtKey chain;
+
+    master.SetSeed(seed);
+    // Hardened derivation: child numbers from BIP32_HARDENED_KEY_LIMIT up.
+    master.Derive(account, BIP32_HARDENED_KEY_LIMIT);
+    account.Derive(chain, BIP32_HARDENED_KEY_LIMIT);
+
+    return chain;
+}
+
 CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 {
     // Every caller asks CanCreateKeys() first and fails cleanly when it is
@@ -453,23 +469,14 @@ CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     if (IsHDEnabled()) {
         // for now we use a fixed keypath scheme of m/0'/0'/k
         CKey key;                      //master key seed (256bit)
-        CExtKey masterKey;             //hd master key
-        CExtKey accountKey;            //key at m/0'
-        CExtKey externalChainChildKey; //key at m/0'/0'
         CExtKey childKey;              //key at m/0'/0'/<n>'
 
         // try to get the master key
         if (!GetKey(hdChain.masterKeyID, key))
             throw std::runtime_error("CWallet::GenerateNewKey(): Master key not found");
 
-        masterKey.SetSeed(key);
-
-        // derive m/0'
-        // use hardened derivation (child keys >= 0x80000000 are hardened after bip32)
-        masterKey.Derive(accountKey, BIP32_HARDENED_KEY_LIMIT);
-
         // derive m/0'/0'
-        accountKey.Derive(externalChainChildKey, BIP32_HARDENED_KEY_LIMIT);
+        const CExtKey externalChainChildKey = HDExternalChain(key);
 
         // derive child key at next index, skip keys already known to the wallet
         do
@@ -515,8 +522,16 @@ bool CWallet::AddKey(const CKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
         return false;
     if (!fFileBacked)
         return true;
-    if (!IsCrypted())
-        return CWalletDB(strWalletFile).WriteKey(pubkey, key.GetPrivKey(), mapKeyMetadata[pubkey.GetID()]);
+    if (!IsCrypted()) {
+        // The record of a key the load could not read is replaced by the key added now.
+        const bool replaces = m_unreadable_keys.erase(pubkey) > 0;
+        if (replaces) {
+            LogPrintf("%s: the record of %s, which could not be read, is replaced by the key added now", __func__,
+                      EncodeDestination(pubkey.GetID()));
+            MarkDirty();
+        }
+        return CWalletDB(strWalletFile).WriteKey(pubkey, key.GetPrivKey(), mapKeyMetadata[pubkey.GetID()], replaces);
+    }
     return true;
 }
 
@@ -540,8 +555,16 @@ bool CWallet::AddCryptedKey(const CPubKey &vchPubKey, const vector<unsigned char
             // What was paid to it is the wallet's again.
             MarkDirty();
         }
+
+        // So is the record of a key the load could not read.
+        const bool replaces_unreadable = m_unreadable_keys.erase(vchPubKey) > 0;
+        if (replaces_unreadable) {
+            LogPrintf("%s: the record of %s, which could not be read, is replaced by the key added now", __func__,
+                      EncodeDestination(vchPubKey.GetID()));
+            MarkDirty();
+        }
         return CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()],
-                                                        replaces);
+                                                        replaces || replaces_unreadable);
     }
     return false;
 }
@@ -996,6 +1019,10 @@ CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet
 {
     UnlockOutcome outcome;
 
+    // Keys are made again from their seeds before the keys that do not open are noted, so
+    // that a key made again is not reported as set aside. It needs a full unlock.
+    outcome.repair = RepairFromSeeds();
+
     outcome.set_aside = NoteUnopenedKeys(outcome.new_default_key);
 
     // An encrypted wallet learns only now whether it holds the seed its HD chain names.
@@ -1012,20 +1039,28 @@ CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet
 
 void CWallet::NotifyUnlockOutcome(const UnlockOutcome& outcome)
 {
-    // A key that is set aside is not the wallet's own any more, and an address book row for
-    // it says so.
+    // A key that is set aside is not the wallet's own any more, and a key made again from its
+    // seed is, and an address book row for either says so.
     try {
-        for (const CTxDestination& address : outcome.set_aside) {
+        const auto notify = [this](const CTxDestination& address, bool mine) {
             std::string name;
             std::string purpose;
             {
                 LOCK(cs_wallet);
                 const auto entry = mapAddressBook.find(address);
-                if (entry == mapAddressBook.end()) continue;
+                if (entry == mapAddressBook.end()) return;
                 name = entry->second.name;
                 purpose = entry->second.purpose;
             }
-            NotifyAddressBookChanged(this, address, name, false, purpose, CT_UPDATED);
+            NotifyAddressBookChanged(this, address, name, mine, purpose, CT_UPDATED);
+        };
+        for (const CTxDestination& address : outcome.set_aside) {
+            notify(address, false);
+        }
+        for (const std::vector<CPubKey>* made : {&outcome.repair.repaired, &outcome.repair.added}) {
+            for (const CPubKey& pubkey : *made) {
+                notify(pubkey.GetID(), true);
+            }
         }
 
         if (outcome.new_default_key) {
@@ -5846,6 +5881,161 @@ void CWallet::LoadUnreadableKey(const CPubKey& pubkey)
 std::vector<CPubKey> CWallet::UnreadableKeys() const
 {
     return {m_unreadable_keys.begin(), m_unreadable_keys.end()};
+}
+
+namespace {
+//! The child number n in the HD path m/0'/0'/<n>' of a key, or nothing for another path.
+std::optional<uint32_t> HDChildNumber(const std::string& path)
+{
+    static const std::string prefix = "m/0'/0'/";
+    if (path.size() < prefix.size() + 2 || path.compare(0, prefix.size(), prefix) != 0 || path.back() != '\'') {
+        return std::nullopt;
+    }
+
+    uint32_t number;
+    if (!ParseUInt32(path.substr(prefix.size(), path.size() - prefix.size() - 1), &number)
+        || number >= BIP32_HARDENED_KEY_LIMIT) {
+        return std::nullopt;
+    }
+
+    return number;
+}
+} // namespace
+
+CWallet::SeedRepair CWallet::RepairFromSeeds()
+{
+    SeedRepair repair;
+
+    try {
+        if (!CanCreateKeys()) {
+            return repair;
+        }
+
+        // The keys that are set aside: their records do not open, or the load could not read them.
+        std::set<CKeyID> set_aside;
+        for (const CPubKey& pubkey : UnopenedKeys()) {
+            set_aside.insert(pubkey.GetID());
+        }
+        for (const CPubKey& pubkey : m_unreadable_keys) {
+            set_aside.insert(pubkey.GetID());
+        }
+
+        // The seed of the seed phrase record, when its own record is lost or set aside. The record
+        // holds the phrase enciphered under the phrase's own password, so only a phrase made
+        // without one opens here.
+        CKeyingMaterial blob;
+        if (!m_seed_phrase_data.IsNull() && !HaveKey(m_seed_phrase_data.masterKeyID) && GetSeedPhraseBlob(blob)) {
+            CKey seed;
+            const SecureString phrase = GRC::Mnemonics::EncodeSeedPhrase(MakeByteSpan(blob));
+            if (GRC::Mnemonics::ParseSeedPhrase(phrase, SecureString(), seed)
+                && seed.GetPubKey().GetID() == m_seed_phrase_data.masterKeyID) {
+                CKeyMetadata meta(m_seed_phrase_data.nBirthday);
+                meta.hdKeypath = "m";
+                meta.hdMasterKeyID = m_seed_phrase_data.masterKeyID;
+                mapKeyMetadata[m_seed_phrase_data.masterKeyID] = meta;
+                if (AddKey(seed)) {
+                    repair.seed_from_phrase = m_seed_phrase_data.masterKeyID;
+                    set_aside.erase(m_seed_phrase_data.masterKeyID);
+                    LogPrintf("%s: the HD seed %s is made again from the seed phrase record", __func__,
+                              m_seed_phrase_data.masterKeyID.GetHex());
+                }
+            }
+        }
+
+        // The seeds, and how many children of each the wallet knew of: the highest child number in
+        // the key data, and the HD chain's counter for its seed. A seed's key data gives the time
+        // it was made, which no child of it can predate.
+        std::map<CKeyID, uint32_t> known;
+        std::map<CKeyID, uint32_t> held;
+        std::map<CKeyID, int64_t> seed_time;
+        for (const auto& [id, meta] : mapKeyMetadata) {
+            if (meta.hdMasterKeyID.IsNull()) continue;
+            if (meta.hdKeypath == "m") {
+                known.emplace(meta.hdMasterKeyID, 0);
+                seed_time[meta.hdMasterKeyID] = meta.nCreateTime;
+            } else if (const std::optional<uint32_t> number = HDChildNumber(meta.hdKeypath)) {
+                uint32_t& count = known[meta.hdMasterKeyID];
+                count = std::max(count, *number + 1);
+                if (HaveKey(id)) ++held[meta.hdMasterKeyID];
+            }
+        }
+        if (IsHDEnabled()) {
+            uint32_t& count = known[hdChain.masterKeyID];
+            count = std::max(count, hdChain.nExternalChainCounter);
+        }
+
+        // The walk goes on past the last child it finds by as many keys as the key pool holds.
+        const unsigned int default_pool = IsHDEnabled() ? DEFAULT_KEYPOOL_SIZE : DEFAULT_KEYPOOL_SIZE_PRE_HD;
+        const uint32_t look_ahead = std::clamp<int64_t>(gArgs.GetArg("-keypool", default_pool), 1, 10000);
+
+        CWalletDB walletdb(strWalletFile);
+
+        for (const auto& [seed_id, count] : known) {
+            // A seed is walked only where something of it is missing: a key is set aside, or the
+            // wallet does not hold a child below the last one it knew of.
+            if (set_aside.empty() && held[seed_id] >= count) continue;
+
+            CKey seed;
+            if (!GetKey(seed_id, seed)) continue;
+            const CExtKey chain = HDExternalChain(seed);
+
+            std::optional<uint32_t> last_found;
+            uint32_t end = count + look_ahead;
+            for (uint32_t number = 0; number < end && number < BIP32_HARDENED_KEY_LIMIT; ++number) {
+                CExtKey child;
+                if (!chain.Derive(child, number | BIP32_HARDENED_KEY_LIMIT)) continue;
+
+                const CPubKey pubkey = child.key.GetPubKey();
+                const CKeyID id = pubkey.GetID();
+                const bool aside = set_aside.count(id) > 0;
+                const bool have = !aside && HaveKey(id);
+
+                // A child the wallet never made, beyond the last one it knew of.
+                if (!aside && !have && number >= count) continue;
+
+                // A child found beyond the last one known moves the end of the walk with it.
+                last_found = number;
+                if (number >= count) end = std::max(end, number + 1 + look_ahead);
+
+                const std::string path = strprintf("m/0'/0'/%u'", number);
+                CKeyMetadata& meta = mapKeyMetadata[id];
+                const bool described = meta.hdMasterKeyID == seed_id && meta.hdKeypath == path;
+                if (!described) {
+                    meta.hdKeypath = path;
+                    meta.hdMasterKeyID = seed_id;
+                    if (!meta.nCreateTime) meta.nCreateTime = seed_time[seed_id];
+                }
+
+                if (have) {
+                    if (!described) walletdb.WriteKeyMetadata(pubkey, meta);
+                    continue;
+                }
+
+                if (!AddKey(child.key)) {
+                    LogPrintf("WARNING: %s: the key of %s, made again from the HD seed %s, could not be added",
+                              __func__, EncodeDestination(id), seed_id.GetHex());
+                    continue;
+                }
+
+                (aside ? repair.repaired : repair.added).push_back(pubkey);
+                LogPrintf("%s: the key of %s is made again from the HD seed %s at %s, %s", __func__,
+                          EncodeDestination(id), seed_id.GetHex(), path,
+                          aside ? "and replaces the record that was set aside" : "where the file had lost it");
+            }
+
+            // The HD chain's counter follows the last child found, so that a new key is not one the
+            // wallet already has.
+            if (IsHDEnabled() && seed_id == hdChain.masterKeyID && last_found
+                && *last_found + 1 > hdChain.nExternalChainCounter) {
+                hdChain.nExternalChainCounter = *last_found + 1;
+                walletdb.WriteHDChain(hdChain);
+            }
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: %s", __func__, e.what());
+    }
+
+    return repair;
 }
 
 std::optional<std::string> CWallet::ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)

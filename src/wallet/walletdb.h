@@ -184,14 +184,22 @@ public:
         return Erase(std::make_pair(std::string("tx"), hash));
     }
 
-    bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta)
+    //! \p overwrite replaces a record the key already has, for a key whose record could not be read.
+    bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta,
+                  bool overwrite = false)
     {
         nWalletDBUpdated++;
 
         if(!Write(std::make_pair(std::string("keymeta"), vchPubKey), keyMeta))
             return false;
 
-        return Write(std::make_pair(std::string("key"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchPrivKey, false);
+        return Write(std::make_pair(std::string("key"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchPrivKey, overwrite);
+    }
+
+    bool WriteKeyMetadata(const CPubKey& pubkey, const CKeyMetadata& meta)
+    {
+        nWalletDBUpdated++;
+        return Write(std::make_pair(std::string("keymeta"), pubkey), meta);
     }
 
     //! \p overwrite replaces a record the key already has, for a key whose record did not open.
