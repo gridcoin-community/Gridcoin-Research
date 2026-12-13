@@ -2910,6 +2910,10 @@ bool AppInit2(ThreadHandlerPtr threads)
             if (!pwalletMain->IsCrypted()) {
                 const CWallet::SeedRepair repair = pwalletMain->RepairFromSeeds();
                 if (repair.needs_scan) {
+                    // The best block records go first. A scan that does not finish, or a start
+                    // with -rescan=0, then leaves the scan to the next start, as a start without
+                    // them does; the scan's end writes them again.
+                    CWalletDB(walletFileName.string()).EraseBestBlock();
                     gArgs.SoftSetBoolArg("-rescan", true);
                 }
             }

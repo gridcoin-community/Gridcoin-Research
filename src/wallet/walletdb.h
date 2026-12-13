@@ -214,6 +214,14 @@ public:
         return Erase(std::make_pair(std::string("wkey"), std::vector<unsigned char>(pubkey.begin(), pubkey.end())));
     }
 
+    //! Erases the encrypted key record of a key in a wallet that is not encrypted, which no
+    //! passphrase opens there and which a key record written over it replaces.
+    bool EraseCryptedKey(const CPubKey& pubkey)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("ckey"), std::vector<unsigned char>(pubkey.begin(), pubkey.end())));
+    }
+
     //! \p overwrite replaces a record the key already has, for a key whose record did not open.
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta,
                          bool overwrite = false)

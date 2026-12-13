@@ -243,13 +243,24 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         for key, _ in records_of(node, "tx"):
             if key[3:][::-1].hex() == paid_damaged:
                 node.walletrecord("erase", key.hex())
+        # An encrypted record of a key the wallet holds, as an encryption that never finished leaves one. No
+        # passphrase opens it here, and the key's own record is sound.
+        stray_child = node.getnewaddress()
+        stray_record = b"\x04ckey" + serialized_pubkey(node, stray_child)
+        node.walletrecord("put", stray_record.hex(), (bytes([48]) + bytes(range(48))).hex())
+        # Without -rescan the start scans from where the best block records say; the repair must erase them.
         with node.assert_debug_log([f"the key of {damaged_child} is made again from the HD seed",
                                     "and replaces the record that was set aside"], timeout=60):
-            self.restart_node(0)
+            self.restart_node(0, extra_args=self.extra_args[0] + ["-rescan=0"])
         node = self.nodes[0]
         assert node.validateaddress(damaged_child)["ismine"]
         assert_greater_than(wallet_transaction(node, paid_damaged)["confirmations"], 0)
         assert_equal(node.getbalance(), balance)
+
+        self.log.info("The encrypted record of a key the wallet holds is erased, and the key is not set aside")
+        assert node.validateaddress(stray_child)["ismine"]
+        assert "keys_set_aside" not in node.getwalletinfo()
+        assert stray_record not in dict(records_of(node, "ckey"))
 
         self.log.info("A salvage that cannot keep the seed says so, and the start makes it again from the phrase")
         seed_key = self.seed_record(node, seed, kind=b"\x03key")

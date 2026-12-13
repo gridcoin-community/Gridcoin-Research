@@ -525,18 +525,22 @@ bool CWallet::AddKey(const CKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     if (!fFileBacked)
         return true;
     if (!IsCrypted()) {
-        // The record of a key the load could not read is replaced by the key added now.
-        const bool replaces = m_unreadable_keys.erase(pubkey) > 0;
-        if (replaces) {
-            LogPrintf("%s: the record of %s, which could not be read, is replaced by the key added now", __func__,
-                      EncodeDestination(pubkey.GetID()));
-            MarkDirty();
-        }
+        // The record of a key the load could not read is replaced by the key added now, and is
+        // forgotten once the new record is written.
+        const bool replaces = m_unreadable_keys.count(pubkey) > 0;
         CWalletDB walletdb(strWalletFile);
         if (!walletdb.WriteKey(pubkey, key.GetPrivKey(), mapKeyMetadata[pubkey.GetID()], replaces)) return false;
-        // The record that could not be read can be an old-style one, which would be read, and
-        // fail, again at every load.
-        if (replaces) walletdb.EraseWalletKey(pubkey);
+        if (replaces) {
+            m_unreadable_keys.erase(pubkey);
+            LogPrintf("%s: the record of %s, which could not be read, is replaced by the key added now", __func__,
+                      EncodeDestination(pubkey.GetID()));
+            // The record that could not be read can be an old-style one, or an encrypted one that
+            // an encryption which never finished left in this wallet. Either would be read, and
+            // fail, again at every load.
+            walletdb.EraseWalletKey(pubkey);
+            walletdb.EraseCryptedKey(pubkey);
+            MarkDirty();
+        }
         return true;
     }
     return true;
@@ -1640,8 +1644,21 @@ void CWallet::RescanAtNextStart()
     // The flag goes first, so that a locator written meanwhile is erased again.
     if (m_rescan_at_next_start.exchange(true)) return;
 
-    if (fFileBacked && !CWalletDB(strWalletFile).EraseBestBlock()) {
-        LogPrintf("WARNING: %s: the best block records could not be erased", __func__);
+    bool erased = !fFileBacked;
+    try {
+        erased = erased || CWalletDB(strWalletFile).EraseBestBlock();
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: %s", __func__, e.what());
+    }
+
+    // Records that could not be erased would have the next start scan from where they say, and
+    // miss what was paid to the keys before it. The restart must then ask for the scan.
+    if (!erased) {
+        LogPrintf("WARNING: %s: keys were made again that may have been paid while the wallet could not see them, "
+                  "and the best block records could not be erased. Restart the wallet with -rescan.", __func__);
+        AddMiscWarning(_("Keys were made again from the HD seed. Restart the wallet with -rescan to find what was "
+                         "paid to them."));
+        return;
     }
     LogPrintf("%s: keys were made again that may have been paid while the wallet could not see them. The best "
               "block records are erased, and the next start scans the chain.", __func__);
