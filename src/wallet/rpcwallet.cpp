@@ -4113,6 +4113,13 @@ static UniValue EncryptWalletBody(const SecureString& strWalletPass, const UniVa
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
+    if (pwalletMain->UnreadableKeyRecords() > 0) {
+        throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED,
+                           "Error: some key records of the wallet cannot be read, and encrypting the wallet would "
+                           "leave them in the file unencrypted. getwalletinfo lists their keys. Salvage the wallet "
+                           "(-salvagewallet) or restore it from a backup first.");
+    }
+
     if (!pwalletMain->EncryptWallet(strWalletPass))
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
 

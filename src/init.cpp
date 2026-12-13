@@ -2850,16 +2850,14 @@ bool AppInit2(ThreadHandlerPtr threads)
                                            walletFileName.string()));
             else if (nLoadWalletRet == DB_NONCRITICAL_ERROR)
             {
-                bool keys_set_aside;
+                // Key records that cannot be read are reported below, after what can be made
+                // again from the seeds is made.
+                bool key_records_unread;
                 {
                     LOCK(pwalletMain->cs_wallet);
-                    keys_set_aside = !pwalletMain->UnreadableKeys().empty();
+                    key_records_unread = pwalletMain->UnreadableKeyRecords() > 0;
                 }
-                if (keys_set_aside) {
-                    InitWarning(strprintf(_("Some key records of %s cannot be read. Their keys are set aside, and "
-                                            "getwalletinfo lists their addresses. The other keys loaded."),
-                                          walletFileName.string()));
-                } else {
+                if (!key_records_unread) {
                     string msg(_("Warning: error reading wallet.dat! All keys read correctly, but transaction data"
                                  " or address book entries might be missing or incorrect."));
                     InitWarning(msg);
@@ -2912,6 +2910,18 @@ bool AppInit2(ThreadHandlerPtr threads)
                 const CWallet::SeedRepair repair = pwalletMain->RepairFromSeeds();
                 if (!repair.added.empty()) {
                     gArgs.SoftSetBoolArg("-rescan", true);
+                }
+            }
+
+            // The key records that still cannot be read. An unencrypted wallet keeps a standing
+            // warning for them; an encrypted one gets it at its unlock, after its own repair.
+            if (pwalletMain->UnreadableKeyRecords() > 0) {
+                InitWarning(strprintf(_("Some key records of %s cannot be read. Their keys are set aside, and "
+                                        "getwalletinfo lists their addresses. The other keys loaded."),
+                                      walletFileName.string()));
+                if (!pwalletMain->IsCrypted()) {
+                    CWallet::AddMiscWarning(_("Some wallet key records cannot be read, and their keys are set "
+                                              "aside. getwalletinfo lists their addresses."));
                 }
             }
 

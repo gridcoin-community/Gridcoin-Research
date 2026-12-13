@@ -31,9 +31,10 @@ database environment and survives a restart, an encryption and a salvage.
 """
 
 import os
+import struct
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, chain_subdir
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error, chain_subdir
 from test_framework.wallet_records import record_counts, records_of
 
 PASSPHRASE = "salvage test passphrase"
@@ -98,6 +99,11 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         unreadable_pubkey = serialized_pubkey(node, unreadable)
         node.walletrecord("put", key_record(node, unreadable).hex(), plain_keys[key_record(node, before)].hex())
         node.walletrecord("put", b"\x0adefaultkey".hex(), unreadable_pubkey.hex())
+        # An encrypted key record in this unencrypted wallet, for a key it does not have, with data
+        # nothing can open. It must not cost the wallet its plain keys.
+        foreign_pubkey = bytes.fromhex(node.makekeypair()["PublicKey"])
+        foreign_record = b"\x04ckey" + bytes([len(foreign_pubkey)]) + foreign_pubkey
+        node.walletrecord("put", foreign_record.hex(), (bytes([48]) + bytes(range(48))).hex())
 
         self.restart_node(0)
         node = self.nodes[0]
@@ -106,7 +112,9 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert node.validateaddress(node.getnewaddress())["ismine"]
 
         self.log.info("The key whose record cannot be read is set aside, and another key is the default key")
-        assert_equal(node.getwalletinfo()["keys_set_aside"], [unreadable])
+        set_aside = node.getwalletinfo()["keys_set_aside"]
+        assert_equal(len(set_aside), 2)
+        assert unreadable in set_aside
         assert not node.validateaddress(unreadable)["ismine"]
         assert records_of(node, "defaultkey")[0][1] != unreadable_pubkey
         assert "Some wallet key records cannot be read" in node.getinfo()["errors"]
@@ -114,9 +122,13 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         node.dumpwallet(dump)
         with open(dump, encoding="utf-8") as f:
             assert f"# * Not in this dump: the key of {unreadable}, whose record cannot be read" in f.read()
-        # The record stays in the file and the warning with it. It is taken out here, so that the rest of the test
-        # starts from a wallet without it.
+        self.log.info("The wallet is not encrypted while a key record cannot be read")
+        assert_raises_rpc_error(-16, "some key records of the wallet cannot be read", node.encryptwallet, PASSPHRASE)
+
+        # The records stay in the file and the warning with them. They are taken out here, so that the rest of the
+        # test starts from a wallet without them.
         node.walletrecord("erase", (b"\x03key" + unreadable_pubkey).hex())
+        node.walletrecord("erase", foreign_record.hex())
         # The start says so, on the console as on the screen.
         self.stop_node(0, expected_stderr="Gridcoin: Some key records of wallet.dat cannot be read. Their keys are "
                                           "set aside, and getwalletinfo lists their addresses. The other keys loaded.\n"
@@ -143,12 +155,16 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         coverage = node.getseedphraseinfo()
         assert_greater_than(coverage["keys"]["covered"], 0)
         assert_greater_than(coverage["keys"]["prior_hd"], 0)
+        # The order counter the file holds is far beyond the kept transactions' positions; the salvage keeps the
+        # larger of the two.
+        node.walletrecord("put", b"\x0corderposnext".hex(), struct.pack("<q", 100000).hex())
 
         self.salvage()
         node = self.nodes[0]
         assert_equal(node.getwalletinfo()["masterkeyid"], seed)
         assert_equal(node.getbalance(), balance)
         assert node.validateaddress(address)["ismine"]
+        assert struct.unpack("<q", records_of(node, "orderposnext")[0][1])[0] >= 100000
 
         self.log.info("The seed phrase, the key data, the script and the label come through")
         assert_equal(node.dumpseedphrase()["seedphrase"], phrase["seedphrase"])
@@ -220,6 +236,23 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert_equal(node.getwalletinfo()["masterkeyid"], seed)
         assert_equal(node.getbalance(), balance)
         assert node.validateaddress(lost_child)["ismine"]
+
+        self.log.info("An HD chain whose counter is damaged is not trusted, and the start makes no keys for it")
+        # The HD chain record: version (4 bytes), the counter (4), then the seed's id.
+        chain_key, chain_value = records_of(node, "hdchain")[0]
+        keys_before = len(records_of(node, "key"))
+        node.walletrecord("put", chain_key.hex(),
+                          (chain_value[:4] + struct.pack("<I", 1 << 30) + chain_value[8:]).hex())
+        with node.assert_debug_log([f"the HD chain's counter {1 << 30} is beyond the last child of its seed",
+                                    "and is not trusted"], timeout=60):
+            self.restart_node(0)
+        node = self.nodes[0]
+        # At most a key pool's worth of new keys, as a start can make; not one for every number below the counter.
+        assert len(records_of(node, "key")) < keys_before + 200
+        # The counter is put back, and the next start reads it.
+        node.walletrecord("put", chain_key.hex(), chain_value.hex())
+        self.restart_node(0)
+        node = self.nodes[0]
 
         self.log.info("Encrypting stops the node, and the wallet file keeps the encryption")
         node.encryptwallet(PASSPHRASE)

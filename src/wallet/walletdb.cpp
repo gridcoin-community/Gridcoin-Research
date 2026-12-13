@@ -566,11 +566,13 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             pwallet->LoadMinVersion(nMinVersion);
         }
 
-        // A plain key record in a file that holds encrypted keys is left from before the
-        // encryption. It is not loaded: a key store that holds a plain key refuses every
-        // encrypted one, and the plain key records come first in the file. A salvage leaves
-        // them out the same way.
-        const bool encrypted_keys = HasRecordOfType("ckey");
+        // A plain key record in an encrypted wallet is left from before the encryption. It is not
+        // loaded: a key store that holds a plain key refuses every encrypted one, and the plain
+        // key records come first in the file. A salvage leaves them out the same way. A master
+        // key record that is whole says that a wallet is encrypted, as it says to a salvage: an
+        // unencrypted wallet has none. A master key record that is not whole, and an encrypted
+        // key record that nothing could open, do not cost a wallet its plain keys.
+        const bool encrypted_keys = HasSoundRecordOfType("mkey");
 
         // Get cursor
         Dbc* pcursor = GetCursor();
@@ -614,12 +616,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
                     fNoncriticalErrors = true;
                     if (strType != "mkey") {
                         ++key_records_unread;
-                        if (name.pubkey) {
-                            pwallet->LoadUnreadableKey(*name.pubkey);
-                        } else {
-                            LogPrintf("WARNING: %s: a %s record names no key that can be read. It stays in the file.",
-                                      __func__, strType);
-                        }
+                        pwallet->LoadUnreadableKey(name.pubkey);
                     } else {
                         LogPrintf("WARNING: %s: a master key record cannot be read. It stays in the file.", __func__);
                     }
@@ -1369,8 +1366,10 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // kept for such a key, and for a key made from an HD seed.
     std::set<std::vector<unsigned char>> kept_keys;
 
-    // The ids of the keys written back, to see whether the HD chain's seed is among them.
+    // The ids of the keys written back, to see whether the seed of the HD chain written back is
+    // among them.
     std::set<CKeyID> kept_ids;
+    CKeyID chain_seed;
     std::vector<const CDBEnv::KeyValPair*> key_data;
 
     // The encrypted secret of each encrypted key, to see one held by two keys.
@@ -1534,6 +1533,16 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             highest_order = std::max(highest_order.value_or(*position), *position);
         }
 
+        if (*type == "hdchain") {
+            try {
+                CDataStream value(row.second, SER_DISK, CLIENT_VERSION);
+                CHDChain chain;
+                value >> chain;
+                chain_seed = chain.masterKeyID;
+            } catch (...) {
+            }
+        }
+
         if (plain_key || *type == "ckey") {
             ++keys_kept;
             kept_keys.insert(std::vector<unsigned char>(row.first.begin() + 1 + type->size(), row.first.end()));
@@ -1593,7 +1602,6 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // The HD chain names the seed that new keys come from. A salvage that could not keep that
     // seed says so here; the wallet makes it again from the seed phrase record where it can,
     // and gets a new seed otherwise, when its keys are next open.
-    const CKeyID chain_seed = others.GetHDChain().masterKeyID;
     if (!chain_seed.IsNull() && !kept_ids.count(chain_seed)) {
         LogPrintf("WARNING: CWalletDB::Recover: the HD chain names the seed %s, which the salvage could not keep. "
                   "The wallet makes it again from the seed phrase record where it can, and otherwise gets a new "
@@ -1620,7 +1628,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
 
     for (const auto& [type, count] : tally) {
         LogPrintf("Salvage: %s: %u kept, %u left to be made again, %u dropped, %u unreadable, %u repeated, "
-                  "%u found only by the aggressive salvage",
+                  "%u copies from the aggressive salvage left out",
                   type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated, count.not_held);
     }
 
@@ -1633,20 +1641,22 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         return false;
     }
 
-    // The wallet file is set aside and the new one takes its name, one rename after the other.
-    if (dbenv.dbenv.dbrename(nullptr, filename.c_str(), nullptr, newFilename.c_str(), DB_AUTO_COMMIT) != 0)
-    {
-        LogPrintf("Failed to rename %s to %s. It keeps its name and is not changed, and the salvaged records are in "
-                  "%s.", filename, newFilename, building);
-        return false;
+    // The wallet file is set aside and the new one takes its name, both in one transaction, so
+    // that the wallet's name is never without a file: either both renames happen or neither.
+    bool renamed = false;
+    if (DbTxn* rename_txn = dbenv.TxnBegin()) {
+        if (dbenv.dbenv.dbrename(rename_txn, filename.c_str(), nullptr, newFilename.c_str(), 0) == 0
+            && dbenv.dbenv.dbrename(rename_txn, building.c_str(), nullptr, filename.c_str(), 0) == 0) {
+            // A commit ends the transaction whether it succeeds or not.
+            renamed = rename_txn->commit(0) == 0;
+        } else {
+            rename_txn->abort();
+        }
     }
-    if (dbenv.dbenv.dbrename(nullptr, building.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) != 0)
+    if (!renamed)
     {
-        LogPrintf("Failed to rename %s to %s. The salvaged records are in %s.", building, filename, building);
-        if (dbenv.dbenv.dbrename(nullptr, newFilename.c_str(), nullptr, filename.c_str(), DB_AUTO_COMMIT) == 0)
-            LogPrintf("Renamed %s back to %s", newFilename, filename);
-        else
-            LogPrintf("Failed to rename %s back to %s", newFilename, filename);
+        LogPrintf("Failed to rename %s to %s and %s to %s. %s keeps its name and is not changed, and the salvaged "
+                  "records are in %s.", filename, newFilename, building, filename, filename, building);
         return false;
     }
 
@@ -1674,25 +1684,28 @@ bool CWalletDB::WriteWalletUuid(const std::vector<unsigned char>& uuid)
     return Write(std::string("walletuuid"), uuid);
 }
 
-bool CWalletDB::HasRecordOfType(const std::string& type)
+bool CWalletDB::HasSoundRecordOfType(const std::string& type)
 {
     Dbc* pcursor = GetCursor();
     if (!pcursor) {
         return false;
     }
 
-    // The first record whose key is not below the type alone.
+    // From the first record whose key is not below the type alone, while the records are of the
+    // type, until one passes the checks.
     CDataStream ssKey(SER_DISK, CLIENT_VERSION);
     CDataStream ssValue(SER_DISK, CLIENT_VERSION);
     ssKey << type;
+    unsigned int flags = DB_SET_RANGE;
     bool found = false;
-    if (ReadAtCursor(pcursor, ssKey, ssValue, DB_SET_RANGE) == 0) {
-        try {
-            std::string found_type;
-            ssKey >> found_type;
-            found = found_type == type;
-        } catch (...) {
-        }
+    while (!found && ReadAtCursor(pcursor, ssKey, ssValue, flags) == 0) {
+        flags = DB_NEXT;
+        const CDBEnv::KeyValPair row{
+            std::vector<unsigned char>{UCharCast(ssKey.data()), UCharCast(ssKey.data()) + ssKey.size()},
+            std::vector<unsigned char>{UCharCast(ssValue.data()), UCharCast(ssValue.data()) + ssValue.size()}};
+        if (SalvagedRecordType(row.first) != type) break;
+        std::string error;
+        found = ValidSalvagedRecord(type, row, error);
     }
     pcursor->close();
 

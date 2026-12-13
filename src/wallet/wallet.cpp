@@ -451,9 +451,11 @@ CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     // still cannot, such as one whose HD seed is missing.
     bool fCompressed = CanSupportFeature(wallet::FEATURE_COMPRPUBKEY); // default to compressed public keys if we want 0.6.0 wallets
 
-    // A wallet that does not hold its seed gets a new one where a key is made. An unlock does
-    // this too, but under a staking-only unlock no key may be made until an elevation is live.
+    // A wallet that does not hold its seed makes it again from the seed phrase record where it
+    // can, and gets a new one otherwise, where a key is made. An unlock does this too, but under
+    // a staking-only unlock no key may be made until an elevation is live.
     if (IsHDEnabled() && !HaveKey(hdChain.masterKeyID)) {
+        RepairFromSeeds();
         if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
             AddMiscWarning(*warning);
         }
@@ -530,7 +532,12 @@ bool CWallet::AddKey(const CKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
                       EncodeDestination(pubkey.GetID()));
             MarkDirty();
         }
-        return CWalletDB(strWalletFile).WriteKey(pubkey, key.GetPrivKey(), mapKeyMetadata[pubkey.GetID()], replaces);
+        CWalletDB walletdb(strWalletFile);
+        if (!walletdb.WriteKey(pubkey, key.GetPrivKey(), mapKeyMetadata[pubkey.GetID()], replaces)) return false;
+        // The record that could not be read can be an old-style one, which would be read, and
+        // fail, again at every load.
+        if (replaces) walletdb.EraseWalletKey(pubkey);
+        return true;
     }
     return true;
 }
@@ -1022,6 +1029,13 @@ CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet
     // Keys are made again from their seeds before the keys that do not open are noted, so
     // that a key made again is not reported as set aside. It needs a full unlock.
     outcome.repair = RepairFromSeeds();
+
+    // The key records the load could not read and the repair did not replace. The start of
+    // an encrypted wallet warned of them once; the warning stands from here.
+    if (UnreadableKeyRecords() > 0) {
+        AddMiscWarning(_("Some wallet key records cannot be read, and their keys are set aside. getwalletinfo "
+                         "lists their addresses."));
+    }
 
     outcome.set_aside = NoteUnopenedKeys(outcome.new_default_key);
 
@@ -1637,6 +1651,17 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 {
     if (IsCrypted())
         return false;
+
+    // A key record the load could not read stays in the file as it is, and the encryption, which
+    // encrypts the keys the wallet holds, would leave it there unencrypted.
+    {
+        LOCK(cs_wallet);
+        if (UnreadableKeyRecords() > 0) {
+            LogPrintf("%s: %u key records cannot be read, and the wallet is not encrypted", __func__,
+                      UnreadableKeyRecords());
+            return false;
+        }
+    }
 
     CKeyingMaterial vMasterKey;
 
@@ -5637,15 +5662,9 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
         }
     }
 
-    {
-        LOCK(cs_wallet);
-        if (!m_unreadable_keys.empty()) {
-            AddMiscWarning(_("Some wallet key records cannot be read, and their keys are set aside. getwalletinfo "
-                             "lists their addresses."));
-        }
-    }
-
-    if (nLoadWalletRet != DB_LOAD_OK)
+    // A wallet that loaded with errors it can live with, such as a key record that cannot be
+    // read, goes on as one that loaded: it is used, so it needs its flush thread and its id.
+    if (nLoadWalletRet != DB_LOAD_OK && nLoadWalletRet != DB_NONCRITICAL_ERROR)
         return nLoadWalletRet;
     {
         LOCK(cs_wallet);
@@ -5681,7 +5700,7 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
 
     LogPrintf("LoadWallet: started wallet flush thread.");
 
-    return DB_LOAD_OK;
+    return nLoadWalletRet;
 }
 
 
@@ -5870,12 +5889,20 @@ std::vector<CTxDestination> CWallet::NoteUnopenedKeys(std::optional<CPubKey>& ne
     return noted;
 }
 
-void CWallet::LoadUnreadableKey(const CPubKey& pubkey)
+void CWallet::LoadUnreadableKey(const std::optional<CPubKey>& pubkey)
 {
-    if (m_unreadable_keys.insert(pubkey).second) {
+    if (!pubkey) {
+        ++m_unreadable_unnamed_records;
+        LogPrintf("WARNING: %s: a key record names no key that can be read. It stays in the file.", __func__);
+    } else if (m_unreadable_keys.insert(*pubkey).second) {
         LogPrintf("WARNING: %s: the key record of %s cannot be read. The key is set aside, and its record stays "
-                  "in the file.", __func__, EncodeDestination(pubkey.GetID()));
+                  "in the file.", __func__, EncodeDestination(pubkey->GetID()));
     }
+}
+
+unsigned int CWallet::UnreadableKeyRecords() const
+{
+    return m_unreadable_keys.size() + m_unreadable_unnamed_records;
 }
 
 std::vector<CPubKey> CWallet::UnreadableKeys() const
@@ -5922,12 +5949,15 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
 
         // The seed of the seed phrase record, when its own record is lost or set aside. The record
         // holds the phrase enciphered under the phrase's own password, so only a phrase made
-        // without one opens here.
-        CKeyingMaterial blob;
-        if (!m_seed_phrase_data.IsNull() && !HaveKey(m_seed_phrase_data.masterKeyID) && GetSeedPhraseBlob(blob)) {
+        // without one opens here. It is tried once a session.
+        if (!m_phrase_seed_tried && !m_seed_phrase_data.IsNull() && !HaveKey(m_seed_phrase_data.masterKeyID)) {
+            m_phrase_seed_tried = true;
+
+            CKeyingMaterial blob;
             CKey seed;
-            const SecureString phrase = GRC::Mnemonics::EncodeSeedPhrase(MakeByteSpan(blob));
-            if (GRC::Mnemonics::ParseSeedPhrase(phrase, SecureString(), seed)
+            if (GetSeedPhraseBlob(blob)
+                && GRC::Mnemonics::ParseSeedPhrase(GRC::Mnemonics::EncodeSeedPhrase(MakeByteSpan(blob)),
+                                                   SecureString(), seed)
                 && seed.GetPubKey().GetID() == m_seed_phrase_data.masterKeyID) {
                 CKeyMetadata meta(m_seed_phrase_data.nBirthday);
                 meta.hdKeypath = "m";
@@ -5942,46 +5972,85 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
             }
         }
 
-        // The seeds, and how many children of each the wallet knew of: the highest child number in
-        // the key data, and the HD chain's counter for its seed. A seed's key data gives the time
-        // it was made, which no child of it can predate.
-        std::map<CKeyID, uint32_t> known;
-        std::map<CKeyID, uint32_t> held;
+        // As many keys as the key pool holds: how far a counter is trusted beyond the children the
+        // key data knows of, and how far a walk for keys set aside goes beyond them.
+        const unsigned int default_pool = IsHDEnabled() ? DEFAULT_KEYPOOL_SIZE : DEFAULT_KEYPOOL_SIZE_PRE_HD;
+        const uint32_t look_ahead = std::clamp<int64_t>(gArgs.GetArg("-keypool", default_pool), 1, 10000);
+
+        // The seeds, and the children of each that the key data knows of, by child number. A seed's
+        // key data gives the time it was made, which no child of it can predate.
+        std::map<CKeyID, std::map<uint32_t, CKeyID>> children;
         std::map<CKeyID, int64_t> seed_time;
         for (const auto& [id, meta] : mapKeyMetadata) {
             if (meta.hdMasterKeyID.IsNull()) continue;
             if (meta.hdKeypath == "m") {
-                known.emplace(meta.hdMasterKeyID, 0);
+                children[meta.hdMasterKeyID];
                 seed_time[meta.hdMasterKeyID] = meta.nCreateTime;
             } else if (const std::optional<uint32_t> number = HDChildNumber(meta.hdKeypath)) {
-                uint32_t& count = known[meta.hdMasterKeyID];
-                count = std::max(count, *number + 1);
-                if (HaveKey(id)) ++held[meta.hdMasterKeyID];
+                children[meta.hdMasterKeyID].emplace(*number, id);
             }
         }
-        if (IsHDEnabled()) {
-            uint32_t& count = known[hdChain.masterKeyID];
-            count = std::max(count, hdChain.nExternalChainCounter);
+
+        // A key set aside whose key data names no seed may be a child of any seed.
+        bool set_aside_unnamed = false;
+        for (const CKeyID& id : set_aside) {
+            const auto meta = mapKeyMetadata.find(id);
+            if (meta == mapKeyMetadata.end() || meta->second.hdMasterKeyID.IsNull()) set_aside_unnamed = true;
         }
 
-        // The walk goes on past the last child it finds by as many keys as the key pool holds.
-        const unsigned int default_pool = IsHDEnabled() ? DEFAULT_KEYPOOL_SIZE : DEFAULT_KEYPOOL_SIZE_PRE_HD;
-        const uint32_t look_ahead = std::clamp<int64_t>(gArgs.GetArg("-keypool", default_pool), 1, 10000);
+        // The HD chain's counter says how many children its seed made, but a counter a damaged
+        // record carries can be anything. It is trusted as far as the number of children the key
+        // data knows of and as many beyond as the key pool holds. A counter beyond that is logged
+        // and not trusted at all.
+        std::optional<uint32_t> trusted_counter;
+        if (IsHDEnabled()) {
+            const uint64_t limit = uint64_t{children[hdChain.masterKeyID].size()} + look_ahead;
+            if (hdChain.nExternalChainCounter > limit) {
+                LogPrintf("WARNING: %s: the HD chain's counter %u is beyond the last child of its seed that the "
+                          "wallet knows of (%u), and is not trusted.", __func__, hdChain.nExternalChainCounter,
+                          (unsigned int) children[hdChain.masterKeyID].size());
+            } else {
+                trusted_counter = hdChain.nExternalChainCounter;
+            }
+        }
+
+        // Keys set aside whose key data names no seed are looked for among the first children of
+        // every seed, once a session.
+        const bool walk_all = set_aside_unnamed && !m_all_seeds_walked;
+        if (walk_all) m_all_seeds_walked = true;
 
         CWalletDB walletdb(strWalletFile);
 
-        for (const auto& [seed_id, count] : known) {
-            // A seed is walked only where something of it is missing: a key is set aside, or the
-            // wallet does not hold a child below the last one it knew of.
-            if (set_aside.empty() && held[seed_id] >= count) continue;
+        for (const auto& [seed_id, known] : children) {
+            const bool active = IsHDEnabled() && seed_id == hdChain.masterKeyID;
+
+            // The child numbers to derive, which a sound wallet does not have: a child the key data
+            // knows of whose key the wallet does not hold or has set aside; for the active seed, a
+            // number below a trusted counter that the key data does not know of; and the first
+            // children of every seed, when keys set aside name no seed.
+            std::set<uint32_t> numbers;
+            for (const auto& [number, id] : known) {
+                if (set_aside.count(id) || !HaveKey(id)) numbers.insert(number);
+            }
+            if (active && trusted_counter) {
+                for (uint32_t number = 0; number < *trusted_counter; ++number) {
+                    if (!known.count(number)) numbers.insert(number);
+                }
+            }
+            if (walk_all) {
+                const uint64_t end = std::min<uint64_t>(uint64_t{known.size()} + look_ahead, BIP32_HARDENED_KEY_LIMIT);
+                for (uint32_t number = 0; number < end; ++number) {
+                    numbers.insert(number);
+                }
+            }
+            if (numbers.empty()) continue;
 
             CKey seed;
             if (!GetKey(seed_id, seed)) continue;
             const CExtKey chain = HDExternalChain(seed);
 
             std::optional<uint32_t> last_found;
-            uint32_t end = count + look_ahead;
-            for (uint32_t number = 0; number < end && number < BIP32_HARDENED_KEY_LIMIT; ++number) {
+            for (const uint32_t number : numbers) {
                 CExtKey child;
                 if (!chain.Derive(child, number | BIP32_HARDENED_KEY_LIMIT)) continue;
 
@@ -5990,12 +6059,11 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
                 const bool aside = set_aside.count(id) > 0;
                 const bool have = !aside && HaveKey(id);
 
-                // A child the wallet never made, beyond the last one it knew of.
-                if (!aside && !have && number >= count) continue;
-
-                // A child found beyond the last one known moves the end of the walk with it.
-                last_found = number;
-                if (number >= count) end = std::max(end, number + 1 + look_ahead);
+                // A child the seed made and the file lost: the key data knows of it, or it is below
+                // a trusted counter. A child neither says the seed made is not added.
+                const bool made = known.count(number) || (active && trusted_counter && number < *trusted_counter);
+                if (!aside && !have && !made) continue;
+                last_found = std::max(last_found.value_or(number), number);
 
                 const std::string path = strprintf("m/0'/0'/%u'", number);
                 CKeyMetadata& meta = mapKeyMetadata[id];
@@ -6025,11 +6093,15 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
 
             // The HD chain's counter follows the last child found, so that a new key is not one the
             // wallet already has.
-            if (IsHDEnabled() && seed_id == hdChain.masterKeyID && last_found
-                && *last_found + 1 > hdChain.nExternalChainCounter) {
+            if (active && last_found && *last_found + 1 > hdChain.nExternalChainCounter) {
                 hdChain.nExternalChainCounter = *last_found + 1;
                 walletdb.WriteHDChain(hdChain);
             }
+        }
+
+        // What was paid to a key made again is the wallet's again.
+        if (!repair.repaired.empty() || !repair.added.empty()) {
+            MarkDirty();
         }
     } catch (const std::exception& e) {
         LogPrintf("WARNING: %s: %s", __func__, e.what());

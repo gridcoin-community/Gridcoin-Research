@@ -202,6 +202,14 @@ public:
         return Write(std::make_pair(std::string("keymeta"), pubkey), meta);
     }
 
+    //! Erases the old-style key record of a key, which a key record written over a record that
+    //! could not be read replaces.
+    bool EraseWalletKey(const CPubKey& pubkey)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("wkey"), std::vector<unsigned char>(pubkey.begin(), pubkey.end())));
+    }
+
     //! \p overwrite replaces a record the key already has, for a key whose record did not open.
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta,
                          bool overwrite = false)
@@ -345,9 +353,9 @@ public:
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
 
-    //! Whether the file holds a record of the type \p type. False also when the database
-    //! cannot be read there.
-    bool HasRecordOfType(const std::string& type);
+    //! Whether the file holds a record of the type \p type that passes the checks a salvage
+    //! makes of a record it keeps. False also when the database cannot be read there.
+    bool HasSoundRecordOfType(const std::string& type);
 
     //! \name Raw record access
     //! For the regtest-only walletrecord RPC, with which a functional test puts a wallet

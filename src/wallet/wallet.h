@@ -279,6 +279,17 @@ public:
     //! keys, and their records stay in the file.
     std::set<CPubKey> m_unreadable_keys GUARDED_BY(cs_wallet);
 
+    //! Key records the load could not read whose public key could not be read either.
+    unsigned int m_unreadable_unnamed_records GUARDED_BY(cs_wallet){0};
+
+    //! Whether RepairFromSeeds() has tried the seed phrase record this session. A phrase with a
+    //! password of its own never opens, and each try costs a key derivation.
+    bool m_phrase_seed_tried GUARDED_BY(cs_wallet){false};
+
+    //! Whether RepairFromSeeds() has walked every seed this session, for keys set aside whose key
+    //! data names no seed. Such a key that no seed covers would otherwise cost a walk at every unlock.
+    bool m_all_seeds_walked GUARDED_BY(cs_wallet){false};
+
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -1193,8 +1204,12 @@ public:
     std::vector<CTxDestination> NoteUnopenedKeys(std::optional<CPubKey>& new_default_key)
         EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
-    //! Sets aside the key of a key record the load could not read, and logs its address.
-    void LoadUnreadableKey(const CPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Sets aside the key of a key record the load could not read, and logs its address. A record
+    //! whose public key cannot be read either is counted.
+    void LoadUnreadableKey(const std::optional<CPubKey>& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! How many key records the load could not read and no key has replaced since.
+    unsigned int UnreadableKeyRecords() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! The keys of key records the load could not read.
     std::vector<CPubKey> UnreadableKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);

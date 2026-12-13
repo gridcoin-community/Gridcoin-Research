@@ -2,7 +2,7 @@
 
 This page says what the node does with a wallet file that is damaged, and what each of its
 messages means. A damaged wallet file is expected input: the node recovers what it can, says
-what it could not, and stops only when it can recover no key at all.
+what it could not, and stops for damage only when it can recover no key at all.
 
 The first thing to do with a wallet file that gives trouble is to keep a copy of it as it is.
 Nothing below needs that copy, but nothing below can be undone without it either.
@@ -28,7 +28,9 @@ no key renames nothing: the file keeps its name, and the start stops.
 
 The salvage reads the records the database holds first. For a file that does not pass the check,
 an aggressive salvage then reads every page as it lies, which finds what was on a damaged page,
-and also returns records the database had deleted. What it finds is used only for key material.
+and also returns records the database had deleted. A record the database holds wins over a copy
+of it from the aggressive salvage, and the transactions and accounts are taken only as the
+database holds them.
 
 Every record type has one of three classes:
 
@@ -58,13 +60,17 @@ key and not the wallet.
   wallet makes again from each seed it holds the keys that are set aside, and the children of the
   seed that the file lost, and replaces their records. A child added back at the start of an
   unencrypted wallet may have been paid, so that start scans the chain. A staking-only unlock
-  makes no keys; the next full unlock does it.
+  makes no keys; the next full unlock does it, or the next operation that carries the passphrase
+  and needs a new key.
 - **The seed itself.** A seed whose own record is lost or does not open is made again from the
   seed phrase record, when the phrase was made without a password of its own. Otherwise the
   wallet gets a new seed and says so: new addresses come from the new seed, and are not covered
   by the seed phrase. `restoreseedphrase` makes the phrase's seed the wallet's seed again.
 - **Keys no seed covers.** An imported key, or a key from before the wallet was HD, cannot be made
   again. Importing its secret with `importprivkey` replaces its record, and the key is back.
+- **Encrypting.** `encryptwallet` refuses while key records cannot be read: the encryption
+  encrypts the keys the wallet holds, and would leave those records in the file unencrypted.
+  Salvage the wallet or restore it from a backup first.
 
 ## When the node stops
 
@@ -76,7 +82,8 @@ use no key at all:
 
 The message names the file. Restore the wallet from a backup, or start with `-salvagewallet` to
 recover what can be read from it. The file is not removed. A start after that says the same
-instead of making a new, empty wallet.
+instead of making a new, empty wallet. The start also stops, with its own message, for a wallet
+file that a newer client wrote, and for a load error or an exception it cannot place.
 
 ## Messages
 
