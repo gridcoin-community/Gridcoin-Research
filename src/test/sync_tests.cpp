@@ -387,6 +387,11 @@ BOOST_AUTO_TEST_SUITE_END()
 #ifdef DEBUG_LOCKORDER
 // Disabled, so a run with no filter and the per-suite isolation script skip
 // it: its cases call abort(), which Boost catches and reports as a failure.
+// Run each case alone, by name, in its own process
+// (--run_test=sync_abort_tests/<case>). When Boost catches a case's abort,
+// that case's destructors do not run, so the lock-order flags it set and its
+// entries on the thread's lock stack stay behind for any later case in the
+// same process.
 BOOST_AUTO_TEST_SUITE(sync_abort_tests, *boost::unit_test::disabled())
 
 // With neither flag set, the checker's default, a double lock aborts.
@@ -402,18 +407,21 @@ BOOST_AUTO_TEST_CASE(double_lock_aborts_by_default)
     [&] { TRY_LOCK(m, l2); }();
 }
 
-// Sets both flags for one case and puts back the values it found, as
-// sync_tests' ThrowOnReport does.
-struct AbortAndThrowOnReport
+// Sets the two lock-order flags for one case. Its destructor puts back the
+// values it found, as sync_tests' ThrowOnReport does, but only when the case
+// returns or throws: when Boost catches the abort a case here expects, the
+// destructor does not run.
+struct LockOrderFlagsForCase
 {
     const bool m_abort;
     const bool m_throw;
-    AbortAndThrowOnReport() : m_abort(GetLockOrderDebugAbort()), m_throw(GetLockOrderDebugThrowException())
+    LockOrderFlagsForCase(bool abort, bool throw_exception)
+        : m_abort(GetLockOrderDebugAbort()), m_throw(GetLockOrderDebugThrowException())
     {
-        SetLockOrderDebugAbort(true);
-        SetLockOrderDebugThrowException(true);
+        SetLockOrderDebugAbort(abort);
+        SetLockOrderDebugThrowException(throw_exception);
     }
-    ~AbortAndThrowOnReport()
+    ~LockOrderFlagsForCase()
     {
         SetLockOrderDebugAbort(m_abort);
         SetLockOrderDebugThrowException(m_throw);
@@ -424,7 +432,17 @@ struct AbortAndThrowOnReport
 // not throw.
 BOOST_AUTO_TEST_CASE(double_lock_aborts_when_both_flags_are_set)
 {
-    AbortAndThrowOnReport guard;
+    LockOrderFlagsForCase guard(/*abort=*/true, /*throw_exception=*/true);
+
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+// With only the abort flag set, a double lock aborts and does not throw.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_when_only_the_abort_flag_is_set)
+{
+    LockOrderFlagsForCase guard(/*abort=*/true, /*throw_exception=*/false);
 
     Mutex m;
     LOCK(m);
