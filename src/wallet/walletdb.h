@@ -336,6 +336,10 @@ public:
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
 
+    //! Whether the file holds a record of the type \p type. False also when the database
+    //! cannot be read there.
+    bool HasRecordOfType(const std::string& type);
+
     //! \name Raw record access
     //! For the regtest-only walletrecord RPC, with which a functional test puts a wallet
     //! file into a damaged state one record at a time. A record is its key and its value as

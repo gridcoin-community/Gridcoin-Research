@@ -263,8 +263,9 @@ static const RPCHelpMan getwalletinfo_help{
                 "authorised that way does not change it."},
             {RPCResult::Type::STR_HEX, "masterkeyid", /*optional=*/true, "HD master key id (HD wallets only)."},
             {RPCResult::Type::ARR, "keys_set_aside", /*optional=*/true,
-                "Addresses of the keys an unlock of this session set aside because they do not open with the "
-                "passphrase. The wallet neither uses them nor counts what was paid to them.",
+                "Addresses of the keys that are set aside: an unlock of this session set them aside because "
+                "they do not open with the passphrase, or the load did because their records cannot be read. "
+                "The wallet neither uses them nor counts what was paid to them.",
                 {
                     {RPCResult::Type::STR, "address", "The address of a key that is set aside."},
                 }},
@@ -305,11 +306,15 @@ UniValue getwalletinfo(const UniValue& params)
         if (!masterKeyID.IsNull())
             res.pushKV("masterkeyid", masterKeyID.GetHex());
 
-        // Keys an unlock of this session set aside because they did not open.
-        const std::vector<CPubKey> unopened = pwalletMain->UnopenedKeys();
-        if (!unopened.empty()) {
+        // Keys an unlock of this session set aside because they did not open, and keys whose
+        // records the load could not read.
+        std::vector<CPubKey> set_aside_keys = pwalletMain->UnopenedKeys();
+        for (const CPubKey& pubkey : pwalletMain->UnreadableKeys()) {
+            set_aside_keys.push_back(pubkey);
+        }
+        if (!set_aside_keys.empty()) {
             UniValue set_aside(UniValue::VARR);
-            for (const CPubKey& pubkey : unopened) {
+            for (const CPubKey& pubkey : set_aside_keys) {
                 set_aside.push_back(EncodeDestination(pubkey.GetID()));
             }
             res.pushKV("keys_set_aside", set_aside);

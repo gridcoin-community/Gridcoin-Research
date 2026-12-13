@@ -8,7 +8,8 @@ The node runs with -diskwallet, so the regtest wallet is a file in the real
 database environment and survives a restart, an encryption and a salvage.
 
   - A plain HD wallet whose seed is not in the file starts, gets a new seed,
-    and keeps the keys it has.
+    and keeps the keys it has. A key record it cannot read costs that key:
+    the key is set aside and named, and another key becomes the default key.
   - A plain HD wallet starts after a salvage with the HD seed it had, finds its
     coins again and still owns its addresses. Its seed phrase, the path and
     seed of every key, its redeem script and its address label come through.
@@ -31,6 +32,17 @@ from test_framework.util import assert_equal, assert_greater_than, chain_subdir
 from test_framework.wallet_records import record_counts, records_of
 
 PASSPHRASE = "salvage test passphrase"
+
+
+def serialized_pubkey(node, address):
+    """The public key of an address of the node's wallet, as the wallet database serializes it."""
+    pubkey = bytes.fromhex(node.validateaddress(address)["pubkey"])
+    return bytes([len(pubkey)]) + pubkey
+
+
+def key_record(node, address):
+    """The record key of the plain key record of an address."""
+    return b"\x03key" + serialized_pubkey(node, address)
 
 
 class WalletSalvageHdTest(GridcoinTestFramework):
@@ -59,18 +71,42 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         self.log.info("A plain HD wallet whose seed is not in the file gets a new seed and keeps its keys")
         lost_seed = node.getwalletinfo()["masterkeyid"]
         before = node.getnewaddress()
+        unreadable = node.getnewaddress()
         # Key data: version (4 bytes), creation time (8), then the HD path. The seed's path is "m".
         seeds = [key[len(b"\x07keymeta"):] for key, value in records_of(node, "keymeta")
                  if value[13:13 + value[12]] == b"m"]
         assert_equal(len(seeds), 1)
         node.walletrecord("erase", (b"\x03key" + seeds[0]).hex())
+
+        # A key record with another key's data cannot be read. Its key is a child of the lost
+        # seed, so nothing can make it again. It is the default key too.
+        plain_keys = dict(records_of(node, "key"))
+        unreadable_pubkey = serialized_pubkey(node, unreadable)
+        node.walletrecord("put", key_record(node, unreadable).hex(), plain_keys[key_record(node, before)].hex())
+        node.walletrecord("put", b"\x0adefaultkey".hex(), unreadable_pubkey.hex())
+
         self.restart_node(0)
         node = self.nodes[0]
         assert node.getwalletinfo()["masterkeyid"] != lost_seed
         assert node.validateaddress(before)["ismine"]
         assert node.validateaddress(node.getnewaddress())["ismine"]
+
+        self.log.info("The key whose record cannot be read is set aside, and another key is the default key")
+        assert_equal(node.getwalletinfo()["keys_set_aside"], [unreadable])
+        assert not node.validateaddress(unreadable)["ismine"]
+        assert records_of(node, "defaultkey")[0][1] != unreadable_pubkey
+        assert "Some wallet key records cannot be read" in node.getinfo()["errors"]
+        dump = os.path.join(node.datadir, chain_subdir(self.chain), "salvage_hd.dump")
+        node.dumpwallet(dump)
+        with open(dump, encoding="utf-8") as f:
+            assert f"# * Not in this dump: the key of {unreadable}, whose record cannot be read" in f.read()
+        # The record stays in the file and the warning with it. It is taken out here, so that the rest of the test
+        # starts from a wallet without it.
+        node.walletrecord("erase", (b"\x03key" + unreadable_pubkey).hex())
         # The start says so, on the console as on the screen.
-        self.stop_node(0, expected_stderr=f"Gridcoin: The wallet does not hold its HD seed {lost_seed} and has a new "
+        self.stop_node(0, expected_stderr="Gridcoin: Some key records of wallet.dat cannot be read. Their keys are "
+                                          "set aside, and getwalletinfo lists their addresses. The other keys loaded.\n"
+                                          f"Gridcoin: The wallet does not hold its HD seed {lost_seed} and has a new "
                                           "one. New addresses come from the new seed.")
         self.start_node(0)
         node = self.nodes[0]

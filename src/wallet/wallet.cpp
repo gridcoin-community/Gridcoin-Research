@@ -5574,6 +5574,14 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
         }
     }
 
+    {
+        LOCK(cs_wallet);
+        if (!m_unreadable_keys.empty()) {
+            AddMiscWarning(_("Some wallet key records cannot be read, and their keys are set aside. getwalletinfo "
+                             "lists their addresses."));
+        }
+    }
+
     if (nLoadWalletRet != DB_LOAD_OK)
         return nLoadWalletRet;
     {
@@ -5797,6 +5805,19 @@ std::vector<CTxDestination> CWallet::NoteUnopenedKeys(std::optional<CPubKey>& ne
     }
 
     return noted;
+}
+
+void CWallet::LoadUnreadableKey(const CPubKey& pubkey)
+{
+    if (m_unreadable_keys.insert(pubkey).second) {
+        LogPrintf("WARNING: %s: the key record of %s cannot be read. The key is set aside, and its record stays "
+                  "in the file.", __func__, EncodeDestination(pubkey.GetID()));
+    }
+}
+
+std::vector<CPubKey> CWallet::UnreadableKeys() const
+{
+    return {m_unreadable_keys.begin(), m_unreadable_keys.end()};
 }
 
 std::optional<std::string> CWallet::ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)

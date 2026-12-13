@@ -274,6 +274,11 @@ public:
 
     //! The keys NoteUnopenedKeys() has reported.
     std::set<CKeyID> m_unopened_keys_noted GUARDED_BY(cs_wallet);
+
+    //! The public keys of key records the load could not read. The wallet does not hold these
+    //! keys, and their records stay in the file.
+    std::set<CPubKey> m_unreadable_keys GUARDED_BY(cs_wallet);
+
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -1174,6 +1179,12 @@ public:
     //! Returns the addresses of the keys it reported this time. Throws nothing.
     std::vector<CTxDestination> NoteUnopenedKeys(std::optional<CPubKey>& new_default_key)
         EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Sets aside the key of a key record the load could not read, and logs its address.
+    void LoadUnreadableKey(const CPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! The keys of key records the load could not read.
+    std::vector<CPubKey> UnreadableKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Gives the wallet a new HD seed when it does not hold the one its HD chain names and may
     //! make keys. Returns the warning to show when it did.

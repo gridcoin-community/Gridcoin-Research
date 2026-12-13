@@ -22,8 +22,9 @@ another key too and is the key of an account.
   - The wallet locks and unlocks again, and starts again, in the same state.
   - A salvage of the file logs the two keys that hold the same data, and
     keeps the account and a move between accounts.
-  - A plain key record put into the encrypted wallet is left out by a
-    salvage, and the wallet loads.
+  - A plain key record put into the encrypted wallet is not loaded at the
+    start, and a salvage leaves it out of the file. The wallet loads both
+    times.
   - Importing the key's true secret replaces its record, and the key is back.
 """
 
@@ -218,8 +219,17 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         assert_equal(node.getaccountaddress("salvage account"), account)
         assert_equal(node.getbalance("salvage account"), account_balance)
 
-        self.log.info("A plain key record in the encrypted wallet is left out by a salvage, and the wallet loads")
+        self.log.info("A plain key record in the encrypted wallet is not loaded, and the wallet loads")
         node.walletrecord("put", plain_record[0][0].hex(), plain_record[0][1].hex())
+        with node.assert_debug_log([f"a plain key record of {funded} is from before the encryption"], timeout=60):
+            self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        assert node.validateaddress(funded)["ismine"]
+        assert_equal(len(records_of(node, "key")), 1)
+        assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
+
+        self.log.info("A salvage leaves it out of the file")
         with node.assert_debug_log([f"a plain key record of {funded} is left out", "Salvage recovered"], timeout=60):
             self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
         node = self.nodes[0]

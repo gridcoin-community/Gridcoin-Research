@@ -2836,80 +2836,102 @@ bool AppInit2(ThreadHandlerPtr threads)
     LogPrintf("Loading wallet...");
     bool fFirstRun = true;
     pwalletMain = new CWallet(walletFileName.string());
-    DBErrors nLoadWalletRet = pwalletMain->LoadWallet(fFirstRun);
-    if (nLoadWalletRet != DB_LOAD_OK)
-    {
-        if (nLoadWalletRet == DB_CORRUPT)
-            strErrors << _("Error loading wallet.dat: Wallet corrupted") << "\n";
-        else if (nLoadWalletRet == DB_NONCRITICAL_ERROR)
+
+    // A wallet that does not load stops the start here, before the rescan and the rest of the
+    // start write to its file. An exception in this step stops it the same way, with its message.
+    try {
+        DBErrors nLoadWalletRet = pwalletMain->LoadWallet(fFirstRun);
+        if (nLoadWalletRet != DB_LOAD_OK)
         {
-            string msg(_("Warning: error reading wallet.dat! All keys read correctly, but transaction data"
-                         " or address book entries might be missing or incorrect."));
-            InitWarning(msg);
+            if (nLoadWalletRet == DB_CORRUPT)
+                return InitError(strprintf(_("%s is damaged and cannot be loaded. Start with -salvagewallet to "
+                                             "recover what can be read from it, or restore the wallet from a backup. "
+                                             "The debug log says what could not be read."),
+                                           walletFileName.string()));
+            else if (nLoadWalletRet == DB_NONCRITICAL_ERROR)
+            {
+                bool keys_set_aside;
+                {
+                    LOCK(pwalletMain->cs_wallet);
+                    keys_set_aside = !pwalletMain->UnreadableKeys().empty();
+                }
+                if (keys_set_aside) {
+                    InitWarning(strprintf(_("Some key records of %s cannot be read. Their keys are set aside, and "
+                                            "getwalletinfo lists their addresses. The other keys loaded."),
+                                          walletFileName.string()));
+                } else {
+                    string msg(_("Warning: error reading wallet.dat! All keys read correctly, but transaction data"
+                                 " or address book entries might be missing or incorrect."));
+                    InitWarning(msg);
+                }
+            }
+            else if (nLoadWalletRet == DB_TOO_NEW)
+                return InitError(_("Error loading wallet.dat: Wallet requires newer version of Gridcoin"));
+            else if (nLoadWalletRet == DB_NEED_REWRITE)
+            {
+                strErrors << _("Wallet needed to be rewritten: restart Gridcoin to complete") << "\n";
+                LogPrintf("%s", strErrors.str());
+                return InitError(strErrors.str());
+            }
+            else
+                return InitError(_("Error loading wallet.dat"));
         }
-        else if (nLoadWalletRet == DB_TOO_NEW)
-            strErrors << _("Error loading wallet.dat: Wallet requires newer version of Gridcoin") << "\n";
-        else if (nLoadWalletRet == DB_NEED_REWRITE)
+
+        if (fFirstRun)
         {
-            strErrors << _("Wallet needed to be rewritten: restart Gridcoin to complete") << "\n";
-            LogPrintf("%s", strErrors.str());
-            return InitError(strErrors.str());
+            // So Clang doesn't complain, even though we are really essentially single-threaded here.
+            LOCK(pwalletMain->cs_wallet);
+
+            pwalletMain->SetMinVersion(wallet::FEATURE_LATEST);
+
+            // generate a new master key
+            CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
+            if (!pwalletMain->SetHDMasterKey(masterPubKey))
+                throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
         }
-        else
-            strErrors << _("Error loading wallet.dat") << "\n";
-    }
+        else if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+        {
+            LOCK(pwalletMain->cs_wallet);
 
-    if (fFirstRun)
-    {
-        // So Clang doesn't complain, even though we are really essentially single-threaded here.
-        LOCK(pwalletMain->cs_wallet);
+            // No passphrase opens an encrypted key without the master key record, which a salvage
+            // of a damaged file can lose. The wallet loads, so its addresses can be seen.
+            if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
+                InitWarning(strprintf(_("%s holds encrypted keys and no master key record, so no passphrase can "
+                                        "open them. Restore the wallet from a backup."), walletFileName.string()));
+            }
 
-        pwalletMain->SetMinVersion(wallet::FEATURE_LATEST);
-
-        // generate a new master key
-        CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
-        if (!pwalletMain->SetHDMasterKey(masterPubKey))
-            throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
-    }
-    else if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
-    {
-        LOCK(pwalletMain->cs_wallet);
-
-        // No passphrase opens an encrypted key without the master key record, which a salvage
-        // of a damaged file can lose. The wallet loads, so its addresses can be seen.
-        if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
-            InitWarning(strprintf(_("%s holds encrypted keys and no master key record, so no passphrase can "
-                                    "open them. Restore the wallet from a backup."), walletFileName.string()));
-        }
-
-        // A salvage that could not read the record of the HD seed leaves a wallet that cannot
-        // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
-        // encrypted one is locked here, and gets it at its first full unlock.
-        if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
-            InitWarning(*warning);
-        }
-    }
-
-    // A wallet that loaded without a default key takes one from the key pool. A new wallet has
-    // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
-    // default key. While the pool is empty and no key can be made, as in a locked wallet, the
-    // wallet stays without one, and the next start tries again.
-    if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
-    {
-        LOCK(pwalletMain->cs_wallet);
-
-        if (!pwalletMain->vchDefaultKey.IsValid()) {
-            CPubKey newDefaultKey;
-            if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
-                pwalletMain->SetDefaultKey(newDefaultKey);
-                if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
-                    strErrors << _("Cannot write default address") << "\n";
+            // A salvage that could not read the record of the HD seed leaves a wallet that cannot
+            // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
+            // encrypted one is locked here, and gets it at its first full unlock.
+            if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
+                InitWarning(*warning);
             }
         }
-    }
 
-    if (Params().IsMockableChain()) {
-        PlantRegtestPremineKey(pwalletMain);
+        // A wallet that loaded without a default key takes one from the key pool. A new wallet has
+        // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
+        // default key. Nor has one whose default key's record could not be read. While the pool is
+        // empty and no key can be made, as in a locked wallet, the wallet stays without one, and the
+        // next start tries again.
+        if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+        {
+            LOCK(pwalletMain->cs_wallet);
+
+            if (!pwalletMain->vchDefaultKey.IsValid() || !pwalletMain->HaveKey(pwalletMain->vchDefaultKey.GetID())) {
+                CPubKey newDefaultKey;
+                if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
+                    pwalletMain->SetDefaultKey(newDefaultKey);
+                    if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
+                        strErrors << _("Cannot write default address") << "\n";
+                }
+            }
+        }
+
+        if (Params().IsMockableChain()) {
+            PlantRegtestPremineKey(pwalletMain);
+        }
+    } catch (const std::exception& e) {
+        return InitError(strprintf(_("%s could not be loaded: %s"), walletFileName.string(), e.what()));
     }
 
     LogPrintf("%s", strErrors.str());

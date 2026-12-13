@@ -518,6 +518,31 @@ static bool IsKeyType(string strType)
             strType == "mkey" || strType == "ckey");
 }
 
+namespace {
+//! The type of a record and, for a key record, the public key its record key names.
+struct RecordName
+{
+    std::string type;
+    std::optional<CPubKey> pubkey;
+};
+
+RecordName NameOfRecord(CDataStream key)
+{
+    RecordName name;
+    try {
+        key >> name.type;
+        if (name.type == "key" || name.type == "wkey" || name.type == "ckey") {
+            std::vector<unsigned char> raw;
+            key >> raw;
+            const CPubKey pubkey(raw);
+            if (pubkey.IsValid()) name.pubkey = pubkey;
+        }
+    } catch (...) {
+    }
+    return name;
+}
+} // namespace
+
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 {
     LOCK(pwallet->cs_wallet);
@@ -527,6 +552,11 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     bool fNoncriticalErrors = false;
     DBErrors result = DB_LOAD_OK;
 
+    // The key records that could not be read. When there are such and no key loads, the file
+    // gives the wallet nothing to start from, and the load fails rather than let the start take
+    // the file for a new wallet.
+    unsigned int key_records_unread = 0;
+
     try {
         int nMinVersion = 0;
         if (Read((string)"minversion", nMinVersion))
@@ -535,6 +565,12 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
         }
+
+        // A plain key record in a file that holds encrypted keys is left from before the
+        // encryption. It is not loaded: a key store that holds a plain key refuses every
+        // encrypted one, and the plain key records come first in the file. A salvage leaves
+        // them out the same way.
+        const bool encrypted_keys = HasRecordOfType("ckey");
 
         // Get cursor
         Dbc* pcursor = GetCursor();
@@ -558,14 +594,36 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
                 return DB_CORRUPT;
             }
 
+            // What the record is, read before ReadKeyValue() takes the key apart.
+            const RecordName name = NameOfRecord(ssKey);
+            if (encrypted_keys && (name.type == "key" || name.type == "wkey")) {
+                LogPrintf("WARNING: %s: the wallet is encrypted, and a plain key record of %s is from before the "
+                          "encryption. It is not loaded, and stays in the file.", __func__,
+                          name.pubkey ? EncodeDestination(name.pubkey->GetID()) : "(unreadable)");
+                continue;
+            }
+
             // Try to be tolerant of single corrupt records:
             string strType, strErr;
             if (!ReadKeyValue(pwallet, ssKey, ssValue, wss, strType, strErr))
             {
-                // losing keys is considered a catastrophic error, anything else
-                // we assume the user can live with:
                 if (IsKeyType(strType))
-                    result = DB_CORRUPT;
+                {
+                    // A key record that cannot be read costs that key, not the wallet. The key
+                    // is set aside, and the wallet says so.
+                    fNoncriticalErrors = true;
+                    if (strType != "mkey") {
+                        ++key_records_unread;
+                        if (name.pubkey) {
+                            pwallet->LoadUnreadableKey(*name.pubkey);
+                        } else {
+                            LogPrintf("WARNING: %s: a %s record names no key that can be read. It stays in the file.",
+                                      __func__, strType);
+                        }
+                    } else {
+                        LogPrintf("WARNING: %s: a master key record cannot be read. It stays in the file.", __func__);
+                    }
+                }
                 else
                 {
                     // Leave other errors alone, if we try to fix them we might make things worse.
@@ -583,6 +641,16 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     catch (...)
     {
         result = DB_CORRUPT;
+    }
+
+    if (key_records_unread > 0) {
+        std::set<CKeyID> loaded;
+        pwallet->GetKeys(loaded);
+        if (loaded.empty()) {
+            LogPrintf("ERROR: %s: the wallet file has %u key records and none of them can be read.", __func__,
+                      key_records_unread);
+            result = DB_CORRUPT;
+        }
     }
 
     if (fNoncriticalErrors && result == DB_LOAD_OK)
@@ -1565,6 +1633,31 @@ bool CWalletDB::WriteWalletUuid(const std::vector<unsigned char>& uuid)
 {
     nWalletDBUpdated++;
     return Write(std::string("walletuuid"), uuid);
+}
+
+bool CWalletDB::HasRecordOfType(const std::string& type)
+{
+    Dbc* pcursor = GetCursor();
+    if (!pcursor) {
+        return false;
+    }
+
+    // The first record whose key is not below the type alone.
+    CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+    CDataStream ssValue(SER_DISK, CLIENT_VERSION);
+    ssKey << type;
+    bool found = false;
+    if (ReadAtCursor(pcursor, ssKey, ssValue, DB_SET_RANGE) == 0) {
+        try {
+            std::string found_type;
+            ssKey >> found_type;
+            found = found_type == type;
+        } catch (...) {
+        }
+    }
+    pcursor->close();
+
+    return found;
 }
 
 bool CWalletDB::ReadRawRecords(std::vector<CDBEnv::KeyValPair>& records)
