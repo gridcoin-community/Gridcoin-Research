@@ -49,6 +49,10 @@ print_help() {
     echo "                      (contrib/devtools/check-build-warnings.sh). CI sets it. Options: true, false."
     echo "                      Default: false. It sees only what the run compiles: rerun after a"
     echo "                      failure with CLEAN_BUILD=main to see every warning again."
+    echo "  ENABLE_QML=<bool>   Build the QML front end's C++ module and its tests. Options: true, false."
+    echo "                      Default: false. Needs WITH_GUI=true and USE_QT6=true. Native installs"
+    echo "                      the Qt Quick packages unless SKIP_DEPS=true; the depends and win64"
+    echo "                      targets use the depends Qt, which builds Qt Quick."
     echo "  EXTRA_CMAKE_ARGS    Pass additional arguments to CMake (e.g. '-DBoost_USE_STATIC_LIBS=ON')"
     echo "  CC=<path>           Override C compiler (also read from the CC environment variable)."
     echo "  CXX=<path>          Override C++ compiler (also read from the CXX environment variable)."
@@ -127,8 +131,9 @@ get_current_git_state() {
     fi
 }
 
-# Git state captured by should_skip_build at skip-decision time (i.e., just
-# before a build starts) and recorded by write_build_state on success.
+# Build state captured by should_skip_build at skip-decision time (i.e.,
+# just before a build starts) and recorded by write_build_state on success:
+# the git state, with a +qml suffix when ENABLE_QML=true.
 CAPTURED_BUILD_STATE=""
 
 # Check if we can skip the build
@@ -158,6 +163,18 @@ should_skip_build() {
             return 1
             ;;
     esac
+
+    # ENABLE_QML changes the CMake configuration but not the sources, so the
+    # git state alone would let a rerun that only flips it skip as up to date.
+    # Fold it into the state compared below and recorded by write_build_state.
+    # Only the non-default value adds a suffix, so an ENABLE_QML=false run
+    # compares the git state alone. The suffix is added after the
+    # indeterminate-state check above, so an "unknown" or difffail state
+    # never becomes one that can match.
+    if [ "$ENABLE_QML" = "true" ]; then
+        CURRENT_STATE="${CURRENT_STATE}+qml"
+        CAPTURED_BUILD_STATE="$CURRENT_STATE"
+    fi
 
     # If explicit clean requested, never skip
     if [ "$CLEAN_BUILD" == "true" ] || [ "$CLEAN_BUILD" == "main" ]; then
@@ -276,6 +293,7 @@ WITH_GUI="true"
 WITH_DOCS="false"
 USE_QT6="true"
 ENABLE_MULTIPROCESS="false"
+ENABLE_QML="false"
 # Seed from the conventional CC/CXX environment variables; a positional
 # CC=/CXX= argument (parsed below) still overrides them.
 CC_OVERRIDE="${CC:-}"
@@ -323,6 +341,10 @@ for arg in "$@"; do
             ENABLE_MULTIPROCESS="${arg#*=}"
             shift
             ;;
+        ENABLE_QML=*)
+            ENABLE_QML="${arg#*=}"
+            shift
+            ;;
         PARALLEL=*)
             PARALLEL="${arg#*=}"
             shift
@@ -366,6 +388,14 @@ done
 # Validate Target
 if [[ ! "$TARGET" =~ ^(native|depends|win64|macos|all)$ ]]; then
     echo "Error: Invalid TARGET '$TARGET'. Must be one of: native, depends, win64, macos, all."
+    exit 1
+fi
+
+# The QML module needs Qt 6 with Qt Quick: the system Qt for the native and
+# macOS targets, and the depends Qt, which builds Qt Quick, for the depends and
+# win64 targets.
+if [ "$ENABLE_QML" = "true" ] && { [ "$WITH_GUI" != "true" ] || [ "$USE_QT6" != "true" ]; }; then
+    echo "Error: ENABLE_QML=true needs WITH_GUI=true and USE_QT6=true."
     exit 1
 fi
 
@@ -428,6 +458,14 @@ else
     MULTIPROCESS_CMAKE_FLAG="-DENABLE_MULTIPROCESS=OFF"
 fi
 
+# QML front end module. Passed to every target's CMake invocation, as the
+# multiprocess flag is.
+if [ "$ENABLE_QML" = "true" ]; then
+    QML_CMAKE_FLAG="-DENABLE_QML=ON"
+else
+    QML_CMAKE_FLAG="-DENABLE_QML=OFF"
+fi
+
 # Determine Concurrency
 if [ -n "$PARALLEL" ]; then
     CORES="$PARALLEL"
@@ -457,6 +495,7 @@ echo "Lock Order:   $DEBUG_LOCKORDER"
 echo "Qt6:          $USE_QT6"
 echo "Multiprocess: $ENABLE_MULTIPROCESS"
 echo "Fail on Warn: $FAIL_ON_WARNINGS"
+echo "QML:          $ENABLE_QML"
 if [ -n "$MANUAL_QT_PATH" ]; then echo "Manual Qt:    $MANUAL_QT_PATH"; fi
 if [ -n "$EXTRA_ARGS" ]; then     echo "Extra Args:   $EXTRA_ARGS"; fi
 if [ -n "$CC_OVERRIDE" ]; then    echo "C Compiler:   $CC_OVERRIDE"; fi
@@ -478,8 +517,8 @@ else
     # Check if the dependency script exists
     if [ -f "./install_dependencies.sh" ]; then
         source ./install_dependencies.sh
-        # Pass TARGET, USE_QT6, and WITH_GUI to install_deps
-        install_deps "$TARGET" "$USE_QT6" "$WITH_GUI" "$ENABLE_MULTIPROCESS"
+        # Pass TARGET, USE_QT6, WITH_GUI, ENABLE_MULTIPROCESS and ENABLE_QML to install_deps
+        install_deps "$TARGET" "$USE_QT6" "$WITH_GUI" "$ENABLE_MULTIPROCESS" "$ENABLE_QML"
     else
         echo "Error: install_dependencies.sh not found. Cannot install dependencies."
         exit 1
@@ -515,6 +554,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "native" ]] && [[ "$(uname -s)" == "Lin
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
+            $QML_CMAKE_FLAG \
             -DENABLE_QRENCODE=ON \
             -DUSE_DBUS=ON \
             -DENABLE_UPNP=ON \
@@ -609,6 +649,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "depends" ]] && [[ "$(uname -s)" == "Li
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
+            $QML_CMAKE_FLAG \
             -DUSE_QT6=ON \
             -DSTATIC_LIBS=ON \
             -DENABLE_UPNP=ON \
@@ -707,6 +748,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "win64" ]] && [[ "$(uname -s)" == "Linu
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
+            $QML_CMAKE_FLAG \
             -DUSE_QT6=ON \
             -DENABLE_UPNP=ON \
             -DENABLE_TESTS=ON \
@@ -837,6 +879,7 @@ if [[ "$TARGET" == "all" || "$TARGET" == "macos" ]] && [[ "$(uname -s)" == "Darw
             $DOCS_CMAKE_FLAG \
             $LOCKORDER_CMAKE_FLAG \
             $MULTIPROCESS_CMAKE_FLAG \
+            $QML_CMAKE_FLAG \
             -DENABLE_QRENCODE=ON \
             -DENABLE_UPNP=ON \
             -DENABLE_PIE=ON \
