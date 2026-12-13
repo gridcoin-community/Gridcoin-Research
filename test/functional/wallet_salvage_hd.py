@@ -70,13 +70,14 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         node.setmocktime(node.mock_now() + 64)
         node.generatetoaddress(1, address)
 
-    def seed_record(self, node, seed_id):
-        """The record key of the encrypted key record of an HD seed. Its key data has the path "m" and names the
-        seed itself, in the byte order of the record (getwalletinfo shows the id reversed)."""
+    def seed_record(self, node, seed_id, kind=b"\x04ckey"):
+        """The record key of the key record of an HD seed, encrypted unless \\p kind says otherwise. Its key data
+        has the path "m" and names the seed itself, in the byte order of the record (getwalletinfo shows the id
+        reversed)."""
         found = [key[len(b"\x07keymeta"):] for key, value in records_of(node, "keymeta")
                  if value[13:13 + value[12]] == b"m" and value[13 + value[12]:33 + value[12]][::-1].hex() == seed_id]
         assert_equal(len(found), 1)
-        return b"\x04ckey" + found[0]
+        return kind + found[0]
 
     def run_test(self):
         node = self.nodes[0]
@@ -207,6 +208,18 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert node.validateaddress(lost_child)["ismine"]
         assert_greater_than(node.gettransaction(paid)["confirmations"], 0)
         assert_equal(node.getbalance(), balance)
+
+        self.log.info("A salvage that cannot keep the seed says so, and the start makes it again from the phrase")
+        seed_key = self.seed_record(node, seed, kind=b"\x03key")
+        other = [value for key, value in records_of(node, "key") if key != seed_key][0]
+        node.walletrecord("put", seed_key.hex(), other.hex())
+        with node.assert_debug_log([f"the HD chain names the seed {seed}, which the salvage could not keep",
+                                    "is made again from the seed phrase record"], timeout=60):
+            self.salvage()
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+        assert node.validateaddress(lost_child)["ismine"]
 
         self.log.info("Encrypting stops the node, and the wallet file keeps the encryption")
         node.encryptwallet(PASSPHRASE)

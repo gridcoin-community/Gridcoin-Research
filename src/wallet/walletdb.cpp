@@ -990,6 +990,11 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
                 error = "the seed phrase is not the size of one";
                 return false;
             }
+            // Bytes after what the wallet reads cost nothing, and the phrase is kept.
+            if (!value.empty()) {
+                LogPrintf("WARNING: CWalletDB::Recover: a %s record has %u bytes after what the wallet reads. It is "
+                          "kept.", type, (unsigned int) value.size());
+            }
         } else if (type == "cscript") {
             uint160 hash;
             CScript script;
@@ -1012,6 +1017,15 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
             if (!value.empty()) {
                 error = "the version is not whole";
                 return false;
+            }
+        } else if (type == "hdchain") {
+            // Key material, kept whenever it reads. Bytes after what the wallet reads cost nothing,
+            // and leaving the record out for them could cost the wallet every key.
+            CHDChain chain;
+            value >> chain;
+            if (!value.empty()) {
+                LogPrintf("WARNING: CWalletDB::Recover: a %s record has %u bytes after what the wallet reads. It is "
+                          "kept.", type, (unsigned int) value.size());
             }
         } else if (type == "orderposnext") {
             int64_t next;
@@ -1354,6 +1368,9 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // What follows the type in the record key of a key that was written back. Key data is
     // kept for such a key, and for a key made from an HD seed.
     std::set<std::vector<unsigned char>> kept_keys;
+
+    // The ids of the keys written back, to see whether the HD chain's seed is among them.
+    std::set<CKeyID> kept_ids;
     std::vector<const CDBEnv::KeyValPair*> key_data;
 
     // The encrypted secret of each encrypted key, to see one held by two keys.
@@ -1520,6 +1537,14 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         if (plain_key || *type == "ckey") {
             ++keys_kept;
             kept_keys.insert(std::vector<unsigned char>(row.first.begin() + 1 + type->size(), row.first.end()));
+            try {
+                CDataStream key(row.first, SER_DISK, CLIENT_VERSION);
+                std::string read_type;
+                CPubKey pubkey;
+                key >> read_type >> pubkey;
+                kept_ids.insert(pubkey.GetID());
+            } catch (...) {
+            }
         }
 
         if (*type == "ckey") {
@@ -1563,6 +1588,16 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             continue;
         }
         write_back("keymeta", *row);
+    }
+
+    // The HD chain names the seed that new keys come from. A salvage that could not keep that
+    // seed says so here; the wallet makes it again from the seed phrase record where it can,
+    // and gets a new seed otherwise, when its keys are next open.
+    const CKeyID chain_seed = others.GetHDChain().masterKeyID;
+    if (!chain_seed.IsNull() && !kept_ids.count(chain_seed)) {
+        LogPrintf("WARNING: CWalletDB::Recover: the HD chain names the seed %s, which the salvage could not keep. "
+                  "The wallet makes it again from the seed phrase record where it can, and otherwise gets a new "
+                  "seed, when its keys are next open.", chain_seed.GetHex());
     }
 
     if (held_order_next || highest_order) {
