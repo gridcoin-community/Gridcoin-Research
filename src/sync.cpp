@@ -12,6 +12,8 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <type_traits>
 
 #ifdef DEBUG_LOCKCONTENTION
 void PrintLockContention(const char* pszName, const char* pszFile, int nLine)
@@ -176,43 +178,90 @@ static void potential_deadlock_detected(const LockPair& mismatch, const LockStac
     }
 }
 
+//! A thread locked a non-recursive mutex it already holds. push_lock calls
+//! this after it has taken the new entry off the stack and released
+//! dd_mutex; lock_stack is the stack with that entry still on top. Unlike an
+//! inversion, a double lock never goes on: it throws only when the throw flag
+//! is set and the abort flag is not (as sync_tests and DoS_tests set them),
+//! and aborts otherwise.
+static void double_lock_detected(const void* mutex, const LockStack& lock_stack)
+{
+    LogPrintf("DOUBLE LOCK DETECTED");
+    LogPrintf("Lock order:");
+    for (const LockStackItem& i : lock_stack) {
+        LogPrintf("%s %s", i.first == mutex ? " (*)" : "", i.second.ToString());
+    }
+    if (g_debug_lockorder_throw_exception && !g_debug_lockorder_abort) {
+        throw std::logic_error("double lock detected");
+    }
+    tfm::format(std::cerr,
+                "Assertion failed: detected double lock for %s, details in debug log.\n",
+                lock_stack.back().second.ToString());
+    abort();
+}
+
 template <typename MutexType>
 static void push_lock(MutexType* c, const CLockLocation& locklocation)
 {
+    constexpr bool is_recursive_mutex = std::is_base_of<std::recursive_mutex, MutexType>::value;
+
     LockData& lockdata = GetLockData();
-    std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
 
-    LockStack& lock_stack = lockdata.m_lock_stacks[std::this_thread::get_id()];
-    lock_stack.emplace_back(c, locklocation);
+    // A double lock is found under dd_mutex and reported after dd_mutex is
+    // released. The report aborts, and Boost.Test catches a SIGABRT and goes
+    // on with the run; a report made under dd_mutex would leave it locked,
+    // and every later push_lock, pop_lock and DeleteLock would wait on it.
+    std::optional<LockStack> double_lock_stack;
+    {
+        std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
 
-    // A TRY_LOCK_ORDER_EXEMPT acquisition is outside the hierarchy: record no
-    // order into it and check none. It stays on the stack, because the lock
-    // it took is held like any other, and a blocking lock taken while it is
-    // held is a real order, recorded and checked below when that lock is
-    // pushed. A plain TRY_LOCK is deliberately still ordered (sync.h).
-    if (locklocation.IsOrderExempt()) return;
+        LockStack& lock_stack = lockdata.m_lock_stacks[std::this_thread::get_id()];
+        lock_stack.emplace_back(c, locklocation);
 
-    for (const LockStackItem& i : lock_stack) {
-        if (i.first == c)
+        // A non-recursive mutex this thread already holds. Checked before the
+        // order-exempt return below, so a TRY_LOCK_ORDER_EXEMPT is caught too.
+        // A recursive mutex may be locked again by the thread that holds it.
+        for (size_t j = 0; j + 1 < lock_stack.size(); ++j) {
+            if (lock_stack[j].first != c) continue;
+            if (is_recursive_mutex) break;
+            double_lock_stack.emplace(lock_stack);
+            lock_stack.pop_back();
             break;
-
-        const LockPair p1 = std::make_pair(i.first, c);
-        if (lockdata.lockorders.count(p1))
-            continue;
-
-        const LockPair p2 = std::make_pair(c, i.first);
-        if (lockdata.lockorders.count(p2)) {
-            auto lock_stack_copy = lock_stack;
-            // Only pop_back if not continuing program operation
-            if (g_debug_lockorder_abort || g_debug_lockorder_throw_exception) lock_stack.pop_back();
-            potential_deadlock_detected(p1, lockdata.lockorders[p2], lock_stack_copy);
-            // potential_deadlock_detected() does not return unless both g_debug_lockorder_abort and
-            // g_debug_lockorder_throw_exception are false.
         }
 
-        lockdata.lockorders.emplace(p1, lock_stack);
-        lockdata.invlockorders.insert(p2);
+        if (!double_lock_stack) {
+            // A TRY_LOCK_ORDER_EXEMPT acquisition is outside the hierarchy: record no
+            // order into it and check none. It stays on the stack, because the lock
+            // it took is held like any other, and a blocking lock taken while it is
+            // held is a real order, recorded and checked below when that lock is
+            // pushed. A plain TRY_LOCK is deliberately still ordered (sync.h).
+            if (locklocation.IsOrderExempt()) return;
+
+            for (const LockStackItem& i : lock_stack) {
+                if (i.first == c)
+                    break;
+
+                const LockPair p1 = std::make_pair(i.first, c);
+                if (lockdata.lockorders.count(p1))
+                    continue;
+
+                const LockPair p2 = std::make_pair(c, i.first);
+                if (lockdata.lockorders.count(p2)) {
+                    auto lock_stack_copy = lock_stack;
+                    // Only pop_back if not continuing program operation
+                    if (g_debug_lockorder_abort || g_debug_lockorder_throw_exception) lock_stack.pop_back();
+                    potential_deadlock_detected(p1, lockdata.lockorders[p2], lock_stack_copy);
+                    // potential_deadlock_detected() does not return unless both g_debug_lockorder_abort and
+                    // g_debug_lockorder_throw_exception are false.
+                }
+
+                lockdata.lockorders.emplace(p1, lock_stack);
+                lockdata.invlockorders.insert(p2);
+            }
+        }
     }
+
+    if (double_lock_stack) double_lock_detected(c, *double_lock_stack);
 }
 
 static void pop_lock()

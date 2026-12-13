@@ -64,13 +64,24 @@ void DeleteLock(void* cs);
 bool LockStackEmpty();
 
 /**
- * Lock-order debugging flags (state lives in sync.cpp). When the abort flag
- * (SetLockOrderDebugAbort) is set, potential_deadlock_detected() calls abort()
- * instead of just logging and throwing a std::logic_error; when the
- * throw-exception flag (SetLockOrderDebugThrowException) is set, it throws that
- * logic_error. Both initialize to false; the DEBUG_LOCKORDER unit test toggles
- * them (throw on, abort off) to exercise the detector without aborting the
- * process. Exposed as functions, not externs, so this header stays stateless.
+ * Lock-order debugging flags (state lives in sync.cpp): the abort flag
+ * (SetLockOrderDebugAbort) and the throw-exception flag
+ * (SetLockOrderDebugThrowException). Both initialize to false.
+ *
+ * - A lock-order inversion (potential_deadlock_detected()) is logged; then the
+ *   process aborts if the abort flag is set, else a std::logic_error is thrown
+ *   if the throw flag is set, else the program goes on.
+ * - A double lock, a thread locking a non-recursive mutex it already holds
+ *   (double_lock_detected()), is logged; then the process aborts unless the
+ *   throw flag is set and the abort flag is not, in which case a
+ *   std::logic_error is thrown. It never goes on: a blocking lock would
+ *   deadlock, and a try-lock of a std::mutex the thread holds is undefined
+ *   behaviour.
+ *
+ * sync_tests and DoS_tests set throw on and abort off to exercise the checks
+ * without aborting the process; the cases of the disabled sync_abort_tests
+ * suite abort. Exposed as functions, not externs, so this header stays
+ * stateless.
  */
 bool GetLockOrderDebugAbort();
 void SetLockOrderDebugAbort(bool enable);

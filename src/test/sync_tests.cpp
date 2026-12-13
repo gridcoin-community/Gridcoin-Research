@@ -322,6 +322,85 @@ BOOST_AUTO_TEST_CASE(the_gui_thread_report_is_one_line)
     BOOST_CHECK_EQUAL(report->back(), '\n');
 }
 
+// A double lock: the thread locks a non-recursive mutex it already holds. The
+// second acquisition runs in a lambda, which Clang's thread-safety analysis
+// reads with nothing held: it rejects a re-acquire in the same body, of a
+// RecursiveMutex too, because AnnotatedMixin is not a reentrant capability.
+//
+// Without the check, a try-lock of a std::mutex the thread holds is undefined
+// behaviour (glibc's returns false), and a blocking lock deadlocks.
+BOOST_AUTO_TEST_CASE(double_lock_try_lock_of_a_mutex_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK(!LockStackEmpty());
+        BOOST_CHECK_EQUAL(ReportFrom([&] { TRY_LOCK(m, l2); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+BOOST_AUTO_TEST_CASE(double_lock_blocking_lock_of_a_mutex_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK(m); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// The check runs before an order-exempt try-lock leaves the order checks.
+BOOST_AUTO_TEST_CASE(double_lock_order_exempt_try_lock_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { TRY_LOCK_ORDER_EXEMPT(m, l2); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// A recursive mutex may be locked again by the thread that holds it.
+BOOST_AUTO_TEST_CASE(relocking_a_recursive_mutex_does_not_throw)
+{
+    ThrowOnReport guard;
+
+    RecursiveMutex rm;
+    {
+        LOCK(rm);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK(rm); }), "");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
 #endif // DEBUG_LOCKORDER
 
 BOOST_AUTO_TEST_SUITE_END()
+
+#ifdef DEBUG_LOCKORDER
+// Disabled, so a run with no filter and the per-suite isolation script skip
+// it: its case calls abort(), which Boost catches and reports as a failure.
+BOOST_AUTO_TEST_SUITE(sync_abort_tests, *boost::unit_test::disabled())
+
+// With neither flag set, the checker's default, a double lock aborts.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_by_default)
+{
+    BOOST_REQUIRE(!GetLockOrderDebugAbort());
+    BOOST_REQUIRE(!GetLockOrderDebugThrowException());
+
+    Mutex outer;
+    LOCK(outer);
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+#endif // DEBUG_LOCKORDER

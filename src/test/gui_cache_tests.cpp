@@ -818,8 +818,8 @@ BOOST_AUTO_TEST_CASE(lock_order_all_paths_at_once)
 {
     BOOST_REQUIRE(pwalletMain);
 
-    // The lock-order checker logs each report and goes on (DEBUG_LOCKORDER
-    // reports never abort), so count the reports it logs.
+    // The lock-order checker logs each inversion report and goes on (with the
+    // abort flag off an inversion does not abort), so count the reports it logs.
     std::atomic<int> reports{0};
     const auto callback = LogInstance().PushBackCallback([&reports](const std::string& line) {
         if (line.find("POTENTIAL DEADLOCK DETECTED") != std::string::npos) ++reports;
