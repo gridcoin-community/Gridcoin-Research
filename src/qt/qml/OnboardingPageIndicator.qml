@@ -21,7 +21,7 @@ Item {
         delegate: Circle {
             radius: ListView.isCurrentItem ? 5 : 4
             color: ListView.isCurrentItem ? MMPTheme.cWhite : MMPTheme.translucent(MMPTheme.cBlack, 0.4)
-            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
         }
     }
 }

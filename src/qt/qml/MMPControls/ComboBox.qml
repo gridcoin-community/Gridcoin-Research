@@ -19,7 +19,7 @@ T.ComboBox {
     leftPadding: padding + 5
 
     delegate: ItemDelegate {
-        width: parent.width
+        width: parent ? parent.width : 0
         height: 24
         text: control.textRole ? (Array.isArray(control.model) ? modelData[control.textRole] : model[control.textRole]) : modelData
         font.pixelSize: MMPTheme.baseFont.pixelSize

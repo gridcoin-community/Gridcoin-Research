@@ -14,7 +14,7 @@ Item {
     property alias account: addressLabel.text
     property alias icon: transactionIcon.source
     height: 42  //Chosen to have a fit of 7 transactions on the page
-    width: parent.width
+    width: parent ? parent.width : 0
 
     Image {
         id: transactionIcon

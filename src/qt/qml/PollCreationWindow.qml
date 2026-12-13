@@ -775,7 +775,7 @@ Window {
                                         ListElement {projectName: "Einstein@home"}
                                     }
                                     delegate: MouseArea {
-                                        width: parent.width
+                                        width: parent ? parent.width : 0
                                         height: 25
                                         onClicked: currentProjectsListView.currentIndex=index
                                         property alias projectName: projectNameDataLabel.text

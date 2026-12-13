@@ -50,7 +50,7 @@ Rectangle {
                 id: headerArea
                 property bool ascending: false
                 property bool active: tableHeaderRect.currentSortIndex === model.index
-                height: parent.height
+                height: parent ? parent.height : 0
                 width: modelData.width
                 implicitWidth: headerLabel.implicitWidth+headerArrow.implicitWidth+headerArea.anchors.leftMargin+headerLabel.anchors.leftMargin
                 clip: true

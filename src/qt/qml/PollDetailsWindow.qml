@@ -151,7 +151,7 @@ Window {
                 delegate: Item {
                     id: resultDelegate
                     height: 80
-                    width: parent.width
+                    width: parent ? parent.width : 0
 
                     Rectangle {
                         id: separatorRect

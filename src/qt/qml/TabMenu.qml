@@ -140,7 +140,7 @@ Rectangle {
             model: menuModel
             currentIndex: 0
             delegate: MenuButton {
-                width: parent.width
+                width: parent ? parent.width : 0
                 height: buttonHeight
                 labelText: label
                 imagePath: MMPTheme.themeSelect(lightImageSource, darkImageSource)

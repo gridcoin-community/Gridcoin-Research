@@ -157,7 +157,7 @@ Rectangle {
                     }
                 }
                 delegate: MouseArea {
-                    width: parent.width
+                    width: parent ? parent.width : 0
                     height: 25
                     onClicked: addressListView.currentIndex=index
                     Rectangle {

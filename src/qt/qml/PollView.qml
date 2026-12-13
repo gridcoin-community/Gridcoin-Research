@@ -272,7 +272,7 @@ Rectangle {
             }
         }
         delegate: Rectangle {
-            width: parent.width
+            width: parent ? parent.width : 0
             height: 155
             color: MMPTheme.bodyColor
             radius: 4

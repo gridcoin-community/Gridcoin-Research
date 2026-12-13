@@ -220,6 +220,12 @@ void QmlOverviewWiringTests::overviewShowsAdapters()
     harness.researcher_context.m_snapshot.accrual_near_limit = 100;
     harness.researcher_context.m_snapshot.accrual = 150;
     harness.pushResearcher();
+    // A row of the recent list logs as the list drops it, after every other
+    // check here has passed, so the messages are collected until the models are
+    // detached and the root is gone.
+    g_messages.clear();
+    g_previous_handler = qInstallMessageHandler(CollectMessage);
+    qml_test::ScopeExit restore_handler([] { qInstallMessageHandler(g_previous_handler); });
 
     std::atomic<int> disconnects{0};
     qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
@@ -264,6 +270,11 @@ void QmlOverviewWiringTests::overviewShowsAdapters()
         if (child->property("text").toString() == QStringLiteral("Privacy Enabled...")) privacy_text = true;
     }
     QVERIFY2(privacy_text, "no child of nothingYet reads \"Privacy Enabled...\"");
+
+    fe.detachModels();
+    fe.destroyMain();
+    const QStringList problems = MessagesNaming({QStringLiteral("RecentTransactionItem.qml")});
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
 }
 
 void QmlOverviewWiringTests::untrustedTextIsPlain()
@@ -279,6 +290,9 @@ void QmlOverviewWiringTests::untrustedTextIsPlain()
     rows[0].credit = COIN;
     harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
     harness.node.setWarnings("<b>w</b>");
+    g_messages.clear();
+    g_previous_handler = qInstallMessageHandler(CollectMessage);
+    qml_test::ScopeExit restore_handler([] { qInstallMessageHandler(g_previous_handler); });
 
     std::atomic<int> disconnects{0};
     qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
@@ -308,6 +322,11 @@ void QmlOverviewWiringTests::untrustedTextIsPlain()
     QCOMPARE(polls->property("textFormat").toInt(), PLAIN_TEXT);
     QCOMPARE(address->property("textFormat").toInt(), PLAIN_TEXT);
     QCOMPARE(footer->property("textFormat").toInt(), PLAIN_TEXT);
+
+    fe.detachModels();
+    fe.destroyMain();
+    const QStringList problems = MessagesNaming({QStringLiteral("RecentTransactionItem.qml")});
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
 }
 
 void QmlOverviewWiringTests::footerFollowsState()

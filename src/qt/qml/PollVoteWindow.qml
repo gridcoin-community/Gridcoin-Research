@@ -114,7 +114,7 @@ Window {
                 delegate: Item {
                     id: optionDelegate
                     height: votechoiceLoader.implicitHeight
-                    width: parent.width
+                    width: parent ? parent.width : 0
                     Loader {
                         id: votechoiceLoader
                         width: voteOptionsListView.width
