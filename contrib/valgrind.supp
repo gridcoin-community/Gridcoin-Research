@@ -43,6 +43,13 @@
    fun:__os_io
 }
 {
+   Suppress libdb reading the lock mode of a cursor stack entry in the salvage's own page table, a database without locking that never sets it; either branch releases no lock
+   Memcheck:Cond
+   fun:__bam_stkrel
+   ...
+   fun:__db_salvage_*
+}
+{
    Suppress leveldb warning (leveldb::InitModule()) - https://github.com/google/leveldb/issues/113
    Memcheck:Leak
    match-leak-kinds: reachable
