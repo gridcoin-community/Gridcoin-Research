@@ -32,6 +32,9 @@ private slots:
     void setDataWindowRefusalsMap();
     void sortWindowColumnsUsesRawValues();
     void labelColumnWithoutAddressModel();
+    void rowForAddressTracksSorting();
+    void addRowRemainderPrecheckSkipsInterface();
+    void addRowRollsBackRefusedFollowUp();
 };
 
 #endif // BITCOIN_QT_TEST_SIDESTAKEMODELTESTS_H
