@@ -43,9 +43,18 @@ EditSideStakeDialog::EditSideStakeDialog(Mode mode, QWidget* parent)
         ui->endDateEdit->setEnabled(enabled);
 
         if (enabled) {
-            // Inclusive-end convenience: newly enabling a window ends it at the
-            // last second of the picked local day.
-            ui->endDateEdit->setDateTime(QDateTime(ui->endDateEdit->date(), QTime(23, 59, 59)));
+            if (!m_loading && m_loaded_end != 0 && !m_end_edited) {
+                // Re-enabling back to the loaded end: restore the stored
+                // value instead of snapping today over it, and do not count
+                // this programmatic set as a user edit.
+                m_loading = true;
+                ui->endDateEdit->setDateTime(QDateTime::fromSecsSinceEpoch(m_loaded_end));
+                m_loading = false;
+            } else {
+                // Inclusive-end convenience: newly enabling a window ends it
+                // at the last second of the picked local day.
+                ui->endDateEdit->setDateTime(QDateTime(ui->endDateEdit->date(), QTime(23, 59, 59)));
+            }
         }
 
         updateEndUtcEcho();
@@ -230,12 +239,31 @@ bool EditSideStakeDialog::saveCurrentRow()
             success = write(SideStakeTableModel::Remainder, remainder);
         }
 
-        if (success && start_touched && start_time != m_loaded_start) {
-            success = write(SideStakeTableModel::StartDate, start_time);
-        }
+        const bool start_changed = start_touched && start_time != m_loaded_start;
+        const bool end_changed = end_touched && end_time != m_loaded_end;
 
-        if (success && end_touched && end_time != m_loaded_end) {
-            success = write(SideStakeTableModel::EndDate, end_time);
+        const auto write_start = [&] { return write(SideStakeTableModel::StartDate, start_time); };
+        const auto write_end = [&] { return write(SideStakeTableModel::EndDate, end_time); };
+
+        // A forward window move is coherent as a pair yet invalid as an
+        // intermediate state: the node validates the new start against the
+        // still-stored end, so a start-first write would be refused even
+        // though the requested pair is legal. Issue the end first exactly
+        // then; for any legal pair at least one order keeps every
+        // intermediate state legal too.
+        const bool end_first = start_changed && end_changed
+            && start_time != 0 && m_loaded_end != 0 && start_time > m_loaded_end;
+
+        if (end_first) {
+            success = write_end() && write_start();
+        } else if (start_changed) {
+            success = write_start();
+
+            if (success && end_changed) {
+                success = write_end();
+            }
+        } else if (end_changed) {
+            success = write_end();
         }
 
         // A remainder rule stores no percentage and the node refuses

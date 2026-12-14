@@ -622,8 +622,13 @@ QString SideStakeTableModel::addRow(const QString &address, const QString &alloc
     const std::string added_address = result.address;
 
     auto roll_back_add = [&] {
+        // The refresh below resets the edit status to OK; capture the
+        // follow-up's refusal first so the caller still reports why the add
+        // failed instead of falling into the silent unknown-reason path.
+        const EditStatus refused = m_edit_status;
         RunEdit(m_options_model, [&] { return m_sidestake_manager.deleteLocal(added_address); });
         updateSideStakeTableModel();
+        m_edit_status = refused;
     };
 
     auto follow_up = [&](auto&& command) -> bool {
