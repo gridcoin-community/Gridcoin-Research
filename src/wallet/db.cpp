@@ -183,20 +183,60 @@ void CDBEnv::MakeMock()
     fMockDb = true;
 }
 
+//! The bytes of \p path, or nullopt when they cannot be read.
+static std::optional<std::string> ReadFileBytes(const fs::path& path)
+{
+    fsbridge::ifstream in(path, std::ios_base::in | std::ios_base::binary);
+    if (!in.is_open()) return std::nullopt;
+    std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (in.bad()) return std::nullopt;
+    return bytes;
+}
+
+//! Writes \p bytes to \p out, commits them to the disk and closes \p out.
+static bool WriteBytesAndClose(FILE* out, const std::string& bytes)
+{
+    const bool written = fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size() && fflush(out) == 0
+                         && FileCommit(out);
+    return fclose(out) == 0 && written;
+}
+
 //! Writes the bytes of \p from over \p to, through a link if \p to is one, and commits them to
 //! the disk before it returns.
 static bool CopyFileBytes(const fs::path& from, const fs::path& to)
 {
-    fsbridge::ifstream in(from, std::ios_base::in | std::ios_base::binary);
-    if (!in.is_open()) return false;
-    const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    if (in.bad()) return false;
+    const std::optional<std::string> bytes = ReadFileBytes(from);
+    if (!bytes) return false;
 
     FILE* out = fsbridge::fopen(to, "wb");
     if (!out) return false;
-    const bool written = fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size() && fflush(out) == 0
-                         && FileCommit(out);
-    return fclose(out) == 0 && written;
+    return WriteBytesAndClose(out, *bytes);
+}
+
+//! Writes the bytes of \p from to \p to, a new file that is owner-only before a byte is written
+//! to it (fsmodes::CreateNewOwnerOnlyFile), and commits them to the disk before it returns. A
+//! name that is taken, by a link too, is refused, and nothing there is opened or changed.
+//! \p created says whether \p to was made here, so that after a failure the caller removes only
+//! a file of its own.
+static bool CopyFileBytesToNewFile(const fs::path& from, const fs::path& to, bool& created)
+{
+    created = false;
+    const std::optional<std::string> bytes = ReadFileBytes(from);
+    if (!bytes) return false;
+
+    bool taken = false;
+    std::optional<std::string> not_owner_only;
+    std::string error;
+    FILE* out = fsmodes::CreateNewOwnerOnlyFile(to, taken, not_owner_only, error, /*binary=*/true);
+    if (!out) {
+        LogPrintf("%s: %s", __func__, error);
+        return false;
+    }
+    created = true;
+    if (not_owner_only) {
+        LogPrintf("WARNING: %s is not owner-only (%s)", to.string(), *not_owner_only);
+    }
+    return WriteBytesAndClose(out, *bytes);
 }
 
 //! Whether two files hold the same bytes.
@@ -226,17 +266,23 @@ CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDB
     // were not moved with it, carries that environment's log sequence numbers in its pages.
     // The verify fails on them although every record may be intact, and a salvage then finds
     // nothing. Berkeley DB's remedy is to reset the numbers. The reset writes to every page,
-    // so the file as it was is kept beside it first. A mock environment has no files.
+    // so the file as it was is kept beside it first, in a new file that is owner-only before a
+    // byte of the wallet goes into it. A mock environment has no files.
     if (!fMockDb) {
         const fs::path file = pathEnv / strFile;
         const fs::path kept = pathEnv / strprintf("%s.%" PRId64 ".lsn.bak", fs::path(strFile).stem().string(), GetTime());
 
-        if (!CopyFileBytes(file, kept)) {
+        bool created = false;
+        if (!CopyFileBytesToNewFile(file, kept, created)) {
             LogPrintf("%s: cannot copy %s to %s before a reset of its log sequence numbers",
                       __func__, strFile, kept.filename().string());
-            boost::system::error_code ignored;
-            fs::remove(kept, ignored);
+            if (created) {
+                boost::system::error_code ignored;
+                fs::remove(kept, ignored);
+            }
         } else {
+            // The copy then takes the wallet file's permissions. Where they cannot be carried, it
+            // stays owner-only.
             (void)CDB::KeepRewrittenFilePermissions(file, kept);
 
             // This environment will not do the reset. It checks the numbers against its own log

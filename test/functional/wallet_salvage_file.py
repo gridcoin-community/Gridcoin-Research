@@ -11,6 +11,9 @@ database environment.
     environment that is gone (the node was killed, and the log files were not
     moved with the wallet) loads with every record it has, with and without
     -salvagewallet.
+  - Where the name under which the file as it was would be kept before the
+    reset is taken, by a link too, nothing there is changed and the reset is
+    not done. The next start, with the name free, does it.
   - A wallet file with one damaged page is salvaged when the node starts, with
     the aggressive salvage behind the plain one.
   - A wallet file that is not a database stops the start with one message. The
@@ -24,6 +27,7 @@ database environment.
 import os
 import shutil
 import struct
+import time
 
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.test_node import ErrorMatch
@@ -141,6 +145,43 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         self.log.info("With the wallet file back, the node starts with its coins")
         shutil.copyfile(good_wallet, wallet_file)
         self.start_node(0)
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+
+        self.log.info("A taken name for the file as it was is left alone, and the reset is not done")
+        # New pages again, which carry the sequence numbers of this environment.
+        with node.assert_debug_log(["Flushed wallet.dat"], timeout=60):
+            node.keypoolrefill(800)
+        self.crash_node(0)
+        shutil.rmtree(os.path.join(chain_dir, "database"))
+        with open(wallet_file, "rb") as f:
+            crashed = f.read()
+
+        # The file as it was is kept under a name that holds the second of the verify, so a link to
+        # another file is put at each second the start can reach.
+        canary = os.path.join(self.options.tmpdir, "canary")
+        with open(canary, "wb") as f:
+            f.write(b"canary")
+        now = int(time.time())
+        links = [os.path.join(chain_dir, f"wallet.{t}.lsn.bak") for t in range(now, now + 300)]
+        for link in links:
+            os.symlink(canary, link)
+
+        with node.assert_debug_log(["before a reset of its log sequence numbers"], unexpected_msgs=[RESET],
+                                   timeout=60):
+            node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(canary, "rb") as f:
+            assert_equal(f.read(), b"canary")
+        assert all(os.path.islink(link) for link in links), "a link was replaced"
+        with open(wallet_file, "rb") as f:
+            assert f.read() == crashed, "the wallet file was changed"
+
+        self.log.info("With the name free, the next start resets the numbers and loads the wallet")
+        for link in links:
+            os.remove(link)
+        with node.assert_debug_log([RESET], timeout=60):
+            self.start_node(0)
         node = self.nodes[0]
         assert_equal(node.getwalletinfo()["masterkeyid"], seed)
         assert_equal(node.getbalance(), balance)
