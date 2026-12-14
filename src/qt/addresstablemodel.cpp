@@ -479,7 +479,10 @@ QString AddressTableModel::labelForAddress(const QString &address) const
         return QString();
     }
 
-    return index(row, Label, QModelIndex()).data(Qt::DisplayRole).toString();
+    // EditRole, not DisplayRole: DisplayRole decorates an empty label with
+    // "(no label)", and callers of this function treat the result as data,
+    // not presentation (send forms persist it into the address book).
+    return index(row, Label, QModelIndex()).data(Qt::EditRole).toString();
 }
 
 int AddressTableModel::lookupAddress(const QString &address) const
