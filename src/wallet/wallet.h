@@ -881,10 +881,8 @@ public:
     // -- CValidationInterface callbacks ---------------------------------------
     // Invoked by the validation/mempool layer through GetMainSignals() with
     // cs_main held. Lock-order rule for all of these: callers must hold cs_main
-    // and must NOT hold cs_wallet. Most acquire cs_wallet internally;
-    // ChainStateFlushed is the exception -- it only writes the wallet DB and
-    // takes no cs_wallet. Override the (UpperCamelCase) CValidationInterface
-    // virtuals.
+    // and must NOT hold cs_wallet. Each acquires cs_wallet internally. Override
+    // the (UpperCamelCase) CValidationInterface virtuals.
     void TransactionAddedToMempool(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void BlockConnected(const CBlock& block, int height) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void TransactionRemovedFromMempool(const CTransactionRef& tx,
@@ -893,14 +891,15 @@ public:
     void TransactionReplacedInMempool(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void BlockDisconnected(const CBlock& block, int height) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     //! Persist the best-block locator so a restored wallet can detect its
-    //! position. Writes wallet DB only; takes no cs_wallet. Writes nothing once
-    //! RescanAtNextStart() has erased the locator.
+    //! position. Takes cs_wallet, so that it does not write the locator between
+    //! the erase of a repair from the HD seeds and its RescanAtNextStart().
+    //! Writes nothing once RescanAtNextStart() has erased the locator.
     void ChainStateFlushed(const CBlockLocator& locator) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
 
     //! Erases the best block records so that the next start scans the chain, keeps them erased
     //! for the rest of the run, and warns that the wallet needs a restart. For keys made again
     //! that may have been paid while the wallet could not see them.
-    void RescanAtNextStart();
+    void RescanAtNextStart() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //!
     //! \brief Note that a block's connect displaced these transactions from the

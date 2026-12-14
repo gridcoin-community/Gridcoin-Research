@@ -1668,19 +1668,19 @@ bool CWallet::ChangeWalletPassphraseWithoutDelay(const SecureString& strOldWalle
 
 void CWallet::ChainStateFlushed(const CBlockLocator& loc)
 {
+    // A repair of keys from the HD seeds erases the locator before the first key it writes, and
+    // asks for the rescan after the last, under cs_wallet. A locator written between the two would
+    // have a node stopped there start from it, and miss what was paid to those keys.
+    LOCK(cs_wallet);
+
     // Once RescanAtNextStart() has erased the locator, it stays erased until the restart.
     if (m_rescan_at_next_start) return;
 
-    CWalletDB walletdb(strWalletFile);
-    walletdb.WriteBestBlock(loc);
-
-    // A rescan asked for while the locator was written keeps it erased.
-    if (m_rescan_at_next_start) walletdb.EraseBestBlock();
+    CWalletDB(strWalletFile).WriteBestBlock(loc);
 }
 
 void CWallet::RescanAtNextStart()
 {
-    // The flag goes first, so that a locator written meanwhile is erased again.
     if (m_rescan_at_next_start.exchange(true)) return;
 
     bool erased = !fFileBacked;
