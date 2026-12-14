@@ -835,8 +835,19 @@ Two new contract types share a single `PoolRegistry` backed by the standard `Reg
 
 | Contract Type | Authority | Payload | Effect |
 |---|---|---|---|
-| `POOL_REGISTER` | Operator-self-signed (no master key) | CPID, name, URL, operator pubkey, signature | Lands in `PENDING` (or `DELETED` on REMOVE for operator self-withdrawal). The takeover defense applies to **both ADD and REMOVE**: on re-registration of an existing CPID, the signature must verify against the prior operator key on file. Without this, anyone could broadcast REMOVE for any pool and burn the slot. |
-| `POOL_APPROVE` | Master-key (via `Contract::RequiresMasterKey()`) | CPID + (for `OPEN`) authorized operator pubkey | ADD flips to `ACTIVE`. REMOVE flips to `DELETED`. **OPEN** pre-authorizes a specific operator pubkey to claim a builtin pool slot — status is preserved from the prior chained entry; `Pool::m_authorized_operator_key` and `m_authorization_height` are set on the new chained entry. May also pre-stage placeholders for unknown CPIDs (foundation-managed entries; status `ACTIVE` on ADD, `DELETED` on REMOVE/OPEN). |
+| `POOL_REGISTER` | Operator-self-signed (no master key) | CPID, name, URL, operator pubkey, signature | Lands in `PENDING` (or `DELETED` on REMOVE for operator self-withdrawal). The takeover defense applies to **both ADD and REMOVE**: when the CPID's entry is live and has an operator key, the signature must verify against that key. Without this, anyone could broadcast REMOVE for any pool and burn the slot. On a CPID that is not a builtin, an entry that is `DELETED`, or `PENDING` past its retention (§11.3.1), is treated as absent, and the payload's own key authenticates. A builtin follows §11.3. |
+| `POOL_APPROVE` | Master-key (via `Contract::RequiresMasterKey()`) | CPID + (for `OPEN`) authorized operator pubkey | ADD flips to `ACTIVE`. An ADD is refused (DoS 25) unless the CPID has an entry with a name and a valid operator key, that is, one an operator has registered. REMOVE flips to `DELETED`. **OPEN** pre-authorizes a specific operator pubkey to claim a builtin pool slot — status is preserved from the prior chained entry; `Pool::m_authorized_operator_key` and `m_authorization_height` are set on the new chained entry. OPEN or REMOVE on a CPID with no entry creates a `DELETED` entry with no name and no operator key; an OPEN records its authorization on it. |
+
+A `POOL_REGISTER` payload is well formed when its version is 1, its name is 1 to
+100 bytes, its operator key is a fully valid public key (on REMOVE as well), its
+signature is 64 to 73 bytes and, on ADD, its URL is 1 to 500 bytes. Its action is
+ADD or REMOVE; a `POOL_REGISTER` OPEN is invalid. A payload that is not well
+formed makes a block invalid, and the memory pool refuses its transaction. The
+operator's signature covers the payload's other
+fields (version, CPID, name, URL and operator key), the contract's action and
+the hash of the CPID's current entry, whatever its status, or a null hash when
+the CPID has no entry. A contract whose signature does not verify is refused
+(DoS 25).
 
 The `ContractAction` enum gains `OPEN` (parsed/printed as `"O"`); ADD and REMOVE keep their existing wire ordinals (1 and 2). The conditional serialization of `m_authorized_operator_key` only on OPEN means ADD/REMOVE payloads keep the original `(version, cpid) = 20 bytes` wire shape; OPEN extends to `(version, cpid, pubkey) = 53 bytes`.
 
@@ -907,6 +918,8 @@ If step 5 (4-step) / step 3 (3-step) doesn't happen within `consensus.PendingPoo
 
 Both checks are pure functions of stored fields — no state mutation at the expiration boundary. Reorg back across the boundary naturally surfaces the entry as live again. This explicitly avoids the beacon-style stateful expiration which mutates state at superblock boundaries and requires reorg-resurrection logic.
 
+**Mempool (not consensus).** When a block connects, a pooled `POOL_REGISTER` leaves the pool with its descendants, and the wallet abandons its own among them, when the CPID's OPEN authorization has expired by the next height and that height would refuse the contract, for any reason. While the CPID has no OPEN authorization, or it has not expired, the sweep removes no `POOL_REGISTER`.
+
 #### Hidden `-pendingpoolretention` override
 
 For regtest runs that need to exercise expiration boundaries without waiting ~30 days of mainnet-paced blocks, the hidden `-pendingpoolretention=N` arg (registered in `init.cpp`) shortens the window. Like every hidden consensus override, it is **ignored on mainnet and testnet** and honoured only on regtest (`ConsensusOverridesAllowed()` in `src/chainparams.h`). The value is **consensus-affecting:** nodes with differing values disagree on POOL_REGISTER admission across expiration boundaries, so a node on a shared network with a different value would fork off it. Mirrors the existing `-blockv15height` pattern in scope.
@@ -927,8 +940,8 @@ Defense-in-depth interaction with §11.3.1 (PENDING + OPEN retention): a hypothe
 
 - **Submit ADD within ~7 days of receiving Foundation OPEN.** A `POOL_REGISTER ADD` held in mempool through unusual block-inclusion delay can land at a height past `auth_height + retention` → rejected by Path 2 → 100 GRC burn for a tx the chain rejects (not actually burned since rejected at mempool / BlockValidate, but operator wastes fee-estimation + signing work). At 28800-block retention the practical risk is low; the guidance is conservative.
 - **Foundation re-OPENs if no claim within ~21 days.** Keeps a comfortable margin before retention expires.
-- **Do not bundle OPEN + operator-ADD + Foundation-ratify in the same block.** Order-dependence within a block is fragile — wrong tx ordering produces invalid blocks. Stage across blocks: OPEN in block N, operator's ADD in N+1, ratify in N+2.
-- **Foundation does not `POOL_APPROVE ADD` before the operator's `POOL_REGISTER ADD` lands.** Doing so creates a zombie ACTIVE-with-no-operator-key state (the protocol doesn't enforce a PENDING precondition on `POOL_APPROVE ADD`); wallets would route BOINC users to a slot with no aggregation service. Order matters; always ratify a real PENDING.
+- **Do not bundle OPEN + operator-ADD + Foundation-ratify in the same block.** Every contract in a block is validated against the state before the block; none is applied until the block's transactions have all been validated. An operator ADD therefore cannot use an OPEN in the same block, nor a ratifying `POOL_APPROVE ADD` an operator ADD in the same block, in any order: the contract that depends on the other fails validation and the block is invalid. Stage across blocks: OPEN in block N, operator's ADD in N+1, ratify in N+2.
+- **Foundation does not `POOL_APPROVE ADD` before the operator's `POOL_REGISTER ADD` lands.** An ADD on a CPID with no operator-registered entry is refused (§11.1). The protocol does not require the entry to be `PENDING`, though: a named entry with an operator key that is `DELETED` can be ADDed back to `ACTIVE`. Always ratify a real PENDING.
 
 ### 11.4 Active Vote Weight Migration
 
@@ -1005,8 +1018,8 @@ In a version 15 block:
 - When the block's superblock is well formed, the block's size is measured
   without the superblock (`SER_SKIPSUPERBLOCK`). That size must not exceed
   `MAX_BLOCK_SIZE`.
-- Each transaction's size is measured without the superblock in the same way,
-  against the same limit.
+- Each transaction's size is measured without the superblock, whether or not
+  the superblock is well formed, against the same limit.
 
 At every block version the superblock alone must not exceed
 `Superblock::MAX_SIZE` (4,000,000 bytes). Violations are rejected with DoS 100
@@ -1160,7 +1173,9 @@ on the setting:
   from 1e-6 to 1.
 - `TEAM_WHITELIST` and `EXTERNAL_ADAPTER_PROJECTS`: any text that is not empty.
 
-The `addkey` RPC refuses such an ADD, with the reason, at any height.
+The `addkey` RPC refuses an ADD of a scraper setting whose value the scraper
+cannot use, with the reason, at any height. It does not check the
+`magnitudeunit` and `magnitudeweightfactor` values.
 
 > **Source:** `SideStakeRegistry::ValidateAtHeight()` in `src/gridcoin/sidestake.cpp`; `ProtocolRegistry::ValidateAtHeight()`, `IsMagnitudeProtocolKey()`, `CheckMagnitudeEntryValue()`, `IsScraperProtocolKey()`, `CheckScraperEntryValue()` and `ParseScraperSettingValue()` in `src/gridcoin/protocol.cpp`; `MAX_MAGNITUDE_ENTRY_TERM`, `MIN_SCRAPER_SETTING_DOUBLE` and `MAX_SCRAPER_SETTING_DOUBLE` in `src/gridcoin/protocol.h`; `ScraperConvergenceMinimumFloor` in `src/consensus/params.h` and `src/chainparams.cpp`; `addkey` in `src/rpc/blockchain.cpp`.
 
@@ -1232,9 +1247,12 @@ no other part. A received manifest must be in that layout.
   disconnected once the node's tip is more than `ProtocolVersionGracePeriod`
   blocks above `BlockV15Height`. The grace period is set per network in
   `src/chainparams.cpp`.
-- **PSGT pool.** When the tip is at or above the height and the node is in
-  sync, `psgt` messages are processed, and pooled PSGTs are announced to peers
-  at `PSGT_PROTO_VERSION` (180330) or above.
+- **PSGT pool.** When the tip is at or above the height, the node keeps a PSGT
+  pool and announces a PSGT it adds to the pool to peers at
+  `PSGT_PROTO_VERSION` (180330) or above. Four steps also need the node to be
+  in sync by block age (`OutOfSyncByAge()`): validating and pooling a PSGT a
+  peer sends, sending a pooled PSGT a peer asks for, fetching a PSGT a peer
+  announces, and announcing the pooled PSGTs to a peer at the handshake.
 - **Pool RPCs.** The RPCs of §11.1 that send pool contracts refuse below the
   height.
 
@@ -1320,6 +1338,15 @@ held by any poll registered since block version 11, active or removed, or by an
 earlier poll of the same block, registers nothing: its transaction is valid,
 its burn is spent, and a vote that names it is linked to nothing. No block is
 refused over a title. Below the height the earlier rules apply.
+
+The memory pool holds at most one poll per title key, at every height: a
+second is refused (`poll-duplicate-title`). From the height, judged at the
+tip's next height, it also refuses a poll whose title key the registry holds
+(`poll-title-taken`). When a block connects, these pooled polls leave the pool
+with their descendants, and the wallet abandons its own among them: a poll with
+the title key of a poll in the block, a poll with a claimed output that the
+block spends and, from the height, a poll whose title key the registry holds.
+These memory pool rules are not consensus.
 
 A removal from the height resolves only to an active poll registered since
 block version 11. One that names anything else stores nothing. A removed poll
@@ -1422,8 +1449,8 @@ every field of the payload.
 In a block of version 15:
 
 - a block that carries a superblock pays no MRC;
-- each MRC leaves the foundation a share of its fee: the fee times the
-  foundation's allocation is above zero;
+- each MRC leaves the foundation a share of its fee; a zero foundation
+  allocation meets the rule;
 - the MRCs are paid at different addresses.
 
 The miner follows the three rules at every height, by the functions block
@@ -1549,7 +1576,7 @@ Script verification flags vary by block version:
 |---|---|
 | All versions | `SCRIPT_VERIFY_P2SH` |
 | v14+ | + `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY` + `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` |
-| v15+ (not yet scheduled) | + `V15_SCRIPT_VERIFY_FLAGS` = LOW_S, DERSIG, STRICTENC, NULLDUMMY, MINIMALDATA, CLEANSTACK |
+| v15+ (testnet 3,355,000; mainnet not yet scheduled) | + `V15_SCRIPT_VERIFY_FLAGS` = LOW_S, DERSIG, STRICTENC, NULLDUMMY, MINIMALDATA, CLEANSTACK |
 
 Mempool acceptance uses the same consensus flags, taken at the tip's next height. The mempool-only
 tier, `POLICY_SCRIPT_VERIFY_FLAGS` in `ConnectInputs()`, is currently empty.
@@ -1649,12 +1676,20 @@ The `STAKE_TIMESTAMP_MASK` is 15 (0xF), which means:
 
 ### 12.7 Contract Burn Fees
 
-Every non-administrative contract transaction must include an `OP_RETURN`
-output with a burn amount >= the required burn fee:
-- Standard burn: **0.5 GRC** per contract
-- Administrative contracts: validated by master key ownership, not burn fee
+A transaction that carries a contract must have `OP_RETURN` outputs whose
+total is at least the contract's burn fee. Administrative contracts pay the
+burn as well; they also need an input from the master key.
 
-> **Source:** `Contract::STANDARD_BURN_AMOUNT` in `src/gridcoin/contract/contract.h`, `CheckContracts()` in `src/validation.cpp`
+| Contract | Burn fee |
+|---|---|
+| Standard (beacon, project, protocol, scraper, sidestake, `POOL_APPROVE`) | **0.5 GRC** |
+| Poll | 50 GRC, plus 0.001 GRC for each output its eligibility claim names |
+| Vote | 0.01 GRC, plus the fee of its weight claim: 0.01 GRC for a magnitude claim by a CPID, and 0.01 GRC for each address plus 0.001 GRC for each output in its balance claim |
+| MRC | 0.01 GRC |
+| `POOL_REGISTER` | 100 GRC (§11.3.2) |
+| MESSAGE (below `MessageContractDisableHeight`) | 0.001 GRC up to 1,000 bytes; above that, 0.001 GRC per 1,000 bytes |
+
+> **Source:** `Contract::STANDARD_BURN_AMOUNT` in `src/gridcoin/contract/contract.h`; each payload's `RequiredBurnAmount()` (`src/gridcoin/voting/payloads.h`, `src/gridcoin/voting/vote.h`, `src/gridcoin/voting/claims.h`, `src/gridcoin/mrc.h`, `src/gridcoin/pool.h`, `src/gridcoin/tx_message.h`); `CheckContracts()` in `src/validation.cpp`
 
 ### 12.8 Superblock Spacing
 
@@ -1709,15 +1744,15 @@ and when each version was introduced:
 | Contract Type | v1 | v2 | v3 | v4 |
 |---|---|---|---|---|
 | **Envelope** | Legacy string | v11+ | v13+ (Scraper/Protocol native) | — |
-| **Beacon** | Legacy string | v11+ | v14+ (ownership proof) | — |
+| **Beacon** | Legacy string | v11+ | v14+ (ownership proof) | v15+ (signature covers the action and the record acted on, §11.19) |
 | **Claim** | Legacy string | v11+ † | v11+ (coinstake in sig) | v12+ (MRC map) |
-| **Poll** | Legacy string | v11+ | v12+ (PollV3Height) | — |
+| **Poll** | Legacy string | v11+ | v12+ (PollV3Height) | v15+ (removal by transaction id only, §11.17) |
 | **Vote** | v11+ ‡ | — | — | — |
 | **Project** | Legacy K-V | v12+ (ProjectV2Height) | v13+ (gated by contract v3) | v13+ (ProjectV4Height) |
 | **Protocol** | Legacy K-V | v13+ (contract v3) | — | — |
 | **Scraper** | Legacy K-V | v13+ (contract v3) | — | — |
 | **Superblock** | Legacy string | v11+ (SHA256 hash) | v13+ (SuperblockV3Height) | — |
-| **MRC** | v12+ | — | — | — |
+| **MRC** | v12+ | v15+ (by the height after the MRC's last block; signature covers every field, §11.20) | — | — |
 | **Sidestake** | v13+ | — | — | — |
 | **Pool register** | v15+ | — | — | — |
 | **Pool approve** | v15+ | — | — | — |
@@ -1756,15 +1791,15 @@ Current `CURRENT_VERSION` constants:
 | Type | `CURRENT_VERSION` | Source |
 |---|---|---|
 | Contract (envelope) | 3 | `Contract::CURRENT_VERSION` (`src/gridcoin/contract/contract.h`) |
-| Beacon (BeaconPayload) | 3 | `BeaconPayload::CURRENT_VERSION` (`src/gridcoin/beacon.h`) |
+| Beacon (BeaconPayload) | 4 | `BeaconPayload::CURRENT_VERSION` (`src/gridcoin/beacon.h`) |
 | Claim | 4 | `Claim::CURRENT_VERSION` (`src/gridcoin/claim.h`) |
-| Poll (PollPayload) | 3 | `PollPayload::CURRENT_VERSION` (`src/gridcoin/voting/payloads.h`) |
+| Poll (PollPayload) | 3 (a removal from v15 is `REMOVE_BY_TXID_VERSION`, 4) | `PollPayload::CURRENT_VERSION` and `PollPayload::REMOVE_BY_TXID_VERSION` (`src/gridcoin/voting/payloads.h`) |
 | Vote | 1 | `Vote::CURRENT_VERSION` (`src/gridcoin/voting/vote.h`) |
 | Project (ProjectEntry) | 4 | `ProjectEntry::CURRENT_VERSION` (`src/gridcoin/project.h`) |
 | Protocol (ProtocolEntryPayload) | 2 | `ProtocolEntryPayload::CURRENT_VERSION` (`src/gridcoin/protocol.h`) |
 | Scraper (ScraperEntryPayload) | 2 | `ScraperEntryPayload::CURRENT_VERSION` (`src/gridcoin/scraper/scraper_registry.h`) |
 | Superblock | 3 | `Superblock::CURRENT_VERSION` (`src/gridcoin/superblock.h`) |
-| MRC | 1 | `MRC::CURRENT_VERSION` (`src/gridcoin/mrc.h`) |
+| MRC | 2 | `MRC::CURRENT_VERSION` (`src/gridcoin/mrc.h`) |
 | Sidestake (SideStakePayload) | 1 | `SideStakePayload::CURRENT_VERSION` (`src/gridcoin/sidestake.h`) |
 | Pool register (PoolRegisterPayload) | 1 | `PoolRegisterPayload::CURRENT_VERSION` (`src/gridcoin/pool.h`) |
 | Pool approve (PoolApprovePayload) | 1 | `PoolApprovePayload::CURRENT_VERSION` (`src/gridcoin/pool.h`) |
@@ -1831,6 +1866,10 @@ When a researcher submits an MRC:
    last reward): **100%** of the MRC reward is forfeited as fees
 2. Otherwise: fees start at **40%** and decay over time
 3. MRC fees are split between the staker and the foundation sidestake
+
+From block version 15 a block's MRCs also follow §11.20: a block that carries a
+superblock pays none, each leaves the foundation a share of its fee, and each
+is paid at a different address.
 
 > **Source:** `MRC::ComputeMRCFee()` in `src/gridcoin/mrc.cpp`; parameters `Consensus::Params::InitialMRCFeeFractionPostZeroInterval` and `MRCZeroPaymentInterval` in `src/consensus/params.h`
 
