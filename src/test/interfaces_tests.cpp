@@ -2308,6 +2308,11 @@ BOOST_AUTO_TEST_CASE(sidestake_edits_need_a_settings_elevation)
     BOOST_CHECK(sidestakes->setEndDate(address, 2000).status == interfaces::SideStakeEditStatus::OK);
     BOOST_CHECK(sidestakes->setStartDate(address, 1000).status == interfaces::SideStakeEditStatus::NO_CHANGES);
 
+    // Clearing the end side to 0 (perpetuity) is legal with a start set;
+    // re-setting it afterwards must round-trip.
+    BOOST_CHECK(sidestakes->setEndDate(address, 0).status == interfaces::SideStakeEditStatus::OK);
+    BOOST_CHECK(sidestakes->setEndDate(address, 2000).status == interfaces::SideStakeEditStatus::OK);
+
     // One remainder rule per wallet: the flag lands once, the second holder is
     // refused, and a remainder rule stores no percentage (setAllocation refuses it).
     BOOST_CHECK(sidestakes->addLocal(address2, 5, "rest").status == interfaces::SideStakeEditStatus::OK);

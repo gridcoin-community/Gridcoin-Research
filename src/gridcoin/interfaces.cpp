@@ -701,7 +701,10 @@ public:
             return Result(SideStakeEditStatus::NO_CHANGES);
         }
 
-        if (start_time != 0 && end_time < start_time) {
+        // An end epoch of 0 is the open-ended ("in perpetuity") convention,
+        // not a literal 1970 timestamp: clearing the end date must succeed
+        // even when a start is set. Only compare when both sides constrain.
+        if (start_time != 0 && end_time != 0 && end_time < start_time) {
             return Result(SideStakeEditStatus::INVALID_WINDOW);
         }
 

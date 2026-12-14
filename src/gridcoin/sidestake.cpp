@@ -1620,6 +1620,13 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
                 // re-admits saved entries as ACTIVE, so a ghost token would let a
                 // suppressed rule re-claim the destination on a later reload and
                 // outrank a newer remainder by map order alone.
+                //
+                // Corollary to note: the loader stops parsing the rule list once
+                // the summed allocation exceeds 100%, so a still-listed remainder
+                // token beyond that cap lands here too and loses its identity on
+                // the next save. Fail-closed by design (the share stays home);
+                // a user fixing the over-allocation re-enables the catch-all in
+                // the GUI.
                 inactive_entry->m_is_remainder = false;
 
                 entry.second = inactive_entry;
