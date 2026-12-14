@@ -842,7 +842,8 @@ A `POOL_REGISTER` payload is well formed when its version is 1, its name is 1 to
 100 bytes, its operator key is a fully valid public key (on REMOVE as well), its
 signature is 64 to 73 bytes and, on ADD, its URL is 1 to 500 bytes. Its action is
 ADD or REMOVE; a `POOL_REGISTER` OPEN is invalid. A payload that is not well
-formed is refused (DoS 25). The operator's signature covers the payload's other
+formed makes a block invalid, and the memory pool refuses its transaction. The
+operator's signature covers the payload's other
 fields (version, CPID, name, URL and operator key), the contract's action and
 the hash of the CPID's current entry, whatever its status, or a null hash when
 the CPID has no entry. A contract whose signature does not verify is refused
@@ -917,7 +918,7 @@ If step 5 (4-step) / step 3 (3-step) doesn't happen within `consensus.PendingPoo
 
 Both checks are pure functions of stored fields — no state mutation at the expiration boundary. Reorg back across the boundary naturally surfaces the entry as live again. This explicitly avoids the beacon-style stateful expiration which mutates state at superblock boundaries and requires reorg-resurrection logic.
 
-**Mempool (not consensus).** When a block connects, a pooled `POOL_REGISTER` that the next height would refuse because the CPID's OPEN authorization has expired leaves the pool with its descendants, and the wallet abandons its own among them. A `POOL_REGISTER` that is refused for any other reason, or whose CPID's authorization has not expired, is not removed by this sweep.
+**Mempool (not consensus).** When a block connects, a pooled `POOL_REGISTER` leaves the pool with its descendants, and the wallet abandons its own among them, when the CPID's OPEN authorization has expired by the next height and that height would refuse the contract, for any reason. While the CPID has no OPEN authorization, or it has not expired, the sweep removes no `POOL_REGISTER`.
 
 #### Hidden `-pendingpoolretention` override
 
@@ -1246,11 +1247,12 @@ no other part. A received manifest must be in that layout.
   disconnected once the node's tip is more than `ProtocolVersionGracePeriod`
   blocks above `BlockV15Height`. The grace period is set per network in
   `src/chainparams.cpp`.
-- **PSGT pool.** When the tip is at or above the height, `psgt` messages are
-  processed and pooled PSGTs are relayed to peers at `PSGT_PROTO_VERSION`
-  (180330) or above. Two steps also need the node to be in sync by block age
-  (`OutOfSyncByAge()`): fetching a PSGT a peer announces, and announcing the
-  pooled PSGTs to a peer at the handshake.
+- **PSGT pool.** When the tip is at or above the height, the node keeps a PSGT
+  pool and announces a PSGT it adds to the pool to peers at
+  `PSGT_PROTO_VERSION` (180330) or above. Four steps also need the node to be
+  in sync by block age (`OutOfSyncByAge()`): validating and pooling a PSGT a
+  peer sends, sending a pooled PSGT a peer asks for, fetching a PSGT a peer
+  announces, and announcing the pooled PSGTs to a peer at the handshake.
 - **Pool RPCs.** The RPCs of §11.1 that send pool contracts refuse below the
   height.
 
