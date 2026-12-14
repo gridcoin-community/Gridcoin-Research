@@ -1467,6 +1467,11 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
         raw.allocation  = std::move(fields[1]);
         raw.description = std::move(fields[4]);
 
+        // The remainder token is grammar of this channel only. The legacy parallel
+        // lists cannot express it: "remaining" there fails the numeric parse below
+        // and drops the rule, as it does on any older wallet.
+        raw.is_remainder = (raw.allocation == "remaining");
+
         if (!fields[2].empty() && (!ParseInt64(fields[2], &raw.start_time) || raw.start_time < 0)) {
             LogPrintf("WARN: %s: Unreadable sidestake window start %s for %s. Dropping rule; "
                       "its share stays with the staker.",
@@ -1497,7 +1502,10 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
         const std::string& sAllocation = entry.allocation;
         const std::string& sDescription = entry.description;
 
-        const bool is_remainder = (sAllocation == "remaining");
+        // Recorded at parse time: true only for the sidestakenewrules channel, so a
+        // hand-written "remaining" in the legacy lists can never create a
+        // remainder rule through the channel the design keeps remainder-free.
+        const bool is_remainder = entry.is_remainder;
 
         CTxDestination address = DecodeDestination(sAddress);
         if (!IsValidDestination(address))
@@ -1605,6 +1613,15 @@ void SideStakeRegistry::LoadLocalSideStakesFromConfig()
                 // iteration. See doc/contract_registry_locking_design.md.
                 auto inactive_entry = std::make_shared<LocalSideStake>(*entry.second);
                 inactive_entry->m_status = LocalSideStake::LocalSideStakeStatus::INACTIVE;
+
+                // The remainder flag designates the wallet's live catch-all
+                // destination. A rule demoted out of the config's reach must not
+                // keep it: the save loop writes every status and the loader
+                // re-admits saved entries as ACTIVE, so a ghost token would let a
+                // suppressed rule re-claim the destination on a later reload and
+                // outrank a newer remainder by map order alone.
+                inactive_entry->m_is_remainder = false;
+
                 entry.second = inactive_entry;
             }
         }
@@ -1686,9 +1703,14 @@ bool SideStakeRegistry::SaveLocalSideStakesToConfig()
                 new_separator = ",";
             }
 
+            // The token rides only on a rule that participates in staking: an
+            // INACTIVE entry would re-enter the registry as ACTIVE on the next
+            // reload, so persisting the token for it could flip the wallet's
+            // catch-all destination back to a suppressed rule.
             new_rules += new_separator
                        + EncodeDestination(entry.m_destination) + ":"
                        + (entry.m_is_remainder
+                          && entry.m_status == LocalSideStake::LocalSideStakeStatus::ACTIVE
                           ? std::string("remaining")
                           : ToString(entry.m_allocation.ToPercent()))
                        + ":"
