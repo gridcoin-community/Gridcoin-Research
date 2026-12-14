@@ -454,8 +454,12 @@ void MRCPage::submitMRC()
     if (!m_mrc_model || !m_wallet_model) return;
 
     // Nothing to confirm if the request cannot be submitted now; do not open
-    // the unlock prompt for it.
-    if (!m_mrc_model->canSubmit()) return;
+    // the unlock prompt for it. Re-render first so the page explains why
+    // (out of sync, no quote yet) instead of silently swallowing the click.
+    if (!m_mrc_model->canSubmit()) {
+        updateStatus();
+        return;
+    }
 
     // The terms the user confirmed are the ones on the page at the click. The
     // unlock prompt runs a nested event loop, in which a push or a quote can
