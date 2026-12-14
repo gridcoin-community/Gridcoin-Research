@@ -62,8 +62,16 @@ EditSideStakeDialog::EditSideStakeDialog(Mode mode, QWidget* parent)
         ui->remainderHintLabel->setVisible(checked);
     });
 
-    connect(ui->startDateEdit, &QDateTimeEdit::dateTimeChanged, this, &EditSideStakeDialog::updateStartUtcEcho);
-    connect(ui->endDateEdit, &QDateTimeEdit::dateTimeChanged, this, &EditSideStakeDialog::updateEndUtcEcho);
+    connect(ui->startDateEdit, &QDateTimeEdit::dateTimeChanged, this, [this] {
+        if (!m_loading) m_start_edited = true;
+
+        updateStartUtcEcho();
+    });
+    connect(ui->endDateEdit, &QDateTimeEdit::dateTimeChanged, this, [this] {
+        if (!m_loading) m_end_edited = true;
+
+        updateEndUtcEcho();
+    });
 
     switch (mode)
     {
@@ -102,7 +110,10 @@ void EditSideStakeDialog::loadRow(int row)
 {
     m_row = row;
 
+    m_loading = true;
+
     ui->addressLineEdit->setText(model->index(row, SideStakeTableModel::Address, QModelIndex()).data(Qt::EditRole).toString());
+    address = ui->addressLineEdit->text();
     ui->allocationLineEdit->setText(model->index(row, SideStakeTableModel::Allocation, QModelIndex()).data(Qt::EditRole).toString());
     ui->descriptionLineEdit->setText(model->index(row, SideStakeTableModel::Description, QModelIndex()).data(Qt::EditRole).toString());
     ui->statusLineEdit->setText(model->index(row, SideStakeTableModel::Status, QModelIndex()).data(Qt::EditRole).toString());
@@ -131,6 +142,10 @@ void EditSideStakeDialog::loadRow(int row)
     if (m_loaded_end != 0) {
         ui->endDateEdit->setDateTime(QDateTime::fromSecsSinceEpoch(m_loaded_end));
     }
+
+    m_loading = false;
+    m_start_edited = false;
+    m_end_edited = false;
 
     updateStartUtcEcho();
     updateEndUtcEcho();
@@ -172,59 +187,66 @@ bool EditSideStakeDialog::saveCurrentRow()
         // Issue only the commands whose value changed, in dependency order:
         // the remainder flag first (a remainder refuses setAllocation), then
         // the window, then the plain writes. NO_CHANGES counts as done.
-        const auto change_committed = [this]() {
+        //
+        // Every committed command refreshes the model, and a refresh re-sorts
+        // the table by the last-clicked column, so the edited rule may no
+        // longer sit at m_row: resolve the row from the address before each
+        // write. A rule that vanished from the registry entirely fails the
+        // save rather than trusting the previous command's status.
+        const auto write = [this](SideStakeTableModel::ColumnIndex column, const QVariant& value) {
+            const int row = model->rowForAddress(address);
+
+            if (row < 0) {
+                m_rule_gone = true;
+                return false;
+            }
+
+            model->setData(model->index(row, column, QModelIndex()), value, Qt::EditRole);
+
             return model->getEditStatus() == SideStakeTableModel::OK
                 || model->getEditStatus() == SideStakeTableModel::NO_CHANGES;
         };
 
+        // The window must agree as a pair before either side is written: the
+        // node validates each command against the stored other side, so a
+        // reversed edit issued start-first would commit the start, refuse the
+        // end, and leave a window that is neither the old one nor the one the
+        // user asked for.
+        if (start_time != 0 && end_time != 0 && start_time > end_time) {
+            m_invalid_window = true;
+            return false;
+        }
+
+        // A side is written only when the user touched it: the picker clamps
+        // out-of-range stored epochs for display, and an untouched side would
+        // otherwise rewrite the stored rule with the clamped value, without
+        // any user intent. Changing the enable checkbox counts as touching.
+        const bool start_touched = m_start_edited
+            || ui->startEnabledCheckBox->isChecked() != (m_loaded_start != 0);
+        const bool end_touched = m_end_edited
+            || ui->endEnabledCheckBox->isChecked() != (m_loaded_end != 0);
+
         if (remainder != m_loaded_remainder) {
-            model->setData(model->index(m_row, SideStakeTableModel::Remainder, QModelIndex()),
-                           remainder, Qt::EditRole);
-
-            if (!change_committed()) {
-                success = false;
-                break;
-            }
+            success = write(SideStakeTableModel::Remainder, remainder);
         }
 
-        if (start_time != m_loaded_start) {
-            model->setData(model->index(m_row, SideStakeTableModel::StartDate, QModelIndex()),
-                           start_time, Qt::EditRole);
-
-            if (!change_committed()) {
-                success = false;
-                break;
-            }
+        if (success && start_touched && start_time != m_loaded_start) {
+            success = write(SideStakeTableModel::StartDate, start_time);
         }
 
-        if (end_time != m_loaded_end) {
-            model->setData(model->index(m_row, SideStakeTableModel::EndDate, QModelIndex()),
-                           end_time, Qt::EditRole);
-
-            if (!change_committed()) {
-                success = false;
-                break;
-            }
+        if (success && end_touched && end_time != m_loaded_end) {
+            success = write(SideStakeTableModel::EndDate, end_time);
         }
 
         // A remainder rule stores no percentage and the node refuses
         // setAllocation for one, so the (disabled) field is not written while
         // the rule is one.
-        if (!remainder) {
-            QModelIndex index = model->index(m_row, SideStakeTableModel::Allocation, QModelIndex());
-            model->setData(index, ui->allocationLineEdit->text(), Qt::EditRole);
-
-            if (!change_committed()) {
-                success = false;
-                break;
-            }
+        if (success && !remainder) {
+            success = write(SideStakeTableModel::Allocation, ui->allocationLineEdit->text());
         }
 
-        {
-            QModelIndex index = model->index(m_row, SideStakeTableModel::Description, QModelIndex());
-            model->setData(index, ui->descriptionLineEdit->text(), Qt::EditRole);
-
-            success = change_committed();
+        if (success) {
+            success = write(SideStakeTableModel::Description, ui->descriptionLineEdit->text());
         }
 
         break;
@@ -243,8 +265,11 @@ void EditSideStakeDialog::updateStartUtcEcho()
 
 void EditSideStakeDialog::updateEndUtcEcho()
 {
+    // Seconds in the end echo: the inclusive-end convenience stores the last
+    // second of the picked day (23:59:59), and the dialog is where the exact
+    // stored instant deserves to be visible.
     ui->endDateUtcLabel->setText(ui->endEnabledCheckBox->isChecked()
-        ? tr("UTC: %1").arg(ui->endDateEdit->dateTime().toUTC().toString("yyyy-MM-dd HH:mm"))
+        ? tr("UTC: %1").arg(ui->endDateEdit->dateTime().toUTC().toString("yyyy-MM-dd HH:mm:ss"))
         : tr("Active in perpetuity"));
 }
 
@@ -254,8 +279,26 @@ void EditSideStakeDialog::accept()
         return;
     }
 
+    m_rule_gone = false;
+    m_invalid_window = false;
+
     if (!saveCurrentRow())
     {
+        if (m_rule_gone) {
+            QMessageBox::warning(this, windowTitle(),
+                                 tr("This side-stake rule was removed by another change while the "
+                                    "dialog was open. The change was not saved."),
+                                 QMessageBox::Ok, QMessageBox::Ok);
+            return;
+        }
+
+        if (m_invalid_window) {
+            QMessageBox::warning(this, windowTitle(),
+                                 tr("The rule's date window is not valid. The end date must not be before the start date."),
+                                 QMessageBox::Ok, QMessageBox::Ok);
+            return;
+        }
+
         switch (model->getEditStatus())
         {
         case SideStakeTableModel::OK:
