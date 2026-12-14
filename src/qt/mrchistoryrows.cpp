@@ -22,13 +22,16 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
 {
     // A self-paid claim (the staker is also the researcher) lands as both a
     // send and a receive record of the one output. Collect the receive keys
-    // first so the send twin can be dropped below.
+    // first so the send twin can be dropped below. The key carries the
+    // output index: twins share hash, address and vout, while two distinct
+    // MRC outputs of one stake must never collide.
     std::set<std::string> selfpaid;
 
     for (const auto& record : records) {
         if (record.type == TransactionRecord::Generated
             && record.status.generated_type == GRC::MinedType::MRC_RCV) {
-            selfpaid.insert(record.hash.GetHex() + record.address);
+            selfpaid.insert(record.hash.GetHex() + ":" + record.address + ":"
+                            + std::to_string(record.vout));
         }
     }
 
@@ -45,7 +48,8 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
             if (record.status.generated_type == GRC::MinedType::MRC_RCV) {
                 row.kind = MrcHistoryRowKind::Received;
             } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
-                if (selfpaid.count(record.hash.GetHex() + record.address)) {
+                if (selfpaid.count(record.hash.GetHex() + ":" + record.address + ":"
+                                + std::to_string(record.vout))) {
                     continue; // self-paid claim: the receive row covers it
                 }
                 row.kind = MrcHistoryRowKind::Paid;
