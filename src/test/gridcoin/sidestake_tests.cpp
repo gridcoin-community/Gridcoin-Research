@@ -1094,6 +1094,73 @@ BOOST_AUTO_TEST_CASE(sidestake_newrules_second_remainder_is_dropped)
     registry.NonContractDelete(dest_b, /*save_to_file=*/false);
 }
 
+// The remainder token is grammar of the sidestakenewrules channel only: the legacy
+// parallel lists cannot create a remainder rule (fail closed via the numeric parse),
+// on this wallet exactly as on an older one.
+BOOST_AUTO_TEST_CASE(sidestake_legacy_channel_rejects_the_remainder_token)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash; *(hash.begin()) = 0x7d;
+    const CTxDestination dest(hash);
+    const std::string address = EncodeDestination(dest);
+    registry.NonContractDelete(dest, /*save_to_file=*/false);
+
+    ReloadSettings reload{registry};
+
+    reload.Apply({
+        {"sidestakeaddresses", util::SettingsValue{address}},
+        {"sidestakeallocations", util::SettingsValue{"remaining"}},
+    });
+
+    BOOST_CHECK(registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL).empty());
+    BOOST_CHECK(!registry.HasRemainderRule());
+}
+
+// A rule demoted by a reload loses the remainder flag, and the persist never writes
+// the token for an inactive rule: a suppressed catch-all cannot ride the all-status
+// save back into the registry and outrank a newer remainder on the next reload.
+BOOST_AUTO_TEST_CASE(sidestake_demoted_rule_loses_the_remainder_flag)
+{
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    uint160 hash_a; *(hash_a.begin()) = 0x7e;
+    uint160 hash_b; *(hash_b.begin()) = 0x7f;
+    const CTxDestination dest_a(hash_a), dest_b(hash_b);
+    const std::string addr_a = EncodeDestination(dest_a);
+    const std::string addr_b = EncodeDestination(dest_b);
+
+    registry.NonContractDelete(dest_a, /*save_to_file=*/false);
+    registry.NonContractDelete(dest_b, /*save_to_file=*/false);
+
+    ReloadSettings reload{registry};
+
+    reload.Apply({
+        {"sidestakenewrules", util::SettingsValue{addr_a + ":remaining:::ghost"}},
+    });
+    BOOST_CHECK(registry.HasRemainderRule());
+
+    // A reload that no longer contains A demotes the map entry to INACTIVE; B takes
+    // the remainder in its place.
+    reload.Apply({
+        {"sidestakenewrules", util::SettingsValue{addr_b + ":remaining:::keeper"}},
+    });
+
+    // Force a save (a description edit through the same path the editors call) and
+    // read what the persist writes for the demoted ghost.
+    BOOST_REQUIRE(registry.NonContractSetDescription(dest_a, "ghost"));
+
+    const std::string saved_new = getRwSetting("sidestakenewrules").getValStr();
+    BOOST_CHECK(saved_new.find(addr_b + ":remaining:::keeper") != std::string::npos);
+    BOOST_CHECK(saved_new.find(addr_a) == std::string::npos);
+
+    // The ghost persists, if at all, as an inert rule — never as a destination.
+    BOOST_CHECK_EQUAL(getRwSetting("sidestakeallocations").getValStr(), "0");
+
+    registry.NonContractDelete(dest_a, /*save_to_file=*/false);
+    registry.NonContractDelete(dest_b, /*save_to_file=*/true);
+}
+
 // Jim's upgrade requirement, first channel: rules that predate the features load
 // unchanged through the legacy -sidestake channel too.
 BOOST_AUTO_TEST_CASE(sidestake_legacy_channel_loads_unchanged)
