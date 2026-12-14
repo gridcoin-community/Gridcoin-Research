@@ -906,20 +906,32 @@ public:
                               int64_t end_time,
                               const bool& save_to_file = true);
 
+    //! Result of NonContractSetRemainder().
+    enum class RemainderSetResult {
+        OK,         //!< The flag is set; the entry carries allocation 0.
+        NOT_FOUND,  //!< No local entry for the destination (nothing written).
+        DUPLICATE,  //!< Another active rule already receives the remainder (nothing written).
+    };
+
     //!
-    //! \brief Change ONLY the remainder flag of an existing local sidestake, leaving
-    //! every other field as currently stored. See NonContractSetAllocation() for why
-    //! this exists rather than a read-modify-write through NonContractAdd().
+    //! \brief Set the remainder flag of an existing local sidestake. Setting it stores
+    //! allocation 0 (what a remainder receives is computed per block at stake time), so
+    //! the live entry matches what a restart reloads from the "remaining" token and a
+    //! retained percentage cannot silently hold budget; clearing it leaves 0 — fail
+    //! closed, the rule pays nothing until the owner sets an allocation. The other
+    //! fields are kept as currently stored; see NonContractSetAllocation() for why this
+    //! exists rather than a read-modify-write through NonContractAdd().
+    //!
+    //! Uniqueness is enforced here, inside the registry lock: a check in each caller
+    //! could be raced by a second edit transaction between the check and the write.
     //!
     //! \param destination Map key of the entry to modify.
     //! \param is_remainder New remainder flag.
     //! \param save_to_file if true causes SaveLocalSideStakesToConfig() to be called.
     //!
-    //! \return false if no local entry exists for \p destination (nothing written).
-    //!
-    bool NonContractSetRemainder(const CTxDestination& destination,
-                                 bool is_remainder,
-                                 const bool& save_to_file = true);
+    RemainderSetResult NonContractSetRemainder(const CTxDestination& destination,
+                                               bool is_remainder,
+                                               const bool& save_to_file = true);
 
     //!
     //! \brief Whether the wallet's local rules already contain a remainder rule.

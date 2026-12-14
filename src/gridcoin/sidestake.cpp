@@ -1022,24 +1022,36 @@ bool SideStakeRegistry::NonContractSetWindow(const CTxDestination& destination,
     return true;
 }
 
-bool SideStakeRegistry::NonContractSetRemainder(const CTxDestination& destination,
-                                                bool is_remainder,
-                                                const bool& save_to_file)
+SideStakeRegistry::RemainderSetResult
+SideStakeRegistry::NonContractSetRemainder(const CTxDestination& destination,
+                                           bool is_remainder,
+                                           const bool& save_to_file)
 {
     LOCK(cs_lock);
 
     auto iter = m_local_sidestake_entries.find(destination);
 
     if (iter == m_local_sidestake_entries.end()) {
-        return false;
+        return RemainderSetResult::NOT_FOUND;
+    }
+
+    // The uniqueness check lives in this critical section rather than in each
+    // caller: two edit transactions that checked first and wrote after would both
+    // see no remainder and commit two catch-all rules — a state the settings file
+    // cannot round-trip, because the loader keeps one of them. cs_lock is
+    // recursive, so re-entering HasRemainderRule() from here is safe.
+    if (is_remainder && HasRemainderRule(&destination)) {
+        return RemainderSetResult::DUPLICATE;
     }
 
     // See NonContractSetAllocation: the surviving fields are read under the same
-    // lock as the write, so toggling the remainder flag cannot revert them.
+    // lock as the write, so toggling the remainder flag cannot revert them. A
+    // remainder carries no percentage by definition: setting the flag stores 0.
     const LocalSideStake& current = *iter->second;
 
     iter->second = std::make_shared<LocalSideStake>(destination,
-                                                    current.m_allocation,
+                                                    is_remainder ? Allocation(0.0)
+                                                                 : current.m_allocation,
                                                     current.m_description,
                                                     current.m_status.Value(),
                                                     current.m_start_time,
@@ -1052,7 +1064,7 @@ bool SideStakeRegistry::NonContractSetRemainder(const CTxDestination& destinatio
         SaveLocalSideStakesToConfig();
     }
 
-    return true;
+    return RemainderSetResult::OK;
 }
 
 bool SideStakeRegistry::HasRemainderRule(const CTxDestination* exclude) const

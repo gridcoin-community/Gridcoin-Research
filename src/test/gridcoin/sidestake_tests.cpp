@@ -860,11 +860,14 @@ BOOST_AUTO_TEST_CASE(sidestake_new_setters_preserve_and_validate)
         BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 25.0, 1e-6);
     }
 
-    // The remainder setter replaces only the flag.
-    BOOST_REQUIRE(registry.NonContractSetRemainder(dest, true, /*save_to_file=*/false));
+    // The remainder setter sets the flag, zeroes the percentage the flag obsoletes,
+    // and preserves the rest.
+    BOOST_REQUIRE(registry.NonContractSetRemainder(dest, true, /*save_to_file=*/false)
+                == GRC::SideStakeRegistry::RemainderSetResult::OK);
     {
         const auto entries = registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL);
         BOOST_CHECK(entries.front()->GetIsRemainder());
+        BOOST_CHECK_EQUAL(entries.front()->GetAllocation().ToPercent(), 0.0);
         BOOST_CHECK_EQUAL(entries.front()->GetStartTime(), 500);
         BOOST_CHECK_EQUAL(entries.front()->GetEndTime(), 2500);
     }
@@ -881,9 +884,27 @@ BOOST_AUTO_TEST_CASE(sidestake_new_setters_preserve_and_validate)
                             /*save_to_file=*/false);
     BOOST_CHECK(registry.HasRemainderRule(&dest2));
 
+    // A second rule cannot take the flag while the first holds it: the registry
+    // enforces uniqueness inside its own critical section, not only in callers.
+    BOOST_REQUIRE(registry.NonContractSetRemainder(dest2, true, /*save_to_file=*/false)
+                == GRC::SideStakeRegistry::RemainderSetResult::DUPLICATE);
+    {
+        const auto entries = registry.Try(dest2, GRC::SideStake::FilterFlag::LOCAL);
+        BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+        BOOST_CHECK(!entries.front()->GetIsRemainder());
+        BOOST_CHECK_CLOSE(entries.front()->GetAllocation().ToPercent(), 5.0, 1e-6);
+    }
+
+    // Clearing the flag leaves allocation 0: fail closed, until the owner sets one.
+    BOOST_REQUIRE(registry.NonContractSetRemainder(dest, false, /*save_to_file=*/false)
+                == GRC::SideStakeRegistry::RemainderSetResult::OK);
+    BOOST_CHECK_EQUAL(registry.Try(dest, GRC::SideStake::FilterFlag::LOCAL)
+                          .front()->GetAllocation().ToPercent(), 0.0);
+
     // Setters on a missing entry report failure rather than creating one.
     BOOST_CHECK(!registry.NonContractSetWindow(dest3, 0, 10, /*save_to_file=*/false));
-    BOOST_CHECK(!registry.NonContractSetRemainder(dest3, true, /*save_to_file=*/false));
+    BOOST_CHECK(registry.NonContractSetRemainder(dest3, true, /*save_to_file=*/false)
+                == GRC::SideStakeRegistry::RemainderSetResult::NOT_FOUND);
 
     registry.NonContractDelete(dest, /*save_to_file=*/false);
     registry.NonContractDelete(dest2, /*save_to_file=*/false);

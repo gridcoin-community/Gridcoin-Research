@@ -733,17 +733,24 @@ public:
 
         const CTxDestination destination = original.GetDestination();
 
+        // Cheap pre-report; the authoritative duplicate check runs inside the
+        // registry under the registry lock, so racing transactions cannot both pass.
         if (is_remainder && registry.HasRemainderRule(&destination)) {
             return Result(SideStakeEditStatus::DUPLICATE_REMAINDER);
         }
 
         if (!HoldsElevation()) return Result(SideStakeEditStatus::ELEVATION_REQUIRED);
 
-        if (!registry.NonContractSetRemainder(original.GetDestination(), is_remainder)) {
-            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        switch (registry.NonContractSetRemainder(original.GetDestination(), is_remainder)) {
+            case GRC::SideStakeRegistry::RemainderSetResult::OK:
+                return Result(SideStakeEditStatus::OK);
+            case GRC::SideStakeRegistry::RemainderSetResult::DUPLICATE:
+                return Result(SideStakeEditStatus::DUPLICATE_REMAINDER);
+            case GRC::SideStakeRegistry::RemainderSetResult::NOT_FOUND:
+                break;
         }
 
-        return Result(SideStakeEditStatus::OK);
+        return Result(SideStakeEditStatus::INVALID_ADDRESS);
     }
 
     SideStakeEditResult deleteLocal(const std::string& address) override
