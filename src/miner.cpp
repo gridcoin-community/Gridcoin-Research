@@ -1215,8 +1215,29 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
             }
         }
 
-        // The remainder reserves one output for itself; the explicit rules share the rest.
-        nExplicitOutputLimit = nMaxSideStakeOutputs - (remainder_rule.empty() ? 0u : 1u);
+        // The remainder reserves one output for itself; the explicit rules share
+        // the rest — but only when it can emit. An invalid destination or a rule
+        // paying the staking address itself produces no output, and reserving a
+        // slot for nothing would push one explicit rule into the shuffle exclusion
+        // for no reason. The sub-dust case depends on what the explicit rules pay
+        // and cannot be screened here; it keeps the reservation.
+        bool remainder_emits = false;
+
+        if (!remainder_rule.empty()) {
+            const CTxDestination dest = remainder_rule.front()->GetDestination();
+
+            if (!IsValidDestination(dest)) {
+                LogPrintf("WARN: SplitCoinStakeOutput: ignoring remainder sidestake invalid address %s.",
+                          EncodeDestination(dest));
+            } else if (have_coinstake_dest && dest == coinstake_dest) {
+                LogPrint(BCLog::LogFlags::MINER,
+                         "SplitCoinStakeOutput: remainder rule pays the staking address; share stays home.");
+            } else {
+                remainder_emits = true;
+            }
+        }
+
+        nExplicitOutputLimit = nMaxSideStakeOutputs - (remainder_emits ? 1u : 0u);
 
         if (local_sidestakes.size() > nExplicitOutputLimit
                                           - std::min<unsigned int>(nMandatoryOutputLimit,
@@ -1411,41 +1432,35 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
         // final-rule-to-exact-100% one: the leftover of the reward is exactly
         // nRemainingStakeOutputValue - nInputValue, so skipped shares (dust, invalid,
         // out of window) land here too — the dialog says so when the box is ticked.
-        if (!remainder_rule.empty() && nOutputsUsed <= nMaxSideStakeOutputs) {
+        // The invalid and own-address cases were screened where the output slot was
+        // reserved; here only the value itself can still keep the rule from emitting.
+        if (remainder_emits && nOutputsUsed <= nMaxSideStakeOutputs) {
             const CTxDestination remainder_dest = remainder_rule.front()->GetDestination();
 
-            if (!IsValidDestination(remainder_dest)) {
-                LogPrintf("WARN: SplitCoinStakeOutput: ignoring remainder sidestake invalid address %s.",
-                          EncodeDestination(remainder_dest));
-            } else if (have_coinstake_dest && remainder_dest == coinstake_dest) {
+            // Whatever the applied rules leave of the reward, net of the shares that stay home because a rule
+            // pays the staking address itself.
+            const int64_t nRemainderValue = nRemainingStakeOutputValue - nInputValue - nHomeBoundValue;
+
+            // Zero or dust: skip; the share stays home, same shape as the explicit
+            // dust pattern. Prevents zero-value outputs.
+            if (nRemainderValue < CENT) {
                 LogPrint(BCLog::LogFlags::MINER,
-                         "SplitCoinStakeOutput: remainder rule pays the staking address; share stays home.");
+                         "SplitCoinStakeOutput: remainder %f too small to address %s; stays home.",
+                         CoinToDouble(nRemainderValue),
+                         EncodeDestination(remainder_dest));
             } else {
-                // Whatever the applied rules leave of the reward, net of the shares that stay home because a rule
-                // pays the staking address itself.
-                const int64_t nRemainderValue = nRemainingStakeOutputValue - nInputValue - nHomeBoundValue;
+                CScript RemainderScriptPubKey;
+                RemainderScriptPubKey.SetDestination(remainder_dest);
 
-                // Zero or dust: skip; the share stays home, same shape as the explicit
-                // dust pattern. Prevents zero-value outputs.
-                if (nRemainderValue < CENT) {
-                    LogPrint(BCLog::LogFlags::MINER,
-                             "SplitCoinStakeOutput: remainder %f too small to address %s; stays home.",
-                             CoinToDouble(nRemainderValue),
-                             EncodeDestination(remainder_dest));
-                } else {
-                    CScript RemainderScriptPubKey;
-                    RemainderScriptPubKey.SetDestination(remainder_dest);
+                mtxCoinstake.vout.push_back(CTxOut(nRemainderValue, RemainderScriptPubKey));
 
-                    mtxCoinstake.vout.push_back(CTxOut(nRemainderValue, RemainderScriptPubKey));
+                LogPrintf("SplitCoinStakeOutput: create remainder sidestake UTXO %i value %f to address %s",
+                          nOutputsUsed,
+                          CoinToDouble(nRemainderValue),
+                          EncodeDestination(remainder_dest));
 
-                    LogPrintf("SplitCoinStakeOutput: create remainder sidestake UTXO %i value %f to address %s",
-                              nOutputsUsed,
-                              CoinToDouble(nRemainderValue),
-                              EncodeDestination(remainder_dest));
-
-                    nRemainingStakeOutputValue -= nRemainderValue;
-                    nOutputsUsed++;
-                }
+                nRemainingStakeOutputValue -= nRemainderValue;
+                nOutputsUsed++;
             }
         }
     }
