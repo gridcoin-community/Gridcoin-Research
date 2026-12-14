@@ -25,6 +25,7 @@ class ClientModel;
 class WalletModel;
 class ResearcherModel;
 class MRCModel;
+class SideStakeTableModel;
 class VotingModel;
 class PollTableModel;
 class TransactionView;
@@ -211,6 +212,11 @@ private:
     std::vector<PSGTToastDamp::Entry> currentPSGTPoolEntries() const;
     ResearcherModel *researcherModel;
     MRCModel *m_mrc_model;
+    //! The side-stake table the Label column reads, cached at attach: the
+    //! normal shutdown path clears clientModel before the setWalletModel
+    //! (nullptr) teardown, so its owning OptionsModel is unreachable from
+    //! there except through this pointer.
+    SideStakeTableModel *m_sidestake_table_model = nullptr;
     VotingModel *votingModel;
 
     //! Once-a-minute refresh of the beacon icon's age/expiry tooltip. Created on
