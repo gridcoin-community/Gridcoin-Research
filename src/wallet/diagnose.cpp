@@ -57,6 +57,7 @@ bool Diagnose::m_hasPoolProjects = false;
 bool Diagnose::m_configured_for_noncruncher_mode = false;
 std::unordered_map<Diagnose::TestNames, Diagnose*> Diagnose::m_name_to_test_map;
 CCriticalSection Diagnose::cs_diagnostictests;
+Mutex Diagnose::cs_diagnose_run;
 boost::asio::io_context Diagnose::s_ioService;
 
 /**
@@ -86,6 +87,10 @@ void VerifyClock::clkReportResults(const int64_t& time_offset, const bool& timeo
             m_results_string = _("Error: Clock skew is 5 minutes or greater. Please check your clock settings.");
         }
     } else {
+        // Every failure path reports here. Cancel the 10 s timer so that the run
+        // does not wait for it to expire; on the timerHandle path it has expired
+        // already, so this cancel does nothing there.
+        m_timer.cancel();
         m_results = WARNING;
         m_results_tip = _("The wallet has less than five connections to the network and is unable to connect "
                           "to an NTP server to check your computer clock. This is not necessarily a problem. "

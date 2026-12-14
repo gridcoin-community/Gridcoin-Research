@@ -63,6 +63,16 @@ public:
     static bool m_hasPoolProjects;
     static bool m_configured_for_noncruncher_mode;
 
+    //! Held over one whole diagnostic run by both of its callers, walletdiagnose
+    //! and the Diagnostics dialog's Node::runDiagnostics(): the tests'
+    //! construction, every runCheck(), setResearcherModel() and the tests'
+    //! destruction. The tests register in one static map, read each other
+    //! through it and share the static mode flags and io_context, so two runs
+    //! must not overlap. Taken before cs_main and cs_wallet: walletdiagnose
+    //! takes cs_main under it for its state phase, and the checks take both
+    //! themselves.
+    static Mutex cs_diagnose_run;
+
     enum diagnoseResults { PASS,
                            WARNING,
                            FAIL,
@@ -82,6 +92,37 @@ public:
         CheckETTS,
         TestSize // add any new test before this entry
     };
+
+    /**
+     * Which phase of a run a test belongs to. A run first runs the tests that
+     * read no chain or researcher state (connection counts, client version,
+     * clock, TCP port), some of which wait on the network, and then
+     * setResearcherModel() and the tests for which this returns true, which
+     * read the sync state, the BOINC files, the researcher, its beacon, the
+     * difficulty or the stake estimate. walletdiagnose runs that second phase
+     * under one cs_main hold. Both callers use this, so they cannot drift apart.
+     */
+    static bool RunsUnderCsMain(TestNames test)
+    {
+        switch (test) {
+        case VerifyWalletIsSynced:
+        case VerifyBoincPath:
+        case VerifyCPIDHasRAC:
+        case VerifyCPIDIsActive:
+        case VerifyCPIDValid:
+        case CheckDifficulty:
+        case CheckETTS:
+            return true;
+        case CheckConnectionCount:
+        case CheckOutboundConnectionCount:
+        case CheckClientVersion:
+        case VerifyClock:
+        case VerifyTCPPort:
+        case TestSize:
+            return false;
+        }
+        return false;
+    }
 
     explicit Diagnose(TestNames test)
     {
@@ -471,7 +512,9 @@ public:
             access_error = true;
         }
 
-        if (!access_error) {
+        // GetFileContents returns "-1" for a file that is missing or cannot be
+        // opened, as ReadClientStateXml also tests.
+        if (!access_error && contents != "-1") {
             m_results_tip = "";
             m_results_string = "";
             m_results = Diagnose::PASS;
