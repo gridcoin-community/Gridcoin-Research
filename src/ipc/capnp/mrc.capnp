@@ -51,7 +51,6 @@ struct MRCSnapshot $Proxy.wrap("interfaces::MRCSnapshot") {
     secondsUntilPayable @18 :Int64 $Proxy.name("seconds_until_payable");
     submitZone @19 :Int8 $Proxy.name("submit_zone");
     withinPayWindow @20 :Bool $Proxy.name("within_pay_window");
-    foundationAddress @21 :Text $Proxy.name("foundation_address");
 }
 
 struct MRCSubmitResult $Proxy.wrap("interfaces::MRCSubmitResult") {

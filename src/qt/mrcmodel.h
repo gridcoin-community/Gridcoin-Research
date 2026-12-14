@@ -131,7 +131,6 @@ public:
     //! snapshot: the address that receives the foundation share of every MRC
     //! fee, used by the MRC page's history rail to pick the foundation output
     //! among the wallet's own records. Pass-through, so it costs no core read.
-    QString getFoundationAddress() const { return QString::fromStdString(m_snap.foundation_address); }
 
     //! The resolved fee split of one claim's payout output (the split of the
     //! claim in block \p txid paid from output \p vout), or empty while the
