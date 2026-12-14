@@ -1146,6 +1146,10 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
     // shuffle: its destination is deterministic, it reserves an output for itself (so the
     // explicit rules see one fewer slot), and it is allocated last.
     SideStakeAlloc remainder_rule;
+    // Whether the remainder can emit at all: screened where the output slot is
+    // reserved below, consumed where the output is emitted. Declared at function
+    // scope because the reservation lives inside a narrower block than the emission.
+    bool remainder_emits = false;
     unsigned int nExplicitOutputLimit = nMaxSideStakeOutputs;
     unsigned int nMandatoryOutputLimit = GetMandatorySideStakeOutputLimit(blocknew.nVersion);
 
@@ -1221,8 +1225,6 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
         // slot for nothing would push one explicit rule into the shuffle exclusion
         // for no reason. The sub-dust case depends on what the explicit rules pay
         // and cannot be screened here; it keeps the reservation.
-        bool remainder_emits = false;
-
         if (!remainder_rule.empty()) {
             const CTxDestination dest = remainder_rule.front()->GetDestination();
 
