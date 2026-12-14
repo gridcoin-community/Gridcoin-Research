@@ -104,6 +104,15 @@ public:
     //! out-of-range row.
     bool isMandatory(int row) const;
 
+    /*
+     * Row identity lives by address, not by row number: every committed edit
+     * refreshes the model, and a refresh re-sorts the table by whichever column
+     * the user last clicked. A caller issuing a sequence of commands re-resolves
+     * the row before each one, so no command lands on a rule that merely slid
+     * into a stale row index. Returns -1 when the rule is not in the table.
+     */
+    int rowForAddress(const QString &address) const;
+
     //! The wallet's address table model, wired by BitcoinGUI when a wallet
     //! Label column. Labels live in the address book, so the column reads
     //! through this model and writes a label through its setData (issue #3622:

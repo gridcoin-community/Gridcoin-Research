@@ -50,7 +50,26 @@ private:
     SideStakeTableModel *model;
     int m_row;
 
+    // The rule this dialog edits, by address: committed commands refresh the
+    // model and the table may re-sort, so every write re-resolves its row from
+    // this address instead of trusting m_row. In add mode it carries the raw
+    // address the user typed, then the encoded address the add returned.
     QString address;
+
+    // True while loadRow() drives the widgets: the pickers' signals must not
+    // mistake a load for a user edit.
+    bool m_loading{false};
+
+    // The date pickers as the user left them. A side is written only when the
+    // user touched it, so opening a rule whose stored epoch predates the picker
+    // range cannot rewrite it: setDateTime() clamps the display, and the clamped
+    // value differs from the stored one without any user intent.
+    bool m_start_edited{false};
+    bool m_end_edited{false};
+
+    // Save failures decided in the dialog, before any node command runs.
+    bool m_rule_gone{false};
+    bool m_invalid_window{false};
 
     //! The loaded row's remainder flag and window (UTC epoch seconds, 0 =
     //! unconstrained), so the save issues only the commands that changed.

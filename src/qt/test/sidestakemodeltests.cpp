@@ -389,3 +389,68 @@ void SideStakeModelTests::labelColumnWithoutAddressModel()
     const QModelIndex mandatory = model.index(1, SideStakeTableModel::Label, QModelIndex());
     QVERIFY(!(model.flags(mandatory) & Qt::ItemIsEditable));
 }
+
+void SideStakeModelTests::rowForAddressTracksSorting()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeEntry("addrB", 20.0, "d", "Active", false));
+    fake.m_snapshot.entries.push_back(MakeEntry("addrA", 10.0, "d", "Active", false));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    QCOMPARE(model.rowForAddress(QString("addrB")), 0);
+    QCOMPARE(model.rowForAddress(QString("addrA")), 1);
+
+    // A refresh re-sorts the table by the last-clicked column, so a stale row
+    // index can point at a different rule. The address, not the row, is the
+    // handle the edit dialog resolves before every command it commits.
+    model.sort(SideStakeTableModel::Allocation, Qt::AscendingOrder);
+    QCOMPARE(model.rowForAddress(QString("addrB")), 1);
+    QCOMPARE(model.rowForAddress(QString("addrA")), 0);
+
+    QVERIFY(model.rowForAddress(QString("missing")) < 0);
+}
+
+void SideStakeModelTests::addRowRemainderPrecheckSkipsInterface()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_snapshot.entries.push_back(MakeWindowedEntry("firstAddr", 0, 0, true));
+
+    SideStakeTableModel model(fake);
+    model.refresh();
+
+    const QString added = model.addRow("rawAddr", "ignored", "d", true, 0, 0);
+
+    // The second remainder is refused from the cached snapshot before any
+    // interface call: the add must not create a row on its way to a refusal
+    // it could already see.
+    QVERIFY(added.isEmpty());
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::DUPLICATE_REMAINDER);
+    QCOMPARE(fake.m_edit_calls, 0);
+    QVERIFY(fake.m_last_add_address.empty());
+}
+
+void SideStakeModelTests::addRowRollsBackRefusedFollowUp()
+{
+    qt_test::FakeSideStakeManager fake;
+    fake.m_edit_result.status = interfaces::SideStakeEditStatus::OK;
+    fake.m_edit_result.address = "encodedAddr";
+
+    // A racing transaction took the remainder after this side's last refresh:
+    // the snapshot precheck passes, addLocal succeeds, and only the node sees
+    // the conflict on the follow-up.
+    fake.m_fail_remainder = true;
+
+    SideStakeTableModel model(fake);
+    const QString added = model.addRow("rawAddr", "ignored", "d", true, 0, 0);
+
+    // The row added before the refusal is deleted again: no half-configured
+    // rule the user never asked for stays behind, and the reported failure is
+    // the follow-up's own status. addLocal, setRemainder, deleteLocal.
+    QVERIFY(added.isEmpty());
+    QCOMPARE(model.getEditStatus(), SideStakeTableModel::DUPLICATE_REMAINDER);
+    QCOMPARE(QString::fromStdString(fake.m_last_add_address), QString("rawAddr"));
+    QCOMPARE(QString::fromStdString(fake.m_last_deleted_address), QString("encodedAddr"));
+    QCOMPARE(fake.m_edit_calls, 3);
+}

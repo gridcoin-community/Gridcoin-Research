@@ -544,6 +544,19 @@ QModelIndex SideStakeTableModel::index(int row, int column, const QModelIndex &p
     return QModelIndex();
 }
 
+int SideStakeTableModel::rowForAddress(const QString &address) const
+{
+    const auto& entries = m_priv->m_cached_sidestakes;
+
+    for (int row = 0; row < static_cast<int>(entries.size()); ++row) {
+        if (QString::fromStdString(entries[row].address) == address) {
+            return row;
+        }
+    }
+
+    return -1;
+}
+
 QString SideStakeTableModel::addRow(const QString &address, const QString &allocation, const QString description,
                                     bool remainder, int64_t start_time, int64_t end_time)
 {
@@ -572,6 +585,20 @@ QString SideStakeTableModel::addRow(const QString &address, const QString &alloc
         }
     }
 
+    // A second remainder is refused here, from the snapshot at hand: the add
+    // must not create a half-configured row on its way to a refusal it could
+    // already see. The registry check stays authoritative — a racing edit may
+    // have moved the remainder since this cache refreshed — but no GUI path
+    // leaves an orphan behind for it.
+    if (remainder) {
+        for (const interfaces::SideStakeEntry& entry : m_priv->m_cached_sidestakes) {
+            if (entry.is_remainder && !entry.is_mandatory) {
+                m_edit_status = DUPLICATE_REMAINDER;
+                return QString();
+            }
+        }
+    }
+
     const interfaces::SideStakeEditResult result = RunEdit(m_options_model, [&] {
         return m_sidestake_manager.addLocal(address.toStdString(), allocation_percent, description.toStdString());
     });
@@ -586,10 +613,18 @@ QString SideStakeTableModel::addRow(const QString &address, const QString &alloc
 
     // addLocal carries no remainder/window params by design, so apply them to
     // the encoded address the add returned, in the dialog's command order.
-    // NO_CHANGES counts as done. On a refusal the added row (and whatever the
-    // earlier commands applied) stays: the caller shows the mapped failure,
-    // and the versioned RwSettingsUpdated notification refetches the table.
+    // NO_CHANGES counts as done. On a refusal the row just added is deleted
+    // again: a half-configured rule the user never asked for is worse than a
+    // clean failure, and this approximates the atomicity the node's lock gives
+    // a single command. The reported failure stays the follow-up's own status;
+    // if even the rollback is refused the row stays, and the versioned
+    // RwSettingsUpdated notification keeps the table honest about it.
     const std::string added_address = result.address;
+
+    auto roll_back_add = [&] {
+        RunEdit(m_options_model, [&] { return m_sidestake_manager.deleteLocal(added_address); });
+        updateSideStakeTableModel();
+    };
 
     auto follow_up = [&](auto&& command) -> bool {
         const interfaces::SideStakeEditResult follow = RunEdit(m_options_model, command);
@@ -606,16 +641,19 @@ QString SideStakeTableModel::addRow(const QString &address, const QString &alloc
 
     if (remainder
             && !follow_up([&] { return m_sidestake_manager.setRemainder(added_address, true); })) {
+        roll_back_add();
         return QString();
     }
 
     if (start_time != 0
             && !follow_up([&] { return m_sidestake_manager.setStartDate(added_address, start_time); })) {
+        roll_back_add();
         return QString();
     }
 
     if (end_time != 0
             && !follow_up([&] { return m_sidestake_manager.setEndDate(added_address, end_time); })) {
+        roll_back_add();
         return QString();
     }
 

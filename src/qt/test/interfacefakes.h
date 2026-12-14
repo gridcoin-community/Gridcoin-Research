@@ -61,6 +61,11 @@ public:
     bool m_needs_elevation = false;
     bool m_elevated = false;
 
+    // Refuse only the setRemainder command (with DUPLICATE_REMAINDER) while the
+    // other commands succeed: models a remainder taken by a racing transaction
+    // between this side's snapshot refresh and its follow-up command.
+    bool m_fail_remainder = false;
+
     // Recorded calls.
     int m_entries_calls = 0;
     int m_edit_calls = 0;
@@ -136,6 +141,14 @@ public:
     {
         m_last_remainder_address = address;
         m_last_remainder = is_remainder ? 1 : 0;
+
+        if (m_fail_remainder) {
+            ++m_edit_calls;
+            interfaces::SideStakeEditResult refused;
+            refused.status = interfaces::SideStakeEditStatus::DUPLICATE_REMAINDER;
+            return refused;
+        }
+
         return ApplyToEntry(address, EditResult(), [&](interfaces::SideStakeEntry& entry) {
             entry.is_remainder = is_remainder;
 
