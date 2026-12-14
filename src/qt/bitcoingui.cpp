@@ -1011,8 +1011,10 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         // address table model the GUI already holds, never a wallet call per
         // row on the GUI thread).
         if (clientModel && clientModel->getOptionsModel()) {
-            clientModel->getOptionsModel()->getSideStakeTableModel()
-                ->setAddressTableModel(walletModel->getAddressTableModel());
+            m_sidestake_table_model =
+                clientModel->getOptionsModel()->getSideStakeTableModel();
+            m_sidestake_table_model->setAddressTableModel(
+                walletModel->getAddressTableModel());
         }
 
         setEncryptionStatus(walletModel->getEncryptionStatus());
@@ -1043,9 +1045,13 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         // — and their destructors' unregisterView() would dereference freed
         // state. Only the two tx-table holders own such views.
         // Let the side-stake Label column go first: the address table model
-        // it reads through dies with this wallet.
-        if (clientModel && clientModel->getOptionsModel()) {
-            clientModel->getOptionsModel()->getSideStakeTableModel()->setAddressTableModel(nullptr);
+        // it reads through dies with this wallet. Detach through the cached
+        // pointer, not clientModel: on the normal shutdown path bitcoin.cpp
+        // clears clientModel before this teardown runs, so a clientModel-
+        // guarded detach would never execute and leave the column pointing
+        // at a destroyed AddressTableModel.
+        if (m_sidestake_table_model) {
+            m_sidestake_table_model->setAddressTableModel(nullptr);
         }
 
         transactionView->setModel(nullptr);
