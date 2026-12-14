@@ -137,12 +137,6 @@ struct MRCSnapshot
     //! unpaid MRC is swept when the next block connects.
     bool within_pay_window = false;
 
-    //! The network's foundation side-stake address (FoundationSideStakeAddress()
-    //! encoded), which receives the foundation share of every MRC fee. A network
-    //! constant filled wherever the snapshot is built, so the GUI can recognise
-    //! the foundation output among the wallet's own transaction records without
-    //! reaching into consensus state.
-    std::string foundation_address;
 };
 
 //! Result of an MRC submission (Phase 1d-i).
@@ -240,10 +234,14 @@ public:
     //! and never by amount: the node re-derives each of the block's MRC
     //! contracts' payout address from the contract's own CPID beacon and
     //! matches it to the output (GRC::MRCClaimPaidByOutput holds the rule
-    //! and its deterministic same-address tie-break). Found = false when the
-    //! transaction, its block, or the contract does not resolve (the caller
-    //! shows N/A); the split exists for every MRC-paying block regardless of
-    //! which wallet staked it.
+    //! and its deterministic same-address tie-break. The beacon registry holds
+    //! only current beacons, so a renewal to a fresh address breaks derivation
+    //! for older payments: when no contract derives the output's script and the
+    //! block's contract count equals the payout tail length, claims pair with
+    //! tail outputs in CPID order instead. Found = false when the transaction,
+    //! its block, or the contract does not resolve (the caller shows N/A); the
+    //! split exists for every MRC-paying block regardless of which wallet
+    //! staked it.
     virtual MRCBlockFees getBlockMrcFees(const uint256& txid, unsigned int vout) = 0;
 
     //! Subscribe to the node's MRCChanged notification (the mempool MRC set

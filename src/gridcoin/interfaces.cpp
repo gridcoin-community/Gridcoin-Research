@@ -85,12 +85,6 @@ interfaces::MRCSnapshot GRC::BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost
 {
     interfaces::MRCSnapshot snap;
 
-    // The foundation side-stake address is a network constant: fill it before
-    // any early return, so the GUI's MRC history rail can recognise the
-    // foundation output among the wallet's own records even while the rest of
-    // the snapshot is unpopulated (out of sync, version gate, no beacon).
-    snap.foundation_address = EncodeDestination(FoundationSideStakeAddress());
-
     // Defensive: before the chain tip exists, present as out-of-sync rather
     // than dereferencing a null tip. In practice the GUI models are built
     // well past genesis load, so pindexBest is set.

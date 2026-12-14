@@ -565,12 +565,7 @@ bool SameMRCPart(const interfaces::MRCSnapshot& a, const interfaces::MRCSnapshot
         // would stand frozen while only they moved.
         && a.seconds_until_payable == b.seconds_until_payable
         && a.submit_zone == b.submit_zone
-        && a.within_pay_window == b.within_pay_window
-        // Network constant, like the rest of the fields: compared so a snapshot
-        // swap that changes it (a chain params change cannot happen at runtime,
-        // but the repo rule is that no GUI-consumed field stands un-compared —
-        // an omitted field silently keeps the old row values).
-        && a.foundation_address == b.foundation_address;
+        && a.within_pay_window == b.within_pay_window;
 }
 } // anonymous namespace
 
