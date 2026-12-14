@@ -391,7 +391,8 @@ UniValue acknowledgelostkeys(const UniValue& params)
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     // An elevation of a locked wallet, or of one unlocked for staking only, opens the keys for
-    // this call but makes no key again.
+    // this call, which makes no key again. A full unlock does, and so does a key made under an
+    // elevation.
     if (!pwalletMain->m_seeds_repaired) {
         throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
                            "Unlock the wallet fully first: a full unlock makes again the keys that its HD seeds "

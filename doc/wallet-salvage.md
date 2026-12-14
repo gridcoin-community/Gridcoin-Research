@@ -40,7 +40,7 @@ Every record type has one of three classes:
 | Class | Records | What the salvage does |
 |---|---|---|
 | Kept | keys, the master key record, the HD chain, the seed phrase record, key data of every key but a lost one that the key pool had not handed out, redeem scripts, address labels, the wallet version, the wallet id | Written back if it reads and passes its checks |
-| Kept as the database holds them | transactions, accounts and account entries, the order counter | Written back only from the records the database holds, never from the aggressive salvage; the order counter follows every kept transaction |
+| Kept as the database holds them | transactions, accounts and account entries, the order counter, the acknowledgements of lost keys | Written back only from the records the database holds, never from the aggressive salvage; the order counter follows every kept transaction |
 | Made again | the default key, the key pool, the best block records, the client version, the backup time, attributes | Left out; the node makes them again |
 
 The best block records are left out on purpose: without them the start scans the chain from the
@@ -83,11 +83,11 @@ key and not the wallet.
   may be made (at the start for an unencrypted wallet, at a full unlock for an encrypted one), the
   wallet makes again from each seed it holds the keys that are set aside, and the children of the
   seed that the file lost, and replaces their records. A key made again may have been paid while
-  the wallet did not hold it. At the start of an unencrypted wallet, that start scans the chain.
-  At an unlock, the wallet erases its record of the last block it saw, keeps it erased while it
-  runs, and asks with a standing warning to be restarted; the next start scans the chain. A
-  staking-only unlock makes no keys; the next full unlock does it, or the next operation that
-  carries the passphrase and needs a new key.
+  the wallet did not hold it, so the wallet erases its record of the last block it saw before it
+  writes the first such key. At the start of an unencrypted wallet, that start scans the chain.
+  At an unlock, the wallet keeps the record erased while it runs, and asks with a standing warning
+  to be restarted; the next start scans the chain. A staking-only unlock makes no keys; the next
+  full unlock does it, or the next operation that carries the passphrase and makes a new key.
 - **The seed itself.** A seed whose own record is lost or does not open is made again from the
   seed phrase record, when the phrase was made without a password of its own. Otherwise the
   wallet gets a new seed and says so: new addresses come from the new seed, and are not covered
@@ -112,11 +112,12 @@ key and not the wallet.
   and the standing warning leaves them out; it goes once no lost key is left unacknowledged. The
   user judges what the loss cost by the balance, which is complete only once the keys that the HD
   seeds cover are made again and the chain is scanned. So the acknowledgement is refused on an
-  encrypted wallet before a full unlock of the session (the passphrase sent with the request alone
-  makes no key again), while the node is not in sync, while the wallet file has no record of a
-  finished scan, and after keys were made again until the next start has scanned for them. The
-  record of an acknowledgement survives a salvage, and goes when its key comes back; a load drops
-  one whose key the wallet holds.
+  encrypted wallet until the keys are made again in the session, at a full unlock or where a key
+  is made with the passphrase sent with a request (the passphrase sent with the acknowledgement
+  alone makes no key again), while the node is not in sync, while the wallet file has no record of
+  a finished scan, and after keys were made again until the next start has scanned for them. The
+  record of an acknowledgement survives a salvage as the database holds it, and goes when its key
+  comes back; a load drops one whose key the wallet holds.
 - **Encrypting.** `encryptwallet` refuses while key records cannot be read: the encryption
   encrypts the keys the wallet holds, and would leave those records in the file unencrypted.
   Salvage the wallet or restore it from a backup first.
@@ -126,8 +127,9 @@ key and not the wallet.
 The node stops at the start, before the wallet is used and before the rescan, only when it can
 use no key at all:
 
-- the file cannot be read and a salvage recovers no key from it, or
-- the file has key records and none of them can be read.
+- the file cannot be read and a salvage recovers no key from it,
+- the file has key records and none of them can be read, or
+- the file has a master key record and no key that loads: no passphrase could unlock it.
 
 The message names the file. Restore the wallet from a backup, or start with `-salvagewallet` to
 recover what can be read from it. The file is not removed. A start after that says the same
@@ -140,7 +142,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 |---|---|---|
 | `wallet.dat corrupt, data salvaged!` | The file did not pass the check and was salvaged at the start | Check the balance after the rescan. The file as it was is `wallet.<time>.bak` |
 | `wallet.dat cannot be read, and no key could be recovered from it. It is not removed.` | Neither the file nor a salvage of it gave a key | Restore from a backup, or move the file away to start a new wallet |
-| `wallet.dat is damaged and cannot be loaded.` | The file has key records and none can be read | Start with `-salvagewallet`, or restore from a backup |
+| `wallet.dat is damaged and cannot be loaded.` | The file has key records and none can be read, or a master key record and no key that loads | Start with `-salvagewallet`, or restore from a backup |
 | `Some key records of wallet.dat cannot be read.` | The load set some keys aside; the others loaded | `getwalletinfo` lists them. An HD key is made again from its seed |
 | `Some wallet keys do not open with the passphrase and are set aside.` | The unlock set some keys aside; the others opened | As above |
 | `Keys were made again from the HD seed. Restart the wallet: ...` | An unlock made keys again that may have been paid while the wallet did not hold them | Restart the wallet. The next start scans the chain, and the balance is complete after it |

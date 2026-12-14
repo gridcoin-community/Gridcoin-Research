@@ -6206,7 +6206,8 @@ BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_a_master_key_record_or
 // The wallet's birthday, the creation time of its first key, bounds every rescan. It is trusted
 // only where every key the wallet holds has key data. The key data of a key the wallet does not
 // hold, which a salvage keeps for a key made from an HD seed, neither spoils it nor stands in for
-// the key data a held key lacks.
+// the key data a held key lacks. A load with an error the wallet can live with, such as a key
+// record that cannot be read, is used, and its birthday is judged the same way.
 BOOST_AUTO_TEST_CASE(load_wallet_trusts_the_birthday_only_when_every_held_key_has_key_data)
 {
     grc_test::StateGuard guard;
@@ -6216,10 +6217,10 @@ BOOST_AUTO_TEST_CASE(load_wallet_trusts_the_birthday_only_when_every_held_key_ha
         stream << type << pubkey;
         return std::vector<unsigned char>{UCharCast(stream.data()), UCharCast(stream.data()) + stream.size()};
     };
-    const auto birthday = [](const std::string& file) {
+    const auto birthday = [](const std::string& file, const DBErrors expected = DB_LOAD_OK) {
         bool first = false;
         CWallet w(file);
-        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), expected);
         LOCK(w.cs_wallet);
         return w.nTimeFirstKey;
     };
@@ -6260,6 +6261,65 @@ BOOST_AUTO_TEST_CASE(load_wallet_trusts_the_birthday_only_when_every_held_key_ha
         }
         BOOST_CHECK_EQUAL(birthday(file), 1);
     }
+
+    {
+        const std::string file = "wallet_birthday_bare_key_unreadable_record.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+        CKey unreadable;
+        unreadable.MakeNewKey(true);
+        {
+            CWalletDB db(file);
+            BOOST_REQUIRE(db.WriteKey(held.GetPubKey(), held.GetPrivKey(), CKeyMetadata(1'600'000'000)));
+            BOOST_REQUIRE(db.WriteKey(bare.GetPubKey(), bare.GetPrivKey(), CKeyMetadata(1'700'000'000)));
+            BOOST_REQUIRE(db.EraseRawRecord(record_key("keymeta", bare.GetPubKey())));
+            // A key record that holds another key's secret, which the load cannot read.
+            BOOST_REQUIRE(db.WriteKey(unreadable.GetPubKey(), held.GetPrivKey(), CKeyMetadata(1'650'000'000)));
+        }
+        BOOST_CHECK_EQUAL(birthday(file, DB_NONCRITICAL_ERROR), 1);
+    }
+}
+
+// A whole master key record says that the wallet is encrypted, and a key the start made in a
+// wallet in which no key loads would be plain, which the next load passes over. No passphrase
+// unlocks such a wallet, since an unlock needs a key that the master key opens, and the load fails.
+BOOST_AUTO_TEST_CASE(load_wallet_fails_for_a_master_key_record_and_no_key_that_loads)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    {
+        const std::string file = "wallet_master_key_no_key.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+        grc_test::StateGuard guard;
+
+        // Its master key and its encryption.
+        LoadedEncryptedWallet source;
+        CMasterKey master_key;
+        {
+            LOCK(source.wallet.cs_wallet);
+            BOOST_REQUIRE_EQUAL(source.wallet.mapMasterKeys.size(), 1u);
+            master_key = source.wallet.mapMasterKeys.begin()->second;
+        }
+
+        const auto load = [&file] {
+            bool first = true;
+            CWallet w(file);
+            return w.LoadWallet(first);
+        };
+
+        BOOST_REQUIRE(CWalletDB(file).WriteMasterKey(1, master_key));
+        BOOST_CHECK_EQUAL(load(), DB_CORRUPT);
+
+        // Non-vacuity: with a key that loads beside it, the wallet loads.
+        CKey key;
+        key.MakeNewKey(true);
+        BOOST_REQUIRE(CWalletDB(file).WriteCryptedKey(key.GetPubKey(), source.Crypted(key, key.GetPubKey()),
+                                                      CKeyMetadata(1'600'000'000)));
+        BOOST_CHECK_EQUAL(load(), DB_LOAD_OK);
+    }
+
+    strMiscWarning = saved_warning;
 }
 
 BOOST_AUTO_TEST_SUITE_END()

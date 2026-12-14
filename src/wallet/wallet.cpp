@@ -451,10 +451,11 @@ CPubKey CWallet::GenerateNewKey() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
     // still cannot, such as one whose HD seed is missing.
     bool fCompressed = CanSupportFeature(wallet::FEATURE_COMPRPUBKEY); // default to compressed public keys if we want 0.6.0 wallets
 
-    // A wallet that does not hold its seed makes it again from the seed phrase record where it
-    // can, and gets a new one otherwise, where a key is made. An unlock does this too, but under
-    // a staking-only unlock no key may be made until an elevation is live.
-    if (IsHDEnabled() && !HaveKey(hdChain.masterKeyID)) {
+    // Before a key is made, the keys that the HD seeds cover are made again, once a session, as a
+    // full unlock does. A staking-only unlock does not, and the first key made under an elevation of
+    // it is the first chance. A wallet that does not hold its seed makes it again from the seed
+    // phrase record where it can, and gets a new one otherwise.
+    if (!m_seeds_repaired || (IsHDEnabled() && !HaveKey(hdChain.masterKeyID))) {
         if (RepairFromSeeds().needs_scan) RescanAtNextStart();
         if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
             AddMiscWarning(*warning);
@@ -569,15 +570,20 @@ bool CWallet::AddCryptedKey(const CPubKey &vchPubKey, const vector<unsigned char
             MarkDirty();
         }
 
-        // So is the record of a key the load could not read.
-        const bool replaces_unreadable = m_unreadable_keys.erase(vchPubKey) > 0;
+        // So is the record of a key the load could not read, which is forgotten once the new record
+        // is written.
+        const bool replaces_unreadable = m_unreadable_keys.count(vchPubKey) > 0;
+        if (!CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()],
+                                                      replaces || replaces_unreadable)) {
+            return false;
+        }
         if (replaces_unreadable) {
+            m_unreadable_keys.erase(vchPubKey);
             LogPrintf("%s: the record of %s, which could not be read, is replaced by the key added now", __func__,
                       EncodeDestination(vchPubKey.GetID()));
             MarkDirty();
         }
-        return CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, mapKeyMetadata[vchPubKey.GetID()],
-                                                        replaces || replaces_unreadable);
+        return true;
     }
     return false;
 }
@@ -6184,6 +6190,7 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
         if (walk_all) m_all_seeds_walked = true;
 
         CWalletDB walletdb(strWalletFile);
+        bool bookmark_erased = false;
 
         for (const auto& [seed_id, known] : children) {
             const bool active = IsHDEnabled() && seed_id == hdChain.masterKeyID;
@@ -6241,6 +6248,16 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
                 if (have) {
                     if (!described) walletdb.WriteKeyMetadata(pubkey, meta);
                     continue;
+                }
+
+                // What was paid to a key made again is found by a scan of the chain, which the
+                // best block records would stop short of. They go before the first key is
+                // written, so that a node stopped between the two writes still scans.
+                if (!bookmark_erased) {
+                    bookmark_erased = true;
+                    if (fFileBacked && !walletdb.EraseBestBlock()) {
+                        LogPrintf("WARNING: %s: the best block records could not be erased", __func__);
+                    }
                 }
 
                 if (!AddKey(child.key)) {

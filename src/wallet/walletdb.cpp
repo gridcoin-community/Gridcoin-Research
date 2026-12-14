@@ -567,10 +567,12 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     bool fNoncriticalErrors = false;
     DBErrors result = DB_LOAD_OK;
 
-    // The key records that could not be read. When there are such and no key loads, the file
-    // gives the wallet nothing to start from, and the load fails rather than let the start take
-    // the file for a new wallet.
+    // The key records that could not be read.
     unsigned int key_records_unread = 0;
+
+    // A master key record that is whole says that a wallet is encrypted, as it says to a salvage:
+    // an unencrypted wallet has none.
+    bool encrypted_keys = false;
 
     try {
         int nMinVersion = 0;
@@ -584,10 +586,9 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         // A plain key record in an encrypted wallet is left from before the encryption. It is not
         // loaded: a key store that holds a plain key refuses every encrypted one, and the plain
         // key records come first in the file. A salvage leaves them out the same way. A master
-        // key record that is whole says that a wallet is encrypted, as it says to a salvage: an
-        // unencrypted wallet has none. A master key record that is not whole, and an encrypted
-        // key record that nothing could open, do not cost a wallet its plain keys.
-        const bool encrypted_keys = HasSoundRecordOfType("mkey");
+        // key record that is not whole, and an encrypted key record that nothing could open, do
+        // not cost a wallet its plain keys.
+        encrypted_keys = HasSoundRecordOfType("mkey");
 
         // Get cursor
         Dbc* pcursor = GetCursor();
@@ -655,13 +656,30 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         result = DB_CORRUPT;
     }
 
-    if (key_records_unread > 0) {
-        std::set<CKeyID> loaded;
-        pwallet->GetKeys(loaded);
-        if (loaded.empty()) {
-            LogPrintf("ERROR: %s: the wallet file has %u key records and none of them can be read.", __func__,
-                      key_records_unread);
-            result = DB_CORRUPT;
+    // A file with key records none of which can be read gives the wallet nothing to start from,
+    // and so does one with a master key record and no key that loads: no passphrase unlocks it,
+    // since an unlock needs a key that the master key opens, and a key the start made in it would
+    // be plain, which the next load passes over. The load fails for both rather than let the start
+    // take the file for a new wallet or make keys in it.
+    std::set<CKeyID> loaded;
+    pwallet->GetKeys(loaded);
+    if (loaded.empty() && key_records_unread > 0) {
+        LogPrintf("ERROR: %s: the wallet file has %u key records and none of them can be read.", __func__,
+                  key_records_unread);
+        result = DB_CORRUPT;
+    } else if (loaded.empty() && encrypted_keys) {
+        LogPrintf("ERROR: %s: the wallet file has a master key record and no key that loads.", __func__);
+        result = DB_CORRUPT;
+    }
+
+    // nTimeFirstKey is only reliable if every key the wallet holds has metadata. The key data of
+    // a key it does not hold, which a salvage keeps for every key it could not keep, does not
+    // make up for a key without any. A load with errors it can live with is used too, and its
+    // rescan starts from the same time.
+    for (const CKeyID& id : loaded) {
+        if (!wss.key_data.count(id)) {
+            pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
+            break;
         }
     }
 
@@ -696,19 +714,6 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 
     LogPrintf("Keys: %u plaintext, %u encrypted, %u w/ metadata, %u total",
            wss.nKeys, wss.nCKeys, wss.nKeyMeta, wss.nKeys + wss.nCKeys);
-
-    // nTimeFirstKey is only reliable if every key the wallet holds has metadata. The key data of
-    // a key it does not hold, which a salvage keeps for every key it could not keep, does not
-    // make up for a key without any.
-    std::set<CKeyID> held;
-    pwallet->GetKeys(held);
-    for (const CKeyID& id : held) {
-        if (!wss.key_data.count(id)) {
-            pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
-            break;
-        }
-    }
-
 
     for (auto const& hash : wss.vWalletUpgrade)
         WriteTx(hash, pwallet->mapWallet[hash]);
@@ -888,9 +893,12 @@ void ThreadFlushWalletDB(void* parg)
 // between accounts are on no chain. They are kept only as the database holds them, because the
 // wallet deletes transactions on purpose (one replaced in the memory pool, one that became
 // invalid), and an aggressive salvage can bring such a one back. The order counter is written
-// from the records kept. REBUILD is what the node makes again, from the key pool or from the
-// chain. The best block records must not survive, because their absence is what orders the
-// rescan, which also brings every kept transaction up to date with the chain.
+// from the records kept. The acknowledgement of a lost key is kept only as the database holds it
+// too: the wallet erases it when the key comes back, and one brought back would hide a later loss
+// of the key, where one left out only says the loss again. REBUILD is what the node makes again,
+// from the key pool or from the chain. The best block records must not survive, because their
+// absence is what orders the rescan, which also brings every kept transaction up to date with the
+// chain.
 // SALVAGE-RECORD-CLASSES-BEGIN
 static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
     {"key", SalvageClass::KEEP},
@@ -904,13 +912,13 @@ static const std::pair<const char*, SalvageClass> SALVAGE_RECORD_CLASSES[] = {
     {"cscript", SalvageClass::KEEP},
     {"minversion", SalvageClass::KEEP},
     {"walletuuid", SalvageClass::KEEP},
-    {"lostkeyack", SalvageClass::KEEP},
     {"name", SalvageClass::KEEP},
     {"purpose", SalvageClass::KEEP},
     {"tx", SalvageClass::KEEP_HELD},
     {"orderposnext", SalvageClass::KEEP_HELD},
     {"acc", SalvageClass::KEEP_HELD},
     {"acentry", SalvageClass::KEEP_HELD},
+    {"lostkeyack", SalvageClass::KEEP_HELD},
     {"defaultkey", SalvageClass::REBUILD},
     {"pool", SalvageClass::REBUILD},
     {"bestblock", SalvageClass::REBUILD},

@@ -23,6 +23,9 @@ database environment.
     one message, on that start and the next, instead of being taken for a new
     wallet. A salvage of it says no key could be recovered, and the start
     after it finds the file as it was.
+  - So does an encrypted wallet file whose encrypted key records are all
+    erased: no passphrase could unlock it, and a key the start made in it
+    would be plain, which the next load would pass over.
 """
 
 import os
@@ -38,6 +41,8 @@ from test_framework.wallet_records import record_counts, records_of
 
 # What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
 RESET = "carried the log sequence numbers of another database environment"
+
+PASSPHRASE = "salvage test passphrase"
 
 
 class WalletSalvageFileTest(GridcoinTestFramework):
@@ -250,6 +255,30 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         self.stop_node(0)
         with open(wallet_file, "rb") as f:
             assert f.read() == on_disk, "the wallet file was changed"
+
+        self.log.info("A wallet file with a master key record and no key that loads stops the start with one message")
+        shutil.copyfile(good_wallet, wallet_file)
+        self.start_node(0)
+        node = self.nodes[0]
+        node.encryptwallet(PASSPHRASE)
+        node.wait_until_stopped()
+        self.start_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        # The key pool is full before the records go, so that a top-up after the unlock writes no key.
+        node.keypoolrefill()
+        assert_equal(records_of(node, "key"), [])
+        crypted = records_of(node, "ckey")
+        assert_greater_than(len(crypted), 0)
+        for key, _ in crypted:
+            node.walletrecord("erase", key.hex())
+        assert_equal(records_of(node, "ckey"), [])
+        self.stop_node(0)
+        with node.assert_debug_log(["the wallet file has a master key record and no key that loads"]):
+            node.assert_start_raises_init_error(expected_msg=damaged, match=ErrorMatch.FULL_TEXT)
+
+        self.log.info("The next start says the same")
+        node.assert_start_raises_init_error(expected_msg=damaged, match=ErrorMatch.FULL_TEXT)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,10 @@ each of their encrypted records is given the data of another key.
     next start has scanned the chain for the children made again; then it
     acknowledges the imported key, and the warning goes. Imported again, the
     key leaves the list and its acknowledgement goes.
+  - A staking-only unlock sets aside a child whose record holds another
+    key's data, and makes no key again. The first key made with the
+    passphrase sent with the request makes the child again, and asks for a
+    restart.
 """
 
 import base64
@@ -31,6 +35,7 @@ import http.client
 import json
 import urllib.parse
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_records import records_of
@@ -186,6 +191,33 @@ class WalletSalvageHybridTest(GridcoinTestFramework):
         assert "keys_lost_acknowledged" not in node.getwalletinfo()
         assert_equal(records_of(node, "lostkeyack"), [])
         assert_equal(node.getbalance(), before + paid)
+
+        self.log.info("Under a staking-only unlock, a key made with the passphrase sent with the request makes keys again")
+        target = b"\x04ckey" + serialized_pubkey(node, new_child)
+        other = next(value for key, value in records_of(node, "ckey") if key != target)
+        node.walletrecord("put", target.hex(), other.hex())
+        self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600, True)
+        # The staking-only unlock sets the child aside, and makes no key again.
+        assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), sorted([imported, new_child]))
+        before = node.getbalance()
+        # The key pool gives out the keys it holds without a key being made, until it is empty.
+        for _ in range(20):
+            try:
+                node.getnewaddress()
+            except JSONRPCException as e:
+                assert_equal(e.error["code"], -12)
+                break
+        else:
+            raise AssertionError("the key pool did not run out")
+        with node.assert_debug_log([f"the key of {new_child} is made again from the HD seed {new_seed}"], timeout=60):
+            reply = self.call_elevated(node, "getnewaddress")
+        assert reply["error"] is None, reply
+        assert_equal(node.getwalletinfo()["keys_set_aside"], [imported])
+        assert node.validateaddress(new_child)["ismine"]
+        assert_equal(node.getbalance(), before + paid)
+        assert "Restart the wallet: the next start scans the chain" in node.getinfo()["errors"]
 
 
 if __name__ == "__main__":
