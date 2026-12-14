@@ -879,6 +879,7 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
     if (derived_keys.empty()) return false;
 
     bool unlocked = false;
+    UnlockOutcome outcome;
 
     {
         LOCK(cs_wallet);
@@ -950,13 +951,15 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
                 break;
             }
         }
+
+        // The unlock and its relock are in place. What follows must not undo either, so it
+        // throws nothing.
+        if (unlocked) outcome = AfterUnlock();
     }
 
     if (!unlocked) return false;
 
-    // The unlock and its relock are in place. What follows must not undo either, so it
-    // throws nothing.
-    AfterUnlock();
+    NotifyUnlockOutcome(outcome);
 
     return true;
 }
@@ -968,30 +971,30 @@ void CWallet::AddMiscWarning(const std::string& warning)
     strMiscWarning = strMiscWarning.empty() ? warning : strMiscWarning + " " + warning;
 }
 
-void CWallet::AfterUnlock()
+CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 {
-    std::vector<CTxDestination> set_aside;
-    std::optional<CPubKey> new_default_key;
+    UnlockOutcome outcome;
 
-    {
-        LOCK(cs_wallet);
+    outcome.set_aside = NoteUnopenedKeys(outcome.new_default_key);
 
-        set_aside = NoteUnopenedKeys(new_default_key);
-
-        // An encrypted wallet learns only now whether it holds the seed its HD chain names.
-        try {
-            if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
-                AddMiscWarning(*warning);
-            }
-        } catch (const std::exception& e) {
-            LogPrintf("WARNING: %s: no new HD seed: %s", __func__, e.what());
+    // An encrypted wallet learns only now whether it holds the seed its HD chain names.
+    try {
+        if (const std::optional<std::string> warning = ReplaceUnheldHDSeed()) {
+            AddMiscWarning(*warning);
         }
+    } catch (const std::exception& e) {
+        LogPrintf("WARNING: %s: no new HD seed: %s", __func__, e.what());
     }
 
-    // Outside cs_wallet, as the address book signal always is. A key that is set aside is
-    // not the wallet's own any more, and an address book row for it says so.
+    return outcome;
+}
+
+void CWallet::NotifyUnlockOutcome(const UnlockOutcome& outcome)
+{
+    // A key that is set aside is not the wallet's own any more, and an address book row for
+    // it says so.
     try {
-        for (const CTxDestination& address : set_aside) {
+        for (const CTxDestination& address : outcome.set_aside) {
             std::string name;
             std::string purpose;
             {
@@ -1004,12 +1007,12 @@ void CWallet::AfterUnlock()
             NotifyAddressBookChanged(this, address, name, false, purpose, CT_UPDATED);
         }
 
-        if (new_default_key) {
-            SetAddressBookName(new_default_key->GetID(), "");
+        if (outcome.new_default_key) {
+            SetAddressBookName(outcome.new_default_key->GetID(), "");
         }
 
         // Coin control lists the outputs the wallet owns, and reads them again.
-        if (!set_aside.empty()) {
+        if (!outcome.set_aside.empty()) {
             NotifyTransactionsBulkChanged();
         }
     } catch (const std::exception& e) {

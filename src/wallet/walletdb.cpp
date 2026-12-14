@@ -8,6 +8,8 @@
 #include "wallet/wallet.h"
 #include "node/shutdown.h"
 #include "init.h"
+#include "crypto/aes.h"
+#include "gridcoin/mnemonics.h"
 
 #include <stdexcept>
 #include <variant>
@@ -842,6 +844,14 @@ std::optional<std::string> SalvagedRecordType(const std::vector<unsigned char>& 
     }
 }
 
+//! The size of what the wallet's cipher, AES-256 in CBC mode, makes of a secret of \p size
+//! bytes. It pads every secret to whole blocks, by one whole block where the secret fills its
+//! last.
+constexpr size_t EncryptedSize(size_t size)
+{
+    return (size / AES_BLOCKSIZE + 1) * AES_BLOCKSIZE;
+}
+
 //! What a salvaged record of a KEEP type must satisfy beyond being readable. \p error says
 //! what failed.
 bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row, std::string& error)
@@ -871,9 +881,10 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
                 error = "the public key is not valid";
                 return false;
             }
-            // The cipher works in blocks of 16 bytes and pads, so no secret encrypts to less.
-            if (crypted_secret.empty() || crypted_secret.size() % 16 != 0) {
-                error = "the encrypted secret is not whole";
+            // A key's secret is 32 bytes, and only an encrypted secret of the size the cipher
+            // makes of 32 bytes opens to that many.
+            if (crypted_secret.size() != EncryptedSize(WALLET_CRYPTO_KEY_SIZE)) {
+                error = "the encrypted secret is not the size of an encrypted key";
                 return false;
             }
         } else if (type == "mkey") {
@@ -881,12 +892,28 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
             CMasterKey master_key;
             key >> id;
             value >> master_key;
-            // Every wallet writes a salt of one size, and the master key encrypted in blocks of
-            // 16 bytes. Bytes after what the wallet reads do not keep the passphrase from opening
-            // the record, and are no reason to leave the wallet without it.
+            // An unlock derives a key from the passphrase and the record's salt, by one of the
+            // two methods the wallet knows (0, or 1 for scrypt) over at least one round, and
+            // opens with it a master key of 32 bytes. Every wallet writes a salt of one size. A
+            // record that fails any of these opens with no passphrase. Bytes after what the
+            // wallet reads do not keep the passphrase from opening the record, and are no reason
+            // to leave the wallet without it.
             if (master_key.vchSalt.size() != WALLET_CRYPTO_SALT_SIZE
-                || master_key.vchCryptedKey.empty() || master_key.vchCryptedKey.size() % 16 != 0) {
+                || master_key.nDerivationMethod > 1 || master_key.nDeriveIterations < 1
+                || master_key.vchCryptedKey.size() != EncryptedSize(WALLET_CRYPTO_KEY_SIZE)) {
                 error = "the master key record is not whole";
+                return false;
+            }
+        } else if (type == "seedphrase" || type == "cseedphrase") {
+            CSeedPhraseData seed_phrase;
+            value >> seed_phrase;
+            // The phrase is one enciphered seed, which an encrypted wallet encrypts again. The
+            // wallet refuses a phrase of another size where it reads it. Where the size is what
+            // is damaged, the seed's id and the birthday after the phrase are misread too.
+            const size_t size = type == "seedphrase" ? size_t{GRC::Mnemonics::ENCIPHERED_LENGTH}
+                                                     : EncryptedSize(GRC::Mnemonics::ENCIPHERED_LENGTH);
+            if (seed_phrase.vchBlob.size() != size) {
+                error = "the seed phrase is not the size of one";
                 return false;
             }
         } else if (type == "cscript") {
@@ -912,6 +939,13 @@ bool ValidSalvagedRecord(const std::string& type, const CDBEnv::KeyValPair& row,
                 error = "the version is not whole";
                 return false;
             }
+        }
+
+        // The load reads a record key only as far as its type needs, so a record whose key
+        // goes on would stand beside the record it names, and the one read later would win.
+        if (!key.empty()) {
+            error = "the record key goes on after what the wallet reads";
+            return false;
         }
     } catch (...) {
         error = "the record cannot be read";

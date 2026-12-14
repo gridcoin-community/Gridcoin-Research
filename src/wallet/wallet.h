@@ -1179,9 +1179,26 @@ public:
     //! make keys. Returns the warning to show when it did.
     std::optional<std::string> ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    //! What AfterUnlock() changed, for the signals sent once cs_wallet is released.
+    struct UnlockOutcome
+    {
+        //! The addresses of the keys the unlock set aside, as NoteUnopenedKeys() gives them.
+        std::vector<CTxDestination> set_aside;
+        //! The key that took the place of a default key set aside.
+        std::optional<CPubKey> new_default_key;
+    };
+
     //! The work after an unlock: notes the keys it set aside and replaces a seed the wallet
-    //! does not hold. Throws nothing.
-    void AfterUnlock();
+    //! does not hold. It runs in the hold of cs_wallet that made the unlock. A caller between
+    //! the two would find a key pool entry of a key the wallet no longer holds and pass over
+    //! it, and the entry's record would stay in the file. Throws nothing.
+    UnlockOutcome AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Tells the address book and coin control what AfterUnlock() changed, after the hold of
+    //! cs_wallet that made the unlock, as the address book signal is sent outside the lock.
+    //! EncryptWallet() holds the lock across an unlock that sets nothing aside, and nothing is
+    //! told there. Throws nothing.
+    void NotifyUnlockOutcome(const UnlockOutcome& outcome);
 
     //! Adds \p warning to the standing warning, after what it already says.
     static void AddMiscWarning(const std::string& warning);
