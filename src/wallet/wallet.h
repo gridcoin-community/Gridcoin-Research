@@ -1189,9 +1189,11 @@ public:
     };
 
     //! The work after an unlock: notes the keys it set aside and replaces a seed the wallet
-    //! does not hold. It runs in the hold of cs_wallet that made the unlock. A caller between
-    //! the two would find a key pool entry of a key the wallet no longer holds and pass over
-    //! it, and the entry's record would stay in the file. Throws nothing.
+    //! does not hold. It runs in the hold of cs_wallet that made the unlock, also where that
+    //! unlock was ended at once for its relock: the keys stay set aside on the locked wallet.
+    //! A caller between the two would find a key pool entry of a key the wallet no longer holds
+    //! and pass over it, and the entry's record would stay in the file. The seed is replaced
+    //! only where the wallet may make keys. Throws nothing.
     UnlockOutcome AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Tells the address book and coin control what AfterUnlock() changed, after the hold of

@@ -879,6 +879,7 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
     if (derived_keys.empty()) return false;
 
     bool unlocked = false;
+    bool installed = false;
     UnlockOutcome outcome;
 
     {
@@ -908,6 +909,8 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
 
             if (CCryptoKeyStore::Unlock(vMasterKey, scope, deadline, &epoch))
             {
+                installed = true;
+
                 // Arm the relock against THIS unlock, named by the call that
                 // installed it. Reading the epoch back would be a second
                 // acquisition, and the unlock it names need not still be this
@@ -930,7 +933,8 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
                         Lock();
                         if (failure_out) *failure_out = UnlockFailure::RelockUnavailable;
 
-                        return error("%s: the unlock expired while its key was being derived", __func__);
+                        error("%s: the unlock expired while its key was being derived", __func__);
+                        break;
                     }
 
                     // Fail CLOSED. Nothing else will end this unlock, so a wallet
@@ -939,8 +943,9 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
                         Lock();
                         if (failure_out) *failure_out = UnlockFailure::RelockUnavailable;
 
-                        return error("%s: the relock could not be scheduled, so the wallet was "
-                                     "left locked rather than unlocked without one", __func__);
+                        error("%s: the relock could not be scheduled, so the wallet was "
+                              "left locked rather than unlocked without one", __func__);
+                        break;
                     }
                 }
 
@@ -952,16 +957,18 @@ bool CWallet::UnlockWithoutDelay(const SecureString& strWalletPassphrase, Unlock
             }
         }
 
-        // The unlock and its relock are in place. What follows must not undo either, so it
+        // The keys that did not open are set aside from the moment the key was installed, and
+        // stay aside where the wallet was locked again above for its relock. The work after the
+        // unlock runs either way, in this hold of the lock: a caller between would pass over
+        // their key pool entries and leave the records in the file. Its parts that need the key
+        // pass over a locked wallet. What follows must not undo the unlock or its relock, so it
         // throws nothing.
-        if (unlocked) outcome = AfterUnlock();
+        if (installed) outcome = AfterUnlock();
     }
-
-    if (!unlocked) return false;
 
     NotifyUnlockOutcome(outcome);
 
-    return true;
+    return unlocked;
 }
 
 void CWallet::AddMiscWarning(const std::string& warning)

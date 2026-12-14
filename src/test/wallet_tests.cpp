@@ -5870,6 +5870,91 @@ BOOST_AUTO_TEST_CASE(unlock_erases_the_record_of_a_default_key_set_aside)
     strMiscWarning = saved_warning;
 }
 
+// An unlock that is ended at once for its relock has still set aside the keys that do not open,
+// and they stay aside on the locked wallet. Their key pool entries go all the same: a locked
+// wallet passes over them and drops them from the pool in memory only, and a later start would
+// load their records and give the keys out.
+BOOST_AUTO_TEST_CASE(an_unlock_ended_for_its_relock_still_removes_the_pool_entry_of_a_key_set_aside)
+{
+    const std::string saved_warning = strMiscWarning;
+
+    // A published scheduler, so that the early check lets the timed unlock through to the key.
+    // A stopped one refuses the arming of the relock. With one that runs, a deadline of now,
+    // which the derivation of the key outlasts, ends the unlock before the arming.
+    struct PublishedScheduler {
+        std::unique_ptr<CScheduler> m_saved;
+        CScheduler* m_saved_handle;
+
+        explicit PublishedScheduler(bool stopped)
+            : m_saved(std::move(g_scheduler))
+            , m_saved_handle(g_scheduler_handle.load(std::memory_order_acquire))
+        {
+            g_scheduler = std::make_unique<CScheduler>();
+            if (stopped) g_scheduler->stop();
+            g_scheduler_handle.store(g_scheduler.get(), std::memory_order_release);
+        }
+
+        ~PublishedScheduler()
+        {
+            g_scheduler_handle.store(m_saved_handle, std::memory_order_release);
+            g_scheduler = std::move(m_saved);
+        }
+    };
+
+    for (const bool arming_refused : {false, true}) {
+        BOOST_TEST_CONTEXT((arming_refused ? "the arming refused" : "the deadline passed")) {
+            PublishedScheduler scheduler{arming_refused};
+
+            const std::string file{arming_refused ? "wallet_pool_entry_set_aside_arming.dat"
+                                                  : "wallet_pool_entry_set_aside_deadline.dat"};
+            MockWalletDbScope db{file};
+            BOOST_REQUIRE(db.isolated());
+            grc_test::StateGuard guard;
+
+            LoadedEncryptedWallet source;
+
+            CWallet wallet{file};
+            {
+                LOCK2(source.wallet.cs_wallet, wallet.cs_wallet);
+                wallet.mapMasterKeys = source.wallet.mapMasterKeys;
+            }
+
+            CKey good;
+            good.MakeNewKey(true);
+            CKey bad;
+            bad.MakeNewKey(true);
+            BOOST_REQUIRE(wallet.LoadCryptedKey(good.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+            BOOST_REQUIRE(wallet.LoadCryptedKey(bad.GetPubKey(), source.Crypted(good, good.GetPubKey())));
+
+            const int64_t index = 1;
+            BOOST_REQUIRE(CWalletDB(file).WritePool(index, CKeyPool(bad.GetPubKey())));
+            {
+                LOCK(wallet.cs_wallet);
+                wallet.setKeyPool.insert(index);
+            }
+
+            // Non-vacuity: the file holds the entry.
+            CKeyPool entry;
+            BOOST_REQUIRE(CWalletDB(file).ReadPool(index, entry));
+
+            CWallet::UnlockFailure failure = CWallet::UnlockFailure::None;
+            BOOST_REQUIRE(!wallet.Unlock(LoadedEncryptedWallet::PASSPHRASE, UnlockScope::Full,
+                                         std::chrono::seconds(arming_refused ? 60 : 0), &failure));
+            BOOST_REQUIRE(failure == CWallet::UnlockFailure::RelockUnavailable);
+            BOOST_REQUIRE(wallet.IsLocked());
+
+            BOOST_CHECK(!wallet.HaveKey(bad.GetPubKey().GetID()));
+            {
+                LOCK(wallet.cs_wallet);
+                BOOST_CHECK(!wallet.setKeyPool.count(index));
+            }
+            BOOST_CHECK(!CWalletDB(file).ReadPool(index, entry));
+        }
+    }
+
+    strMiscWarning = saved_warning;
+}
+
 // With no key that opens, the passphrase is taken for wrong, as before, and nothing is set
 // aside.
 BOOST_AUTO_TEST_CASE(unlock_fails_when_no_encrypted_key_opens)
