@@ -262,6 +262,12 @@ static const RPCHelpMan getwalletinfo_help{
                 "as a request that carries it) or \"full\". An unencrypted wallet reads \"full\". An operation "
                 "authorised that way does not change it."},
             {RPCResult::Type::STR_HEX, "masterkeyid", /*optional=*/true, "HD master key id (HD wallets only)."},
+            {RPCResult::Type::ARR, "keys_set_aside", /*optional=*/true,
+                "Addresses of the keys an unlock of this session set aside because they do not open with the "
+                "passphrase. The wallet neither uses them nor counts what was paid to them.",
+                {
+                    {RPCResult::Type::STR, "address", "The address of a key that is set aside."},
+                }},
             {RPCResult::Type::BOOL, "staking", "Whether the staking miner is currently active."},
             {RPCResult::Type::STR, "mining-error", "Most recent staking miner error, if any."},
         }},
@@ -298,6 +304,16 @@ UniValue getwalletinfo(const UniValue& params)
         CKeyID masterKeyID = pwalletMain->GetHDChain().masterKeyID;
         if (!masterKeyID.IsNull())
             res.pushKV("masterkeyid", masterKeyID.GetHex());
+
+        // Keys an unlock of this session set aside because they did not open.
+        const std::vector<CPubKey> unopened = pwalletMain->UnopenedKeys();
+        if (!unopened.empty()) {
+            UniValue set_aside(UniValue::VARR);
+            for (const CPubKey& pubkey : unopened) {
+                set_aside.push_back(EncodeDestination(pubkey.GetID()));
+            }
+            res.pushKV("keys_set_aside", set_aside);
+        }
     }
 
     res.pushKV("staking", g_miner_status.StakingActive());
@@ -393,8 +409,12 @@ CTxDestination GetAccountAddress(string strAccount, bool bForceNew=false) EXCLUS
 
     bool bKeyUsed = false;
 
+    // A key the wallet does not have, as an unlock that set it aside leaves, is not given out.
+    if (account.vchPubKey.IsValid() && !pwalletMain->HaveKey(account.vchPubKey.GetID()))
+        bKeyUsed = true;
+
     // Check if the current key has been used
-    if (account.vchPubKey.IsValid())
+    if (account.vchPubKey.IsValid() && !bKeyUsed)
     {
         CScript scriptPubKey;
         scriptPubKey.SetDestination(account.vchPubKey.GetID());
@@ -4423,6 +4443,100 @@ UniValue stakelimit(const UniValue& params)
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("height", g_stakelimit_height.load(std::memory_order_relaxed));
+    return result;
+}
+
+
+// Regtest-only: read, write and erase one record of the wallet file. A
+// functional test builds a damaged wallet with it, one record at a time: a key
+// with another key's data, a wallet without its seed, without its HD chain or
+// without its master key record. Refused on the other networks, like stakelimit.
+static const RPCHelpMan walletrecord_help{
+    "walletrecord",
+    "Read, write or erase one raw record of the wallet file (regtest only).\n"
+    "The wallet in memory does not follow the change. Restart the node to load it.",
+    {
+        {"action", RPCArg::Type::STR, RPCArg::Optional::NO,
+            "\"list\" for every record, \"put\" to write one, \"erase\" to remove one."},
+        {"key", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+            "The record key in hex, as the database holds it. For put and erase."},
+        {"value", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+            "The record value in hex. For put."},
+    },
+    RPCResult{RPCResult::Type::ANY, "", "For list, an array of {key, value} in hex. For put and erase, {done}."},
+    RPCExamples{
+        HelpExampleCli("walletrecord", "list") +
+        HelpExampleCli("walletrecord", "erase \"076864636861696e\"") +
+        HelpExampleRpc("walletrecord", "\"list\"")},
+};
+const RPCHelpMan& walletrecord_helpman() { return walletrecord_help; }
+
+UniValue walletrecord(const UniValue& params)
+{
+    if (!Params().IsMockableChain()) {
+        throw JSONRPCError(RPC_METHOD_NOT_FOUND, "walletrecord is only available on regtest");
+    }
+
+    if (params.size() < 1 || params.size() > 3) {
+        throw std::runtime_error(walletrecord_help.ToString());
+    }
+
+    const std::string action = params[0].get_str();
+
+    LOCK(pwalletMain->cs_wallet);
+
+    CWalletDB walletdb(pwalletMain->strWalletFile);
+
+    if (action == "list") {
+        if (params.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "list takes no key and no value");
+        }
+
+        std::vector<CDBEnv::KeyValPair> records;
+        if (!walletdb.ReadRawRecords(records)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Cannot read the wallet records");
+        }
+
+        UniValue result(UniValue::VARR);
+        for (const CDBEnv::KeyValPair& record : records) {
+            UniValue entry(UniValue::VOBJ);
+            entry.pushKV("key", HexStr(record.first));
+            entry.pushKV("value", HexStr(record.second));
+            result.push_back(entry);
+        }
+        return result;
+    }
+
+    if (action != "put" && action != "erase") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "action must be list, put or erase");
+    }
+
+    if (params.size() != (action == "put" ? 3u : 2u)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "put takes a key and a value, erase takes a key");
+    }
+
+    if (!IsHex(params[1].get_str())) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "key must be hex, and not empty");
+    }
+    const std::vector<unsigned char> key = ParseHex(params[1].get_str());
+
+    bool done = false;
+    if (action == "put") {
+        const std::string value_hex = params[2].get_str();
+        if (!value_hex.empty() && !IsHex(value_hex)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "value must be hex");
+        }
+        done = walletdb.WriteRawRecord(key, ParseHex(value_hex));
+    } else {
+        done = walletdb.EraseRawRecord(key);
+    }
+
+    if (!done) {
+        throw JSONRPCError(RPC_WALLET_ERROR, action == "put" ? "Cannot write the record" : "No such record, or it cannot be erased");
+    }
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("done", true);
     return result;
 }
 

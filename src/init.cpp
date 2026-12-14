@@ -1141,7 +1141,9 @@ void SetupServerArgs()
                    "Command line only.",
                    ArgsManager::ALLOW_ANY | ArgsManager::COMMAND_LINE_ONLY, OptionsCategory::WALLET);
 #endif
-    argsman.AddArg("-salvagewallet", "Attempt to recover private keys from a corrupt wallet.dat",
+    argsman.AddArg("-salvagewallet", "Rebuild wallet.dat from what can be read of it: keys, seeds, key data, scripts "
+                   "and address labels. A rescan finds the transactions again. The file as it was is kept as "
+                   "wallet.<time>.bak",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-zapwallettxes", "Delete all wallet transactions and only recover those parts of the blockchain through"
                                      " -rescan on startup",
@@ -1419,6 +1421,13 @@ void SetupServerArgs()
     hidden_args.emplace_back("-flushwallet");
 
     hidden_args.emplace_back("-upgradewallet");
+
+    // Regtest keeps the wallet database in memory, so a regtest node cannot be
+    // restarted on its wallet, cannot encrypt it for real and cannot salvage
+    // it. This puts the regtest wallet on disk, in the real database
+    // environment, for the functional tests of those paths. The other networks
+    // always have it on disk and ignore the argument.
+    hidden_args.emplace_back("-diskwallet");
 
     // Regtest override for the V15 (on-chain pool
     // registration, issue #1783) activation height. Default chainparams
@@ -1939,6 +1948,11 @@ CKey GetRegtestPremineKey()
     return regtest_key;
 }
 
+static bool RegtestWalletInMemory()
+{
+    return Params().IsMockableChain() && !gArgs.GetBoolArg("-diskwallet", false);
+}
+
 void PlantRegtestPremineKey(CWallet* pwallet)
 {
     Assert(pwallet);
@@ -1946,7 +1960,10 @@ void PlantRegtestPremineKey(CWallet* pwallet)
     // Plant the private key matching the regtest genesis premine into the
     // wallet on every -regtest start so the staker can spend it. The BDB env
     // is mocked (in-memory) under regtest, so this re-runs each start and the
-    // key is never persisted to disk.
+    // key is never persisted to disk. A wallet on disk (-diskwallet) takes the
+    // key as it takes any other, so the first start writes it to the wallet
+    // file, with a creation time before genesis, and the later starts find it
+    // there and neither plant nor scan.
     //
     // Acquire cs_main before cs_wallet (canonical order; ScanForWalletTransactions
     // below also takes LOCK2(cs_main, cs_wallet)). Holding both up front avoids the
@@ -1956,7 +1973,16 @@ void PlantRegtestPremineKey(CWallet* pwallet)
     if (!regtest_key.IsValid()) {
         LogPrintf("ERROR: regtest premine key did not validate");
     } else if (!pwallet->HaveKey(regtest_key.GetPubKey().GetID())) {
-        if (!pwallet->AddKeyPubKey(regtest_key, regtest_key.GetPubKey())) {
+        bool planted = false;
+        if (RegtestWalletInMemory()) {
+            planted = pwallet->AddKeyPubKey(regtest_key, regtest_key.GetPubKey());
+        } else {
+            // The creation time goes to the wallet file with the key.
+            pwallet->LoadKeyMetadata(regtest_key.GetPubKey(), CKeyMetadata(1));
+            planted = pwallet->AddKey(regtest_key);
+        }
+
+        if (!planted) {
             LogPrintf("ERROR: failed to plant regtest premine key");
         } else {
             // Force nTimeFirstKey down to before genesis so
@@ -2092,7 +2118,7 @@ bool AppInit2(ThreadHandlerPtr threads)
     }
 
     if (gArgs.GetBoolArg("-salvagewallet")) {
-        // Rewrite just private keys: rescan to find transactions
+        // The salvage leaves the transactions out: rescan to find them
         gArgs.SoftSetBoolArg("-rescan", true);
     }
 
@@ -2447,7 +2473,7 @@ bool AppInit2(ThreadHandlerPtr threads)
     g_timer.LogTimer("init", true);
     g_timer.GetTimes("Starting verify of database integrity", "init");
 
-    if (Params().IsMockableChain()) {
+    if (RegtestWalletInMemory()) {
         if (!bitdb.IsMock()) bitdb.MakeMock();
     } else if (!bitdb.Open(GetDataDir()))
     {
@@ -2458,16 +2484,28 @@ bool AppInit2(ThreadHandlerPtr threads)
     }
 
 
-    if (gArgs.GetBoolArg("-salvagewallet"))
-    {
-        // Recover readable key pairs:
-        if (!CWalletDB::Recover(bitdb, walletFileName.string(), true))
-            return false;
-    }
+    // Said when no key of the wallet file can be recovered. The file is then still in place
+    // under its name, so every later start meets it again and says the same.
+    const std::string wallet_unreadable = strprintf(
+        _("%s cannot be read, and no key could be recovered from it. It is not removed. Restore the wallet "
+          "from a backup, or move the file away to start with a new wallet."),
+        walletFileName.string());
 
-    if (fs::exists(GetDataDir() / walletFileName))
+    // A regtest wallet in memory reads no file. A wallet file in its data directory, from a run
+    // with -diskwallet, is left alone: the in-memory environment would look for its name in
+    // the working directory.
+    if (RegtestWalletInMemory() && fs::exists(GetDataDir() / walletFileName))
     {
-        CDBEnv::VerifyResult r = bitdb.Verify(walletFileName.string(), CWalletDB::Recover);
+        LogPrintf("regtest: %s is not used, because the wallet is in memory (no -diskwallet)", walletFileName.string());
+    }
+    else if (fs::exists(GetDataDir() / walletFileName))
+    {
+        // The verify comes before a salvage on request. It resets the log sequence numbers of
+        // a file from another database environment, without which a salvage reads nothing.
+        CDBEnv::VerifyResult r = bitdb.Verify(walletFileName.string(), CWalletDB::RecoverDamaged);
+        if (r == CDBEnv::RECOVER_FAIL)
+            return InitError(wallet_unreadable);
+
         if (r == CDBEnv::RECOVER_OK)
         {
             string msg = strprintf(_("Warning: wallet.dat corrupt, data salvaged!"
@@ -2476,8 +2514,13 @@ bool AppInit2(ThreadHandlerPtr threads)
                                      " restore from a backup."), fsbridge::LongPathString(datadir));
             InitWarning(msg);
         }
-        if (r == CDBEnv::RECOVER_FAIL)
-            return InitError(_("wallet.dat corrupt, salvage failed"));
+        else if (gArgs.GetBoolArg("-salvagewallet"))
+        {
+            // The file verifies and a salvage is asked for. A file that did not verify was
+            // salvaged just now.
+            if (!CWalletDB::Recover(bitdb, walletFileName.string(), /*damaged=*/false))
+                return InitError(wallet_unreadable);
+        }
     }
 
     g_timer.GetTimes("Finished verifying database integrity", "init");
@@ -2595,7 +2638,7 @@ bool AppInit2(ThreadHandlerPtr threads)
 
     // ********************************************************* Step 7: load blockchain
 
-    if (Params().IsMockableChain()) {
+    if (RegtestWalletInMemory()) {
         if (!bitdb.IsMock()) bitdb.MakeMock();
     } else if (!bitdb.Open(GetDataDir()))
     {
@@ -2827,13 +2870,41 @@ bool AppInit2(ThreadHandlerPtr threads)
         CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
         if (!pwalletMain->SetHDMasterKey(masterPubKey))
             throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
+    }
+    else if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+    {
+        LOCK(pwalletMain->cs_wallet);
 
-        // Create new keyUser and set as default key
-        CPubKey newDefaultKey;
-        if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
-            pwalletMain->SetDefaultKey(newDefaultKey);
-            if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
-                strErrors << _("Cannot write default address") << "\n";
+        // No passphrase opens an encrypted key without the master key record, which a salvage
+        // of a damaged file can lose. The wallet loads, so its addresses can be seen.
+        if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
+            InitWarning(strprintf(_("%s holds encrypted keys and no master key record, so no passphrase can "
+                                    "open them. Restore the wallet from a backup."), walletFileName.string()));
+        }
+
+        // A salvage that could not read the record of the HD seed leaves a wallet that cannot
+        // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
+        // encrypted one is locked here, and gets it at its first full unlock.
+        if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
+            InitWarning(*warning);
+        }
+    }
+
+    // A wallet that loaded without a default key takes one from the key pool. A new wallet has
+    // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
+    // default key. While the pool is empty and no key can be made, as in a locked wallet, the
+    // wallet stays without one, and the next start tries again.
+    if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+    {
+        LOCK(pwalletMain->cs_wallet);
+
+        if (!pwalletMain->vchDefaultKey.IsValid()) {
+            CPubKey newDefaultKey;
+            if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
+                pwalletMain->SetDefaultKey(newDefaultKey);
+                if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
+                    strErrors << _("Cannot write default address") << "\n";
+            }
         }
     }
 
@@ -2876,9 +2947,15 @@ bool AppInit2(ThreadHandlerPtr threads)
     {
         CWalletDB walletdb(walletFileName.string());
 
+        // A wallet with no record of the best block it has seen has seen nothing, and scans
+        // from the start. A wallet that a salvage wrote is one, and so is a new wallet. The
+        // scan passes over every block older than the wallet's first key, so a new wallet goes
+        // straight to the tip and a wallet without key creation times reads the whole chain.
         CBlockLocator locator;
         if (walletdb.ReadBestBlock(locator)) {
             pindexRescan = locator.GetBlockIndex();
+        } else {
+            pindexRescan = pindexGenesisBlock;
         }
 
         walletdb.ReadAttribute("mrc_request_correction_scan_complete", mrc_request_correction_scan_complete);
@@ -2959,6 +3036,11 @@ bool AppInit2(ThreadHandlerPtr threads)
             LogPrintf("Shutdown requested. Exiting.");
             return false;
         }
+
+        // The wallet has seen the chain to its tip. A block connected later writes this too,
+        // but not during the initial block download, and a wallet without the record would
+        // scan from the first block again at the next start.
+        CWalletDB(walletFileName.string()).WriteBestBlock(CBlockLocator(pindexBest));
     }
 
     // ********************************************************* Step 9: initialize GRC code

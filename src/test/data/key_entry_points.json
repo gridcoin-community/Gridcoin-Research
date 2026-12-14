@@ -74,7 +74,8 @@
     {"name": "walletpassphrase", "reason": "The unlock itself, proved by the passphrase."},
     {"name": "walletpassphrasechange", "reason": "Re-encrypts the master key, proved by the old passphrase."},
     {"name": "setautounlock", "reason": "Stores the passphrase for autounlock once it has opened the master key; reads no key."},
-    {"name": "clearautounlock", "reason": "Removes the stored passphrase once it has opened the master key, and locks the wallet; reads no key."}
+    {"name": "clearautounlock", "reason": "Removes the stored passphrase once it has opened the master key, and locks the wallet; reads no key."},
+    {"name": "walletrecord", "reason": "Regtest only. Reads and writes raw records of the wallet file and opens no key; a key record it writes reaches the key store only at the next start."}
   ],
   "ipc": [
     {"interface": "Wallet", "method": "signMessage", "kind": "SignMessage", "reaches": "GetKey"},

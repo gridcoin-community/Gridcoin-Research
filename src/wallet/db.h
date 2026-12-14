@@ -73,7 +73,12 @@ public:
     /*
      * Salvage data from a file that Verify says is bad.
      * fAggressive sets the DB_AGGRESSIVE flag (see berkeley DB->verify() method documentation).
-     * Appends binary key/value pairs to vResult, returns true if successful.
+     * Appends binary key/value pairs to vResult, returns true if successful. When it returns
+     * false for errors in the file, vResult still has the pairs that could be read.
+     *
+     * Without fAggressive the pairs are the records the database holds. With it they come from
+     * every page as it lies, which adds records the database has deleted or replaced, and pairs
+     * a key with data that is not its own where a page is damaged or stale.
      * NOTE: reads the entire database into memory, so cannot be used
      * for huge databases.
      */

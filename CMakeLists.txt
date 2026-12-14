@@ -1123,6 +1123,14 @@ if(ENABLE_TESTS AND ENABLE_DAEMON)
                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/test/lint/lint-entry-point-classes.py"
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
             )
+
+            # Every wallet record type has a salvage class in
+            # SALVAGE_RECORD_CLASSES (src/wallet/walletdb.cpp).
+            add_test(
+                NAME lint_wallet_record_types
+                COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/test/lint/lint-wallet-record-types.py"
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            )
         endif()
 
         add_custom_target(check-functional

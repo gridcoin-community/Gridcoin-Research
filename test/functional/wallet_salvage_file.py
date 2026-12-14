@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Gridcoin developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://opensource.org/licenses/mit-license.php.
+"""A wallet file that the database cannot open as it is.
+
+The node runs with -diskwallet, so the regtest wallet is a file in the real
+database environment.
+
+  - A wallet file whose pages carry the log sequence numbers of a database
+    environment that is gone (the node was killed, and the log files were not
+    moved with the wallet) loads with every record it has, with and without
+    -salvagewallet.
+  - Where the name under which the file as it was would be kept before the
+    reset is taken, by a link too, nothing there is changed and the reset is
+    not done. The next start, with the name free, does it.
+  - A wallet file with one damaged page is salvaged when the node starts, with
+    the aggressive salvage behind the plain one.
+  - A wallet file that is not a database stops the start with one message. The
+    file is left as it is under its own name, and the next start says the same
+    instead of making a new, empty wallet.
+  - A salvage of a wallet file it can read, and in which no key record can be
+    read, says no key could be recovered; the next start finds the file as it
+    was, and does not take it for a new wallet.
+"""
+
+import os
+import shutil
+import struct
+import time
+
+from test_framework.test_framework import GridcoinTestFramework
+from test_framework.test_node import ErrorMatch
+from test_framework.util import assert_equal, assert_greater_than, chain_subdir
+from test_framework.wallet_records import record_counts, records_of
+
+
+# What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
+RESET = "carried the log sequence numbers of another database environment"
+
+
+class WalletSalvageFileTest(GridcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 1
+        self.chain = "regtest"
+        self.setup_clean_chain = True
+        self.extra_args = [["-diskwallet", "-debug=walletdb", "-staking=0", "-connect=0", "-listen=0"]]
+
+    def setup_network(self):
+        self.add_nodes(self.num_nodes, self.extra_args)
+        self.start_nodes()
+
+    def crash_node(self, i):
+        """Kill node i with SIGKILL: no shutdown code runs, so the wallet file keeps its sequence numbers."""
+        node = self.nodes[i]
+        node.process.kill()
+        self.wait_for_node_exit(i, timeout=60)
+        assert node.process.returncode != 0
+
+        node.running = False
+        node.process = None
+        node.rpc_connected = False
+        node.rpc = None
+        node.stdout.close()
+        node.stderr.close()
+
+    def start_until_it_stops(self, i):
+        """Start node i and wait for it to stop by itself, and return what it wrote to stderr. A start that fails
+        late in init can answer RPC first, so the wait is for the process, not for an RPC connection."""
+        node = self.nodes[i]
+        node.start()
+        node.process.wait(timeout=self.rpc_timeout)
+        assert node.process.returncode != 0, "the node started"
+        node.stderr.seek(0)
+        stderr = node.stderr.read().decode("utf-8").strip()
+
+        node.running = False
+        node.process = None
+        node.rpc_connected = False
+        node.rpc = None
+        node.stdout.close()
+        node.stderr.close()
+        return stderr
+
+    def run_test(self):
+        node = self.nodes[0]
+        chain_dir = os.path.join(node.datadir, chain_subdir(self.chain))
+        wallet_file = os.path.join(chain_dir, "wallet.dat")
+
+        self.log.info("A wallet file with the sequence numbers of a lost environment loads with all it has")
+        address = node.getnewaddress()
+        # The flush thread writes the file two seconds after the wallet's last change.
+        with node.assert_debug_log(["Flushed wallet.dat"], timeout=30):
+            node.generatetoaddress(10, address)
+        balance = node.getbalance()
+        assert_greater_than(balance, 0)
+        seed = node.getwalletinfo()["masterkeyid"]
+
+        self.crash_node(0)
+        shutil.rmtree(os.path.join(chain_dir, "database"))
+
+        with node.assert_debug_log([RESET], timeout=60):
+            self.start_node(0)
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+        assert node.validateaddress(address)["ismine"]
+
+        self.log.info("So does one that is started with -salvagewallet")
+        # Enough new keys that the database takes new pages, which is what puts the sequence
+        # numbers of this environment into the file's first page.
+        with node.assert_debug_log(["Flushed wallet.dat"], timeout=60):
+            node.keypoolrefill(400)
+            second = node.getnewaddress()
+        self.crash_node(0)
+        shutil.rmtree(os.path.join(chain_dir, "database"))
+
+        with node.assert_debug_log([RESET, "Salvage recovered"], timeout=60):
+            self.start_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+        assert node.validateaddress(address)["ismine"]
+        assert node.validateaddress(second)["ismine"]
+        self.stop_node(0)
+
+        self.log.info("A wallet file that is not a database stops the start with one message")
+        good_wallet = wallet_file + ".good"
+        shutil.copyfile(wallet_file, good_wallet)
+        garbage = bytes((i * 131 + 7) % 256 for i in range(8192))
+        with open(wallet_file, "wb") as f:
+            f.write(garbage)
+
+        message = ("Gridcoin: wallet.dat cannot be read, and no key could be recovered from it. It is not removed. "
+                   "Restore the wallet from a backup, or move the file away to start with a new wallet.")
+        node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == garbage, "the wallet file was changed or replaced"
+
+        self.log.info("The next start says the same, and makes no new wallet")
+        node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == garbage, "the wallet file was changed or replaced"
+
+        self.log.info("With the wallet file back, the node starts with its coins")
+        shutil.copyfile(good_wallet, wallet_file)
+        self.start_node(0)
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+
+        self.log.info("A taken name for the file as it was is left alone, and the reset is not done")
+        # New pages again, which carry the sequence numbers of this environment.
+        with node.assert_debug_log(["Flushed wallet.dat"], timeout=60):
+            node.keypoolrefill(800)
+        self.crash_node(0)
+        shutil.rmtree(os.path.join(chain_dir, "database"))
+        with open(wallet_file, "rb") as f:
+            crashed = f.read()
+
+        # The file as it was is kept under a name that holds the second of the verify, so a link to
+        # another file is put at each second the start can reach.
+        canary = os.path.join(self.options.tmpdir, "canary")
+        with open(canary, "wb") as f:
+            f.write(b"canary")
+        now = int(time.time())
+        links = [os.path.join(chain_dir, f"wallet.{t}.lsn.bak") for t in range(now, now + 300)]
+        for link in links:
+            os.symlink(canary, link)
+
+        with node.assert_debug_log(["before a reset of its log sequence numbers"], unexpected_msgs=[RESET],
+                                   timeout=60):
+            node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(canary, "rb") as f:
+            assert_equal(f.read(), b"canary")
+        assert all(os.path.islink(link) for link in links), "a link was replaced"
+        with open(wallet_file, "rb") as f:
+            assert f.read() == crashed, "the wallet file was changed"
+
+        self.log.info("With the name free, the next start resets the numbers and loads the wallet")
+        for link in links:
+            os.remove(link)
+        with node.assert_debug_log([RESET], timeout=60):
+            self.start_node(0)
+        node = self.nodes[0]
+        assert_equal(node.getwalletinfo()["masterkeyid"], seed)
+        assert_equal(node.getbalance(), balance)
+
+        self.log.info("A wallet file with a damaged page is salvaged, the aggressive pass behind the plain one")
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            data = bytearray(f.read())
+        # The page size is a field of the file's first page, at byte 20.
+        page_size = struct.unpack_from("<I", data, 20)[0]
+        pages = len(data) // page_size
+        assert pages >= 4, pages
+        damaged = pages // 2
+        data[damaged * page_size:(damaged + 1) * page_size] = bytes((i * 37 + 11) % 256 for i in range(page_size))
+        with open(wallet_file, "wb") as f:
+            f.write(data)
+
+        with node.assert_debug_log(["Salvage(aggressive) found", "Salvage recovered"], timeout=60):
+            self.start_node(0)
+        node = self.nodes[0]
+        assert_greater_than(record_counts(node)["key"], 0)
+        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own.
+        node.stderr.seek(0)
+        warnings = node.stderr.read().decode("utf-8").strip()
+        assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
+        self.stop_node(0, expected_stderr=warnings)
+
+        self.log.info("A salvage that finds no key in a file it can read leaves the file for the next start")
+        self.start_node(0)
+        node = self.nodes[0]
+        keys = records_of(node, "key")
+        assert_greater_than(len(keys), 1)
+        # Each key record gets the data of the next, so that no private key matches its public key.
+        for (key, _), (_, value) in zip(keys, keys[1:] + keys[:1]):
+            node.walletrecord("put", key.hex(), value.hex())
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            unreadable_keys = f.read()
+        with node.assert_debug_log(["Salvage recovered no key", ".bak back to wallet.dat"],
+                                   unexpected_msgs=["Failed to rename"], timeout=60):
+            node.assert_start_raises_init_error(extra_args=self.extra_args[0] + ["-salvagewallet"],
+                                                expected_msg=message, match=ErrorMatch.FULL_TEXT)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == unreadable_keys, "the salvage changed the wallet file"
+        # The next start reads the same file, whose key records it cannot read, and does not take it for a new
+        # wallet. It says so at the end of its init, where it can already answer RPC.
+        stderr = self.start_until_it_stops(0)
+        assert "Error loading wallet.dat: Wallet corrupted" in stderr, stderr
+
+        self.log.info("A start without -diskwallet keeps the wallet in memory and leaves the file alone")
+        with open(wallet_file, "rb") as f:
+            on_disk = f.read()
+        in_memory = [arg for arg in self.extra_args[0] if arg != "-diskwallet"]
+        with node.assert_debug_log(["wallet.dat is not used, because the wallet is in memory"], timeout=30):
+            self.start_node(0, extra_args=in_memory)
+        self.stop_node(0)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == on_disk, "the wallet file was changed"
+
+
+if __name__ == "__main__":
+    WalletSalvageFileTest().main()

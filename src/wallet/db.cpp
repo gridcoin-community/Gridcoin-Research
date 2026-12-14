@@ -12,6 +12,7 @@
 #include "util/fsmodes.h"
 
 #include <stdint.h>
+#include <iterator>
 #include <stdexcept>
 
 #ifndef WIN32
@@ -129,6 +130,13 @@ static void MockDbErrcall(const DbEnv*, const char* errpfx, const char* msg)
     LogPrintf("BerkeleyDB(mock): %s%s", errpfx ? errpfx : "", msg ? msg : "");
 }
 
+// The environment that resets a file's log sequence numbers in Verify() has no error file. Its
+// messages go to the debug log, not to libdb's default, which is stderr.
+static void LsnResetErrcall(const DbEnv*, const char* errpfx, const char* msg)
+{
+    LogPrintf("BerkeleyDB(lsn reset): %s%s", errpfx ? errpfx : "", msg ? msg : "");
+}
+
 void CDBEnv::MakeMock()
 {
     if (fDbEnvInit)
@@ -175,16 +183,160 @@ void CDBEnv::MakeMock()
     fMockDb = true;
 }
 
+//! The bytes of \p path, or nullopt when they cannot be read.
+static std::optional<std::string> ReadFileBytes(const fs::path& path)
+{
+    fsbridge::ifstream in(path, std::ios_base::in | std::ios_base::binary);
+    if (!in.is_open()) return std::nullopt;
+    std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (in.bad()) return std::nullopt;
+    return bytes;
+}
+
+//! Writes \p bytes to \p out, commits them to the disk and closes \p out.
+static bool WriteBytesAndClose(FILE* out, const std::string& bytes)
+{
+    const bool written = fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size() && fflush(out) == 0
+                         && FileCommit(out);
+    return fclose(out) == 0 && written;
+}
+
+//! Writes the bytes of \p from over \p to, through a link if \p to is one, and commits them to
+//! the disk before it returns.
+static bool CopyFileBytes(const fs::path& from, const fs::path& to)
+{
+    const std::optional<std::string> bytes = ReadFileBytes(from);
+    if (!bytes) return false;
+
+    FILE* out = fsbridge::fopen(to, "wb");
+    if (!out) return false;
+    return WriteBytesAndClose(out, *bytes);
+}
+
+//! Writes the bytes of \p from to \p to, a new file that is owner-only before a byte is written
+//! to it (fsmodes::CreateNewOwnerOnlyFile), and commits them to the disk before it returns. A
+//! name that is taken, by a link too, is refused, and nothing there is opened or changed.
+//! \p created says whether \p to was made here, so that after a failure the caller removes only
+//! a file of its own.
+static bool CopyFileBytesToNewFile(const fs::path& from, const fs::path& to, bool& created)
+{
+    created = false;
+    const std::optional<std::string> bytes = ReadFileBytes(from);
+    if (!bytes) return false;
+
+    bool taken = false;
+    std::optional<std::string> not_owner_only;
+    std::string error;
+    FILE* out = fsmodes::CreateNewOwnerOnlyFile(to, taken, not_owner_only, error, /*binary=*/true);
+    if (!out) {
+        LogPrintf("%s: %s", __func__, error);
+        return false;
+    }
+    created = true;
+    if (not_owner_only) {
+        LogPrintf("WARNING: %s is not owner-only (%s)", to.string(), *not_owner_only);
+    }
+    return WriteBytesAndClose(out, *bytes);
+}
+
+//! Whether two files hold the same bytes.
+static bool SameFileBytes(const fs::path& a, const fs::path& b)
+{
+    fsbridge::ifstream in_a(a, std::ios_base::in | std::ios_base::binary);
+    fsbridge::ifstream in_b(b, std::ios_base::in | std::ios_base::binary);
+    if (!in_a.is_open() || !in_b.is_open()) return false;
+
+    const std::string bytes_a{std::istreambuf_iterator<char>(in_a), std::istreambuf_iterator<char>()};
+    const std::string bytes_b{std::istreambuf_iterator<char>(in_b), std::istreambuf_iterator<char>()};
+    return bytes_a == bytes_b;
+}
+
 CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDBEnv& dbenv, std::string strFile))
 {
     LOCK(cs_db);
     assert(mapFileUseCount.count(strFile) == 0);
 
-    Db db(&dbenv, 0);
-    int result = db.verify(strFile.c_str(), nullptr, nullptr, 0);
-    if (result == 0)
-        return VERIFY_OK;
-    else if (recoverFunc == nullptr)
+    {
+        Db db(&dbenv, 0);
+        if (db.verify(strFile.c_str(), nullptr, nullptr, 0) == 0)
+            return VERIFY_OK;
+    }
+
+    // A file that left its database environment without a clean shutdown, or whose log files
+    // were not moved with it, carries that environment's log sequence numbers in its pages.
+    // The verify fails on them although every record may be intact, and a salvage then finds
+    // nothing. Berkeley DB's remedy is to reset the numbers. The reset writes to every page,
+    // so the file as it was is kept beside it first, in a new file that is owner-only before a
+    // byte of the wallet goes into it. A mock environment has no files.
+    if (!fMockDb) {
+        const fs::path file = pathEnv / strFile;
+        const fs::path kept = pathEnv / strprintf("%s.%" PRId64 ".lsn.bak", fs::path(strFile).stem().string(), GetTime());
+
+        bool created = false;
+        if (!CopyFileBytesToNewFile(file, kept, created)) {
+            LogPrintf("%s: cannot copy %s to %s before a reset of its log sequence numbers",
+                      __func__, strFile, kept.filename().string());
+            if (created) {
+                boost::system::error_code ignored;
+                fs::remove(kept, ignored);
+            }
+        } else {
+            // The copy then takes the wallet file's permissions. Where they cannot be carried, it
+            // stays owner-only.
+            (void)CDB::KeepRewrittenFilePermissions(file, kept);
+
+            // This environment will not do the reset. It checks the numbers against its own log
+            // before it opens the file, which is the failure at hand. An environment of its own
+            // with no log does it, as db_load -r lsn does. The path is given as Open() gives it.
+            int reset = -1;
+            {
+                DbEnv plain(DB_CXX_NO_EXCEPTIONS);
+                plain.set_errcall(LsnResetErrcall);
+                if (plain.open(nullptr, DB_CREATE | DB_PRIVATE | DB_INIT_MPOOL, S_IRUSR | S_IWUSR) == 0) {
+                    reset = plain.lsn_reset(file.string().c_str(), 0);
+                }
+                plain.close(0);
+            }
+
+            // The copy goes back over the file when the reset failed part way, and it goes away
+            // when the reset changed nothing, as at a later start on a file reset already. The
+            // copy is written over the file rather than renamed onto it, so that a wallet file
+            // that is a link stays one.
+            boost::system::error_code ignored;
+            bool kept_copy = true;
+            if (reset != 0) {
+                if (!CopyFileBytes(kept, file)) {
+                    // A salvage of what the failed reset left could lose what the copy holds.
+                    LogPrintf("%s: cannot put %s back as %s after a failed reset. The file as it was is %s.",
+                              __func__, kept.filename().string(), strFile, kept.filename().string());
+                    return RECOVER_FAIL;
+                }
+                fs::remove(kept, ignored);
+                kept_copy = false;
+            } else if (SameFileBytes(file, kept)) {
+                fs::remove(kept, ignored);
+                kept_copy = false;
+            }
+
+            Db db(&dbenv, 0);
+            if (reset == 0 && db.verify(strFile.c_str(), nullptr, nullptr, 0) == 0) {
+                LogPrintf("%s: %s carried the log sequence numbers of another database environment. They "
+                          "were reset, and the file verifies.%s",
+                          __func__, strFile,
+                          kept_copy ? strprintf(" The file as it was is kept as %s.", kept.filename().string()) : "");
+                return VERIFY_OK;
+            }
+
+            // A file that still does not verify goes to the salvage with its numbers reset, which
+            // the salvage needs to read it.
+            if (kept_copy) {
+                LogPrintf("%s: %s does not verify. The file as it was is kept as %s.", __func__, strFile,
+                          kept.filename().string());
+            }
+        }
+    }
+
+    if (recoverFunc == nullptr)
         return RECOVER_FAIL;
 
     // Try to recover:
@@ -207,12 +359,9 @@ bool CDBEnv::Salvage(std::string strFile, bool fAggressive,
     int result = db.verify(strFile.c_str(), nullptr, &strDump, flags);
     if (result == DB_VERIFY_BAD)
     {
-        LogPrintf("Error: Salvage found errors, all data may not be recoverable.");
-        if (!fAggressive)
-        {
-            LogPrintf("Error: Rerun with aggressive mode to ignore errors and continue.");
-            return false;
-        }
+        // What the salvage could read is still in the dump, and is returned. The caller
+        // decides whether an aggressive salvage is to add to it.
+        LogPrintf("Error: Salvage%s found errors, all data may not be recoverable.", fAggressive ? "(aggressive)" : "");
     }
     if (result != 0 && result != DB_VERIFY_BAD)
     {
@@ -236,7 +385,7 @@ bool CDBEnv::Salvage(std::string strFile, bool fAggressive,
     while (!strDump.eof() && keyHex != "DATA=END")
     {
         getline(strDump, keyHex);
-        if (keyHex != "DATA_END")
+        if (keyHex != "DATA=END" && !keyHex.empty())
         {
             getline(strDump, valueHex);
             vResult.push_back(make_pair(ParseHex(keyHex),ParseHex(valueHex)));

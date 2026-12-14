@@ -259,8 +259,19 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn, UnlockScope sc
         if (!SetCrypted())
             return false;
 
-        if (!OpensKeysLocked(vMasterKeyIn))
+        std::vector<CKeyID> unopened;
+        if (!OpensKeysLocked(vMasterKeyIn, &unopened))
             return false;
+
+        // What did not open leaves the store with this unlock, before the master key is
+        // installed, so that no reader meets a key the store cannot use.
+        for (const CKeyID& id : unopened) {
+            const CryptedKeyMap::iterator it = mapCryptedKeys.find(id);
+            if (it != mapCryptedKeys.end()) {
+                m_unopened_keys.insert(*it);
+                mapCryptedKeys.erase(it);
+            }
+        }
 
         // The key, what it permits, and when it expires, set together under one
         // lock. A reader between two separate writes is the defect this
@@ -319,8 +330,19 @@ bool CCryptoKeyStore::AddCryptedKey(const CPubKey &vchPubKey, const std::vector<
             return false;
 
         mapCryptedKeys[vchPubKey.GetID()] = make_pair(vchPubKey, vchCryptedSecret);
+
+        // A key added for one that was set aside, by an import of its secret or by deriving it
+        // again from its seed, is encrypted under the installed master key and so opens.
+        m_unopened_keys.erase(vchPubKey.GetID());
     }
     return true;
+}
+
+bool CCryptoKeyStore::IsUnopenedKey(const CKeyID& id) const
+{
+    LOCK(cs_KeyStore);
+
+    return m_unopened_keys.count(id) > 0;
 }
 
 bool CCryptoKeyStore::RefusedForStakingOnly() const
@@ -376,37 +398,42 @@ bool CCryptoKeyStore::GetKeyForStaking(const CKeyID& id, CKey& key_out, const St
     return DecryptKeyLocked(id, key_out);
 }
 
-bool CCryptoKeyStore::OpensKeysLocked(const CKeyingMaterial& master_key) const
+bool CCryptoKeyStore::OpensKeysLocked(const CKeyingMaterial& master_key, std::vector<CKeyID>* unopened) const
 {
     bool keyPass = false;
-    bool keyFail = false;
 
+    if (unopened) unopened->clear();
+
+    // The first check of a session goes through every key. A key that does not open under a
+    // master key that opens others is reported in \p unopened and does not fail the check. One
+    // such record, which a salvage of a damaged wallet can leave, must not keep the owner from
+    // every other key. A master key that opens no key at all fails. After the first check one
+    // key is enough: the keys that did not open are no longer among them.
     CryptedKeyMap::const_iterator mi = mapCryptedKeys.begin();
     for (; mi != mapCryptedKeys.end(); ++mi)
     {
         const CPubKey &vchPubKey = (*mi).second.first;
         const std::vector<unsigned char> &vchCryptedSecret = (*mi).second.second;
         CKey key;
-        if (!DecryptKey(master_key, vchCryptedSecret, vchPubKey, key))
+        if (DecryptKey(master_key, vchCryptedSecret, vchPubKey, key))
         {
-            keyFail = true;
-            break;
+            keyPass = true;
         }
-        keyPass = true;
+        else if (unopened && !fDecryptionThoroughlyChecked)
+        {
+            unopened->push_back((*mi).first);
+        }
         if (fDecryptionThoroughlyChecked)
             break;
     }
-    if (keyPass && keyFail)
-    {
-        error("%s: The wallet is probably corrupted: Some keys decrypt but not all.", __func__);
-        assert(false); // LINT-OK-ASSERT: moved unchanged from Unlock(); keys that only partly decrypt mean a corrupt wallet
-    }
+    if (!keyPass && unopened) unopened->clear();
+
     // div72: The memset below is necessary because of a GCC(seen on 12.1.0) bug where
     // keyPass and !keyPass can both evaluate to true at the same time when the value
     // of keyPass is other than 1.
     static_assert(sizeof(bool) == 1);
     if (keyPass) std::memset(&keyPass, 1, sizeof(bool));
-    return !keyFail && keyPass;
+    return keyPass;
 }
 
 bool CCryptoKeyStore::MasterKeyOpensKeys(const CKeyingMaterial& master_key) const
@@ -416,7 +443,19 @@ bool CCryptoKeyStore::MasterKeyOpensKeys(const CKeyingMaterial& master_key) cons
 
     LOCK(cs_KeyStore);
 
-    return OpensKeysLocked(master_key);
+    return OpensKeysLocked(master_key, nullptr);
+}
+
+std::vector<CPubKey> CCryptoKeyStore::UnopenedKeys() const
+{
+    LOCK(cs_KeyStore);
+
+    std::vector<CPubKey> keys;
+    keys.reserve(m_unopened_keys.size());
+    for (const auto& entry : m_unopened_keys) {
+        keys.push_back(entry.second.first);
+    }
+    return keys;
 }
 
 bool CCryptoKeyStore::MatchesMasterKey(const CKeyingMaterial& key) const
