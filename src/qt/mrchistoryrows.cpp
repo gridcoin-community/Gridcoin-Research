@@ -31,7 +31,7 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
         if (record.type == TransactionRecord::Generated
             && record.status.generated_type == GRC::MinedType::MRC_RCV) {
             selfpaid.insert(record.hash.GetHex() + ":" + record.address + ":"
-                            + std::to_string(record.vout));
+                            + strprintf("%u", record.vout));
         }
     }
 
@@ -49,7 +49,7 @@ std::vector<MrcHistoryRow> BuildMrcHistoryRows(
                 row.kind = MrcHistoryRowKind::Received;
             } else if (record.status.generated_type == GRC::MinedType::MRC_SEND) {
                 if (selfpaid.count(record.hash.GetHex() + ":" + record.address + ":"
-                                + std::to_string(record.vout))) {
+                                + strprintf("%u", record.vout))) {
                     continue; // self-paid claim: the receive row covers it
                 }
                 row.kind = MrcHistoryRowKind::Paid;
