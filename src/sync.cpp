@@ -7,6 +7,7 @@
 #include "util.h"
 #include <util/threadnames.h>
 
+#include <algorithm>
 #include <atomic>
 #include <stdio.h>
 #include <set>
@@ -374,10 +375,9 @@ void AssertLockNotHeldInternal(const char* pszName, const char* pszFile, int nLi
 template void AssertLockNotHeldInternal(const char*, const char*, int, Mutex*);
 template void AssertLockNotHeldInternal(const char*, const char*, int, RecursiveMutex*);
 
-void DeleteLock(void* cs)
+//! Erase the lock-order pairs that name cs. dd_mutex must be held.
+static void DeleteLockOrders(LockData& lockdata, void* cs)
 {
-    LockData& lockdata = GetLockData();
-    std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
     const LockPair item = std::make_pair(cs, nullptr);
     LockOrders::iterator it = lockdata.lockorders.lower_bound(item);
     while (it != lockdata.lockorders.end() && it->first.first == cs) {
@@ -390,6 +390,39 @@ void DeleteLock(void* cs)
         const LockPair invinvitem = std::make_pair(invit->second, invit->first);
         lockdata.lockorders.erase(invinvitem);
         lockdata.invlockorders.erase(invit++);
+    }
+}
+
+void DeleteLock(void* cs)
+{
+    LockData& lockdata = GetLockData();
+    std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
+    DeleteLockOrders(lockdata, cs);
+}
+
+void ForgetLockAddress(void* cs)
+{
+    LockData& lockdata = GetLockData();
+    std::lock_guard<std::mutex> lock(lockdata.dd_mutex);
+    DeleteLockOrders(lockdata, cs);
+    for (auto it = lockdata.m_lock_stacks.begin(); it != lockdata.m_lock_stacks.end();) {
+        LockStack& lock_stack = it->second;
+        if (std::any_of(lock_stack.begin(), lock_stack.end(), [cs](const LockStackItem& i) { return i.first == cs; })) {
+            // A CLockLocation cannot be assigned, so the stack is rebuilt
+            // without the dead entries. The live ones keep their order:
+            // pop_lock pops the top entry, so each live guard's entry has to
+            // stay where its pop expects it.
+            LockStack kept;
+            for (const LockStackItem& i : lock_stack) {
+                if (i.first != cs) kept.push_back(i);
+            }
+            lock_stack.swap(kept);
+        }
+        if (lock_stack.empty()) {
+            it = lockdata.m_lock_stacks.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 

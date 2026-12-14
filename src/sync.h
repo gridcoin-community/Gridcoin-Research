@@ -57,6 +57,12 @@ void AssertLockHeldInternal(const char* pszName, const char* pszFile, int nLine,
 template <typename MutexType>
 void AssertLockNotHeldInternal(const char* pszName, const char* pszFile, int nLine, MutexType* cs) EXCLUSIVE_LOCKS_REQUIRED(!(*cs));
 void DeleteLock(void* cs);
+//! Called by a mutex's constructor. A mutex being built at cs cannot be held,
+//! so every lock-stack entry at cs belongs to a guard that never ran its
+//! destructor, and every lock-order pair at cs to a dead mutex whose own
+//! destructor never ran (as after an abort Boost catches). Erases them all,
+//! the entries from every thread's lock stack.
+void ForgetLockAddress(void* cs);
 bool LockStackEmpty();
 
 /**
@@ -106,6 +112,7 @@ inline void AssertLockHeldInternal(const char* pszName, const char* pszFile, int
 template <typename MutexType>
 void AssertLockNotHeldInternal(const char* pszName, const char* pszFile, int nLine, MutexType* cs) EXCLUSIVE_LOCKS_REQUIRED(!(*cs)) {}
 inline void DeleteLock(void* cs) {}
+inline void ForgetLockAddress(void* cs) {}
 inline bool LockStackEmpty() { return true; }
 #endif
 
@@ -135,6 +142,19 @@ template <typename PARENT>
 class LOCKABLE AnnotatedMixin : public PARENT
 {
 public:
+#ifdef DEBUG_LOCKORDER
+    //! Drops what a dead mutex left at this address. The call is skipped
+    //! during constant evaluation, so the constructor stays constexpr: built
+    //! with libstdc++, cs_main is constant-initialised and makes no call.
+    //! With libc++, std::recursive_mutex's constructor is not constexpr, so
+    //! a namespace-scope RecursiveMutex is dynamically initialised and makes
+    //! the call.
+    constexpr AnnotatedMixin()
+    {
+        if (!__builtin_is_constant_evaluated()) ForgetLockAddress((void*)this);
+    }
+#endif
+
     ~AnnotatedMixin() {
         DeleteLock((void*)this);
     }
