@@ -339,8 +339,14 @@ void MRCRequestPage::submitMRC()
     if (!m_mrc_model) return;
 
     // Nothing to confirm if the request cannot be submitted now; do not open
-    // the unlock prompt for it.
-    if (!m_mrc_model->canSubmit()) return;
+    // the unlock prompt for it. A click can also land on a page that is stale
+    // — the push that should have disabled this button not yet arrived — so
+    // re-render from the model's live state instead of swallowing the click:
+    // the page then shows whatever now blocks the submit.
+    if (!m_mrc_model->canSubmit()) {
+        updateMRCStatus();
+        return;
+    }
 
     // The terms the user confirmed are the ones on the page at the click. The
     // unlock prompt runs a nested event loop, in which a push or a quote can
