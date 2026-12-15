@@ -252,6 +252,17 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         stray_child = node.getnewaddress()
         stray_record = b"\x04ckey" + serialized_pubkey(node, stray_child)
         node.walletrecord("put", stray_record.hex(), (bytes([48]) + bytes(range(48))).hex())
+        # The same for a key that no seed makes, as an imported one, whose record has no key data either. Its
+        # private key is 279 bytes, which the record's size prefix gives in three bytes.
+        pair = node.makekeypair()
+        held_pubkey = bytes.fromhex(pair["PublicKey"])
+        held_secret = bytes.fromhex(pair["PrivateKey"])
+        assert_equal(len(held_secret), 279)
+        held_name = bytes([len(held_pubkey)]) + held_pubkey
+        held_value = b"\xfd" + struct.pack("<H", len(held_secret)) + held_secret
+        node.walletrecord("put", (b"\x03key" + held_name).hex(), held_value.hex())
+        held_stray = b"\x04ckey" + held_name
+        node.walletrecord("put", held_stray.hex(), (bytes([48]) + bytes(range(48))).hex())
         # Without -rescan the start scans from where the best block records say; the repair must erase them.
         with node.assert_debug_log([f"the key of {damaged_child} is made again from the HD seed",
                                     "and replaces the record that was set aside"], timeout=60):
@@ -265,6 +276,11 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         assert node.validateaddress(stray_child)["ismine"]
         assert "keys_set_aside" not in node.getwalletinfo()
         assert stray_record not in dict(records_of(node, "ckey"))
+        # The key no seed makes keeps its record, and its key data, written with it, dates it to the start of the
+        # chain. Key data: version (4 bytes), then the creation time (8).
+        assert held_stray not in dict(records_of(node, "ckey"))
+        assert_equal(dict(records_of(node, "key"))[b"\x03key" + held_name], held_value)
+        assert_equal(dict(records_of(node, "keymeta"))[b"\x07keymeta" + held_name][4:12], struct.pack("<q", 1))
 
         self.log.info("A salvage that cannot keep the seed says so, and the start makes it again from the phrase")
         seed_key = self.seed_record(node, seed, kind=b"\x03key")

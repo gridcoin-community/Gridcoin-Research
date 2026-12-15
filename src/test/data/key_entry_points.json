@@ -128,7 +128,7 @@
     "src/wallet/rpcwallet.cpp": 2,
     "src/wallet/staking_signer.cpp": 1,
     "src/wallet/staking_signer.h": 1,
-    "src/wallet/wallet.cpp": 5,
+    "src/wallet/wallet.cpp": 6,
     "src/wallet/wallet.h": 1,
     "src/wallet/walletdump.cpp": 2
   }

@@ -94,6 +94,11 @@ key and not the wallet.
   by the seed phrase. `restoreseedphrase` makes the phrase's seed the wallet's seed again.
 - **Keys no seed covers.** An imported key, or a key from before the wallet was HD, cannot be made
   again. Importing its secret with `importprivkey` replaces its record, and the key is back.
+- **A key the wallet holds.** A key can be set aside although the wallet holds it: its record
+  loaded, and another record of it could not be read, such as an encrypted record in an
+  unencrypted wallet. When the keys are open and may be made, the wallet writes the key's record
+  again from the key it holds, which erases the other record, and the key is set aside no more.
+  The wallet held the key all along, so no scan of the chain is needed.
 - **Lost.** A key the wallet knows of and holds no record of that it can use: its record was on a
   page that could not be read, or the salvage could not keep it. The wallet knows of a key by a key
   data record of its file. A salvage keeps the key data of every key it could not keep, and writes

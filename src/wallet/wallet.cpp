@@ -6108,6 +6108,29 @@ CWallet::SeedRepair CWallet::RepairFromSeeds()
             return repair;
         }
 
+        // A key can be set aside although the wallet holds it: its record loaded, and another record
+        // of it could not be read, such as an encrypted record in an unencrypted wallet. No seed has
+        // to make it again. Its record is written again from the key the wallet holds, which erases
+        // the other, and since the wallet held it all along, no scan is needed.
+        const std::vector<CPubKey> unreadable{m_unreadable_keys.begin(), m_unreadable_keys.end()};
+        for (const CPubKey& pubkey : unreadable) {
+            CKey key;
+            if (!GetKey(pubkey.GetID(), key)) continue;
+
+            // Without key data the load dates the wallet to the start of the chain. The key data
+            // written now says the same, as the key data of an imported key does.
+            CKeyMetadata& meta = mapKeyMetadata[pubkey.GetID()];
+            if (!meta.nCreateTime) meta.nCreateTime = 1;
+
+            if (AddKey(key)) {
+                LogPrintf("%s: the wallet holds the key of %s, and its record is written again from it", __func__,
+                          EncodeDestination(pubkey.GetID()));
+            } else {
+                LogPrintf("WARNING: %s: the record of %s could not be written again from the key the wallet "
+                          "holds", __func__, EncodeDestination(pubkey.GetID()));
+            }
+        }
+
         // The keys that are set aside: their records do not open, or the load could not read them.
         std::set<CKeyID> set_aside;
         for (const CPubKey& pubkey : UnopenedKeys()) {
