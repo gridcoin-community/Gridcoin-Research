@@ -1962,6 +1962,13 @@ public:
                 return PSGTSignStatus::FAILED;
             }
 
+            // The gate of the signpsgtinpool RPC (EnsurePSGTPoolActive).
+            const PSGTPoolStatus pool = WITH_LOCK(cs_main, return PoolStatusLocked());
+            if (!pool.active) {
+                error = pool.v15_enabled ? POOL_REFUSED_WHILE_SYNCING : POOL_REFUSED_BEFORE_V15;
+                return PSGTSignStatus::FAILED;
+            }
+
             try {
                 // SignAndAdvancePSGT takes cs_main + the wallet lock internally.
                 uint256 tx_hash;
@@ -1991,11 +1998,7 @@ public:
     PSGTPoolStatus poolStatus() override
     {
         LOCK(cs_main);
-        PSGTPoolStatus status;
-        status.v15_enabled = IsV15Enabled(nBestHeight);
-        status.out_of_sync = OutOfSyncByAge();
-        status.active = status.v15_enabled && !status.out_of_sync;
-        return status;
+        return PoolStatusLocked();
     }
 
     PSGTBytes poolEntryPsgt(const std::string& image_hex) override
@@ -2261,6 +2264,16 @@ public:
             // Hold cs_main continuously from validation through Add so the
             // funding-unspent guarantee still holds at insertion (Add's contract).
             LOCK(cs_main);
+
+            // The gate of the submitpsgt RPC (EnsurePSGTPoolActive).
+            const PSGTPoolStatus status = PoolStatusLocked();
+            if (!status.active) {
+                res.validated = false;
+                res.reject_text = POOL_INACTIVE;
+                res.error = status.v15_enabled ? POOL_REFUSED_WHILE_SYNCING : POOL_REFUSED_BEFORE_V15;
+                return res;
+            }
+
             const ::PSGTPoolReject reject =
                 ValidatePSGTForPool(g_psgt_pool, wire, GetAdjustedTime(), entry, res.error);
             if (reject != ::PSGTPoolReject::NONE) {
@@ -2372,6 +2385,27 @@ private:
     //! keys on this call.
     static constexpr const char* SIGN_REFUSED =
         "The wallet is locked or unlocked for staking only. Enter the wallet passphrase to sign.";
+
+    //! Why submitPSGTToPool() and signPoolEntry() refuse while the pool is not
+    //! active, in the words of the RPCs' EnsurePSGTPoolActive(). The submit's
+    //! result also carries the label.
+    static constexpr const char* POOL_INACTIVE = "pool-inactive";
+    static constexpr const char* POOL_REFUSED_BEFORE_V15 =
+        "The PSGT pool is not active: block v15 has not activated on this network";
+    static constexpr const char* POOL_REFUSED_WHILE_SYNCING =
+        "The PSGT pool is unavailable while the node is syncing";
+
+    //! The PSGT pool is active once block v15 has activated and while the node
+    //! is in sync by block age: the rule of EnsurePSGTPoolActive() in
+    //! src/rpc/psgt.cpp.
+    static PSGTPoolStatus PoolStatusLocked() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        PSGTPoolStatus status;
+        status.v15_enabled = IsV15Enabled(nBestHeight);
+        status.out_of_sync = OutOfSyncByAge();
+        status.active = status.v15_enabled && !status.out_of_sync;
+        return status;
+    }
 
     //! Parse a pool image hex into a CScriptID, rejecting anything that is not a
     //! full 20-byte hash. uint160::SetHex() silently maps malformed input to 0, so

@@ -210,10 +210,11 @@ struct PSGTCombineResult
 struct PSGTSubmitResult
 {
     bool decoded = false;    //!< False if the bytes did not decode; error carries why.
-    bool validated = true;   //!< False if ValidatePSGTForPool rejected before add; reject_reason/reject_text/error set.
+    bool validated = true;   //!< False if refused before add; reject_text/error set. reject_reason is
+                             //!< ValidatePSGTForPool's, or NONE when the pool is not active (v15 or sync).
     PSGTPoolAddStatus add_status = PSGTPoolAddStatus::DUPLICATE;
     PSGTPoolRejectReason reject_reason = PSGTPoolRejectReason::NONE;
-    std::string reject_text; //!< PSGTPoolRejectToString(reject) (fixed label), when !validated.
+    std::string reject_text; //!< PSGTPoolRejectToString(reject), or "pool-inactive" (fixed labels), when !validated.
     std::string revision_hex;
     std::string error;       //!< Core validation/add reason string, interpolated into a GUI tr() template.
     bool accepted = false;   //!< add_status is one of the ACCEPTED_* cases (relayed).
@@ -254,7 +255,8 @@ public:
 
     //! Sign a pooled entry identified by its image hex (SignAndAdvancePSGT). The
     //! caller must hold the wallet unlocked. \p txid receives the broadcast
-    //! transaction id (only meaningful for COMPLETED_AND_BROADCAST).
+    //! transaction id (only meaningful for COMPLETED_AND_BROADCAST). FAILED, with
+    //! \p error saying why, while the pool is not active (poolStatus()).
     virtual PSGTSignStatus signPoolEntry(const std::string& image_hex, std::string& error,
                                          std::string& txid) = 0;
 
@@ -262,7 +264,8 @@ public:
     virtual bool removePoolEntry(const std::string& image_hex) = 0;
 
     //! Whether the pool is active for this node, with the reason when not
-    //! (replaces the IsV15Enabled/OutOfSyncByAge reads under cs_main).
+    //! (replaces the IsV15Enabled/OutOfSyncByAge reads under cs_main). The core
+    //! applies the same rule to signPoolEntry() and submitPSGTToPool() itself.
     virtual PSGTPoolStatus poolStatus() = 0;
 
     //! The serialized PSGT for a pooled entry by image hex, for the workbench
@@ -283,7 +286,8 @@ public:
     virtual PSGTCombineResult combinePSGTs(const std::vector<PSGTBytes>& psgts) = 0;
 
     //! Validate and add the working PSGT to the pool, relaying on accept
-    //! (ValidatePSGTForPool + g_psgt_pool.Add + RelayPSGT).
+    //! (ValidatePSGTForPool + g_psgt_pool.Add + RelayPSGT). Refused before
+    //! validation while the pool is not active (poolStatus()).
     virtual PSGTSubmitResult submitPSGTToPool(const PSGTBytes& psgt) = 0;
 
     //! Finalize the working PSGT and extract the broadcastable raw transaction hex.

@@ -795,6 +795,11 @@ redeem-script id, the pool key), `revision_hex` (the relayed bytes, matched
 against the change signal) and `tx_hash_hex` (the unsigned transaction, i.e. the
 pending spend -- shared by every signature revision, changed by an initiator
 supersede). Pool *change* notifications arrive via `Node::handlePSGTPoolChanged`.
+`submitPSGTToPool` and `signPoolEntry` refuse, as the `submitpsgt` and
+`signpsgtinpool` RPCs do, while block v15 has not activated or the node is out of
+sync by age (`poolStatus().active` is false). A refused submit has `validated`
+false, `reject_reason` `NONE` and `reject_text` `pool-inactive`; a refused sign
+returns `FAILED` with the reason in `error`.
 
 ### 4.9 SideStakeManager — `src/interfaces/sidestake.h`, `sidestake.capnp`
 

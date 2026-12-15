@@ -4,6 +4,7 @@
 
 #include "amount.h"
 #include "chain.h"
+#include "chainparams.h"
 #include "clientversion.h"
 #include "interfaces/connection_scope.h"
 #include "interfaces/file_transfer.h"
@@ -20,6 +21,7 @@
 #include "key_io.h"
 #include "node/access_policy.h"
 #include "node/gui_cache.h"
+#include "node/psgt_pool.h"
 #include "node/shutdown.h"
 #include "node/ui_interface.h"
 #include "policy/fees.h"
@@ -43,6 +45,7 @@
 #include "util.h"
 #include "util/dir_permissions.h"
 #include "util/strencodings.h"
+#include "validation.h"
 #include "wallet/capability.h"
 #include "wallet/transfer_sources.h"
 #include "wallet/wallet.h"
@@ -58,6 +61,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -1360,6 +1364,36 @@ const std::string ABSENT_POOL_IMAGE(40, 'a');
 const std::string MRC_STAKING_ONLY_REFUSAL =
     "The wallet is unlocked for staking only. Unlock it fully to submit a manual research claim.";
 
+//! The refusals of the PSGT pool's interface methods while the pool is not
+//! active, in the words of the RPCs' EnsurePSGTPoolActive().
+const std::string POOL_REFUSAL_BEFORE_V15 =
+    "The PSGT pool is not active: block v15 has not activated on this network";
+const std::string POOL_REFUSAL_WHILE_SYNCING =
+    "The PSGT pool is unavailable while the node is syncing";
+
+//! The PSGT pool's state for a scope, put back after: v15 active from genesis
+//! or never, and the node in sync by block age or not. The suite has no chain,
+//! so the best height (-1 without one) is set to genesis.
+class PoolState
+{
+public:
+    PoolState(bool v15, bool in_sync) : m_v15(v15 ? 0 : std::numeric_limits<int>::max())
+    {
+        WITH_LOCK(cs_main, nBestHeight = 0);
+        g_previous_block_time.store(in_sync ? GetAdjustedTime() : 0);
+
+        BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return IsV15Enabled(nBestHeight)), v15);
+        BOOST_REQUIRE_EQUAL(!OutOfSyncByAge(), in_sync);
+    }
+
+    PoolState(const PoolState&) = delete;
+    PoolState& operator=(const PoolState&) = delete;
+
+private:
+    grc_test::StateGuard m_guard;
+    grc_test::V15HeightGuard m_v15;
+};
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(ipc_signpsgt_needs_a_signpsgt_capability)
@@ -1406,10 +1440,15 @@ BOOST_AUTO_TEST_CASE(ipc_signpsgt_runs_under_a_signpsgt_capability)
     BOOST_CHECK_EQUAL(result.signed_now, 1);
     BOOST_CHECK_EQUAL(SignaturesOnFirstInput(result.psgt), 1U);
 
-    // The pool path gets past the refusal and finds the image absent.
-    std::string error;
-    std::string txid;
-    BOOST_CHECK(psgt_context->signPoolEntry(ABSENT_POOL_IMAGE, error, txid) == interfaces::PSGTSignStatus::NOT_FOUND);
+    // The pool path gets past the refusal and finds the image absent. The pool
+    // is active for it: an inactive pool refuses before the lookup.
+    {
+        const PoolState pool(/*v15=*/true, /*in_sync=*/true);
+
+        std::string error;
+        std::string txid;
+        BOOST_CHECK(psgt_context->signPoolEntry(ABSENT_POOL_IMAGE, error, txid) == interfaces::PSGTSignStatus::NOT_FOUND);
+    }
 
     wallet->endElevation();
 
@@ -1419,6 +1458,106 @@ BOOST_AUTO_TEST_CASE(ipc_signpsgt_runs_under_a_signpsgt_capability)
     BOOST_CHECK_EQUAL(SignaturesOnFirstInput(after.psgt), 0U);
 
     BOOST_CHECK(fx.wallet.IsUnlockedForStakingOnly());
+}
+
+// The core refuses to sign a pooled PSGT over the interface while the pool is
+// not active, the same gate as the signpsgtinpool RPC (EnsurePSGTPoolActive).
+// It refuses before the pool lookup, so the absent image is not reported as
+// absent.
+BOOST_AUTO_TEST_CASE(ipc_signpoolentry_refused_while_the_pool_is_inactive)
+{
+    EncryptedWallet fx;
+    fx.UnlockFor(UnlockScope::StakingOnly);
+
+    std::unique_ptr<interfaces::Wallet> wallet = interfaces::MakeWallet(&fx.wallet);
+    std::unique_ptr<interfaces::PSGTPoolContext> psgt_context = interfaces::MakePSGTPoolContext(&fx.wallet);
+
+    BOOST_REQUIRE(wallet->beginElevation(EncryptedWallet::PASSPHRASE, CapabilityKind::SignPSGT));
+
+    {
+        const PoolState pool(/*v15=*/false, /*in_sync=*/true);
+
+        std::string error;
+        std::string txid;
+        BOOST_CHECK(psgt_context->signPoolEntry(ABSENT_POOL_IMAGE, error, txid) == interfaces::PSGTSignStatus::FAILED);
+        BOOST_CHECK_EQUAL(error, POOL_REFUSAL_BEFORE_V15);
+    }
+
+    {
+        const PoolState pool(/*v15=*/true, /*in_sync=*/false);
+
+        std::string error;
+        std::string txid;
+        BOOST_CHECK(psgt_context->signPoolEntry(ABSENT_POOL_IMAGE, error, txid) == interfaces::PSGTSignStatus::FAILED);
+        BOOST_CHECK_EQUAL(error, POOL_REFUSAL_WHILE_SYNCING);
+    }
+
+    wallet->endElevation();
+}
+
+// The core refuses a PSGT submitted over the interface while the pool is not
+// active, the same gate as the submitpsgt RPC (EnsurePSGTPoolActive). The
+// fixture's PSGT is unsigned and spends a coin that is not on the chain, so a
+// submit that gets past the gate is refused by the pool's own validation
+// instead, with a reject reason.
+namespace {
+
+//! Submit the fixture's PSGT over the interface and check that the pool did
+//! not grow.
+interfaces::PSGTSubmitResult SubmitTheFixturePsgt()
+{
+    EncryptedWallet fx;
+    std::unique_ptr<interfaces::PSGTPoolContext> psgt_context = interfaces::MakePSGTPoolContext(&fx.wallet);
+    const size_t pool_size = g_psgt_pool.Size();
+
+    const interfaces::PSGTSubmitResult result = psgt_context->submitPSGTToPool(PsgtSpendingTheFixtureCoin(fx));
+
+    BOOST_CHECK(!result.accepted);
+    BOOST_CHECK_EQUAL(g_psgt_pool.Size(), pool_size);
+
+    return result;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(ipc_submitpsgt_refused_before_v15)
+{
+    const PoolState pool(/*v15=*/false, /*in_sync=*/true);
+
+    const interfaces::PSGTSubmitResult result = SubmitTheFixturePsgt();
+
+    BOOST_CHECK(result.decoded);
+    BOOST_CHECK(!result.validated);
+    BOOST_CHECK(result.reject_reason == interfaces::PSGTPoolRejectReason::NONE);
+    BOOST_CHECK_EQUAL(result.reject_text, "pool-inactive");
+    BOOST_CHECK_EQUAL(result.error, POOL_REFUSAL_BEFORE_V15);
+}
+
+BOOST_AUTO_TEST_CASE(ipc_submitpsgt_refused_while_out_of_sync)
+{
+    const PoolState pool(/*v15=*/true, /*in_sync=*/false);
+
+    const interfaces::PSGTSubmitResult result = SubmitTheFixturePsgt();
+
+    BOOST_CHECK(result.decoded);
+    BOOST_CHECK(!result.validated);
+    BOOST_CHECK(result.reject_reason == interfaces::PSGTPoolRejectReason::NONE);
+    BOOST_CHECK_EQUAL(result.reject_text, "pool-inactive");
+    BOOST_CHECK_EQUAL(result.error, POOL_REFUSAL_WHILE_SYNCING);
+}
+
+BOOST_AUTO_TEST_CASE(ipc_submitpsgt_reaches_validation_when_the_pool_is_active)
+{
+    const PoolState pool(/*v15=*/true, /*in_sync=*/true);
+
+    const interfaces::PSGTSubmitResult result = SubmitTheFixturePsgt();
+
+    BOOST_CHECK(result.decoded);
+    BOOST_CHECK(!result.validated);
+    BOOST_CHECK(result.reject_reason != interfaces::PSGTPoolRejectReason::NONE);
+    BOOST_CHECK_NE(result.reject_text, "pool-inactive");
+    BOOST_CHECK_NE(result.error, POOL_REFUSAL_BEFORE_V15);
+    BOOST_CHECK_NE(result.error, POOL_REFUSAL_WHILE_SYNCING);
 }
 
 BOOST_AUTO_TEST_CASE(ipc_signmessage_needs_a_signmessage_capability)
