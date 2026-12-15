@@ -38,6 +38,7 @@ To run the core as a background service that keeps staking, with or without stak
 - [Running Gridcoin unattended](running-unattended.md)
 - [Multiprocess mode (split GUI / node)](multiprocess.md)
 - [Migrating from accounts to labels](account-to-label-migration.md)
+- [Wallet salvage and recovery](wallet-salvage.md)
 
 Development
 -----------

@@ -144,11 +144,16 @@ WalletDumpGenerator::WalletDumpGenerator(CWallet& wallet) : m_wallet(wallet)
     m_header.push_back(strprintf("# * Best block at time of backup was %i (%s),\n", nBestHeight, hashBestChain.ToString()));
     m_header.push_back(strprintf("#   mined on %s\n", EncodeDumpTime(pindexBest->nTime)));
 
-    // Keys an unlock set aside, because their records do not open with the passphrase, are
-    // not in the dump. It says which they are, so that it does not look complete when it is not.
+    // Keys an unlock set aside, because their records do not open with the passphrase, and keys
+    // whose records the load could not read are not in the dump. It says which they are, so
+    // that it does not look complete when it is not.
     for (const CPubKey& pubkey : m_wallet.UnopenedKeys()) {
         m_header.push_back(strprintf("# * Not in this dump: the key of %s, whose record does not open with the "
                                      "passphrase\n", EncodeDestination(pubkey.GetID())));
+    }
+    for (const CPubKey& pubkey : m_wallet.UnreadableKeys()) {
+        m_header.push_back(strprintf("# * Not in this dump: the key of %s, whose record cannot be read\n",
+                                     EncodeDestination(pubkey.GetID())));
     }
     m_header.push_back("\n");
 

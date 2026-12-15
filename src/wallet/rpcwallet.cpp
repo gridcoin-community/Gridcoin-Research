@@ -263,10 +263,26 @@ static const RPCHelpMan getwalletinfo_help{
                 "authorised that way does not change it."},
             {RPCResult::Type::STR_HEX, "masterkeyid", /*optional=*/true, "HD master key id (HD wallets only)."},
             {RPCResult::Type::ARR, "keys_set_aside", /*optional=*/true,
-                "Addresses of the keys an unlock of this session set aside because they do not open with the "
-                "passphrase. The wallet neither uses them nor counts what was paid to them.",
+                "Addresses of the keys that are set aside: an unlock of this session set them aside because "
+                "they do not open with the passphrase, or the load did because their records cannot be read. "
+                "The wallet neither uses them nor counts what was paid to them.",
                 {
                     {RPCResult::Type::STR, "address", "The address of a key that is set aside."},
+                }},
+            {RPCResult::Type::ARR, "keys_lost", /*optional=*/true,
+                "Addresses of the keys the wallet knows of by their key data and holds no record of that it "
+                "can use, after a salvage or other damage lost their records. The wallet makes again the keys "
+                "of an HD seed it holds, at the start or at a full unlock; the others come back from a backup, "
+                "or by importprivkey. A key that acknowledgelostkeys acknowledged is listed under "
+                "keys_lost_acknowledged instead.",
+                {
+                    {RPCResult::Type::STR, "address", "The address of a key that is lost."},
+                }},
+            {RPCResult::Type::ARR, "keys_lost_acknowledged", /*optional=*/true,
+                "Addresses of the lost keys that acknowledgelostkeys acknowledged. The standing warning about "
+                "lost keys leaves them out.",
+                {
+                    {RPCResult::Type::STR, "address", "The address of a lost key that is acknowledged."},
                 }},
             {RPCResult::Type::BOOL, "staking", "Whether the staking miner is currently active."},
             {RPCResult::Type::STR, "mining-error", "Most recent staking miner error, if any."},
@@ -305,21 +321,138 @@ UniValue getwalletinfo(const UniValue& params)
         if (!masterKeyID.IsNull())
             res.pushKV("masterkeyid", masterKeyID.GetHex());
 
-        // Keys an unlock of this session set aside because they did not open.
-        const std::vector<CPubKey> unopened = pwalletMain->UnopenedKeys();
-        if (!unopened.empty()) {
+        // Keys an unlock of this session set aside because they did not open, and keys whose
+        // records the load could not read.
+        std::vector<CPubKey> set_aside_keys = pwalletMain->UnopenedKeys();
+        for (const CPubKey& pubkey : pwalletMain->UnreadableKeys()) {
+            set_aside_keys.push_back(pubkey);
+        }
+        if (!set_aside_keys.empty()) {
             UniValue set_aside(UniValue::VARR);
-            for (const CPubKey& pubkey : unopened) {
+            for (const CPubKey& pubkey : set_aside_keys) {
                 set_aside.push_back(EncodeDestination(pubkey.GetID()));
             }
             res.pushKV("keys_set_aside", set_aside);
         }
+
+        // Keys the wallet knows of and holds no usable record of, those the user has not
+        // acknowledged and those the user has.
+        UniValue lost(UniValue::VARR);
+        UniValue acknowledged(UniValue::VARR);
+        for (const CKeyID& id : pwalletMain->LostKeys()) {
+            (pwalletMain->IsLostKeyAcknowledged(id) ? acknowledged : lost).push_back(EncodeDestination(id));
+        }
+        if (!lost.empty()) res.pushKV("keys_lost", lost);
+        if (!acknowledged.empty()) res.pushKV("keys_lost_acknowledged", acknowledged);
     }
 
     res.pushKV("staking", g_miner_status.StakingActive());
     res.pushKV("mining-error", g_miner_status.FormatErrors());
 
     return res;
+}
+
+static const RPCHelpMan acknowledgelostkeys_help{
+    "acknowledgelostkeys",
+    "Records that the user knows of keys that the wallet has lost, as getwalletinfo lists them under\n"
+    "keys_lost. getwalletinfo then lists them under keys_lost_acknowledged, and the standing warning\n"
+    "about lost keys leaves them out. A key that comes back leaves both lists.\n"
+    "The balance shows what the loss cost, and it is complete only after the keys that the HD seeds\n"
+    "cover are made again and the chain is scanned. So this is refused on an encrypted wallet before a\n"
+    "full unlock of this session, while the node is not in sync, while the wallet file has no record of\n"
+    "a finished scan, and after keys were made again until the next start has scanned for them.",
+    {
+        {"addresses", RPCArg::Type::ARR, RPCArg::Optional::OMITTED,
+            "The addresses of the lost keys to acknowledge. Every lost key when omitted.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "An address that keys_lost lists."},
+            }},
+    },
+    RPCResult{RPCResult::Type::ARR, "", "The addresses of the keys acknowledged as lost.",
+        {
+            {RPCResult::Type::STR, "address", "An address acknowledged as lost."},
+        }},
+    RPCExamples{
+        HelpExampleCli("acknowledgelostkeys", "") +
+        HelpExampleCli("acknowledgelostkeys", "\"[\\\"address\\\"]\"") +
+        HelpExampleRpc("acknowledgelostkeys", "[\"address\"]")},
+};
+const RPCHelpMan& acknowledgelostkeys_helpman() { return acknowledgelostkeys_help; }
+
+UniValue acknowledgelostkeys(const UniValue& params)
+{
+    if (params.size() > 1) {
+        throw std::runtime_error(acknowledgelostkeys_help.ToString());
+    }
+
+    // The user judges what the loss cost by the balance, which is complete only once the keys
+    // that the HD seeds cover are made again, and the chain is in sync and scanned for every key
+    // the wallet holds.
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    // An elevation of a locked wallet, or of one unlocked for staking only, opens the keys for
+    // this call, which makes no key again. A full unlock does, and so does a key made under an
+    // elevation.
+    if (!pwalletMain->m_seeds_repaired) {
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
+                           "Unlock the wallet fully first: a full unlock makes again the keys that its HD seeds "
+                           "cover, which may hold coins. Acknowledge the lost keys once the balance is complete.");
+    }
+    if (pwalletMain->m_rescan_at_next_start) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "Keys were made again from the HD seed, and the next start scans the chain for what was "
+                           "paid to them. Restart the wallet, and acknowledge the lost keys once that scan has "
+                           "rebuilt the balance.");
+    }
+    CBlockLocator locator;
+    if (!CWalletDB(pwalletMain->strWalletFile).ReadBestBlock(locator) || locator.IsNull()) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           "The wallet file has no record of a finished scan of the chain, so the balance is not "
+                           "complete yet. Restart the wallet, and acknowledge the lost keys once the scan has "
+                           "finished.");
+    }
+    if (IsInitialBlockDownload() || OutOfSyncByAge()) {
+        throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD,
+                           "The node is not in sync, so the balance is not complete yet. Acknowledge the lost keys "
+                           "once it is in sync.");
+    }
+
+    const std::vector<CKeyID> lost = pwalletMain->LostKeys();
+    std::vector<CKeyID> which;
+    if (params.size() == 1 && !params[0].isNull()) {
+        for (const UniValue& value : params[0].get_array().getValues()) {
+            const CTxDestination destination = DecodeDestination(value.get_str());
+            const CKeyID* id = std::get_if<CKeyID>(&destination);
+            if (!id || std::find(lost.begin(), lost.end(), *id) == lost.end()) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                                   strprintf("%s is not a lost key of this wallet", value.get_str()));
+            }
+            which.push_back(*id);
+        }
+    } else {
+        which = lost;
+    }
+
+    UniValue result(UniValue::VARR);
+    for (const CKeyID& id : which) {
+        if (!pwalletMain->AcknowledgeLostKey(id)) {
+            throw JSONRPCError(RPC_WALLET_ERROR,
+                               strprintf("Cannot write the acknowledgement of %s to the wallet file",
+                                         EncodeDestination(id)));
+        }
+        result.push_back(EncodeDestination(id));
+    }
+
+    // With no lost key left that the user has not acknowledged, the standing warning goes.
+    bool unacknowledged = false;
+    for (const CKeyID& id : lost) {
+        if (!pwalletMain->IsLostKeyAcknowledged(id)) unacknowledged = true;
+    }
+    if (!unacknowledged) {
+        CWallet::RemoveMiscWarning(CWallet::LostKeysWarning());
+    }
+
+    return result;
 }
 
 static const RPCHelpMan getnewpubkey_help{
@@ -3574,6 +3707,10 @@ static UniValue WalletPassphraseBody(const SecureString& strWalletPass, const Un
                                    "Error: the node is shutting down; the wallet passphrase was not checked.");
             }
 
+            if (failure == CWallet::UnlockFailure::NoMasterKey) {
+                throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
+            }
+
             if (failure == CWallet::UnlockFailure::RelockUnavailable) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                                    "Error: the wallet passphrase was accepted, but the automatic "
@@ -3649,6 +3786,10 @@ static UniValue WalletPassphraseChangeBody(const SecureString& strOldWalletPass,
         if (failure == CWallet::UnlockFailure::Abandoned) {
             throw JSONRPCError(RPC_WALLET_ERROR,
                                "Error: the node is shutting down; the wallet passphrase was not checked.");
+        }
+
+        if (failure == CWallet::UnlockFailure::NoMasterKey) {
+            throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
         }
 
         // Check if the old passphrase had a null character
@@ -4099,6 +4240,13 @@ static UniValue EncryptWalletBody(const SecureString& strWalletPass, const UniVa
             "Encrypts the wallet with <passphrase>.\n");
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    if (pwalletMain->UnreadableKeyRecords() > 0) {
+        throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED,
+                           "Error: some key records of the wallet cannot be read, and encrypting the wallet would "
+                           "leave them in the file unencrypted. getwalletinfo lists their keys. Salvage the wallet "
+                           "(-salvagewallet) or restore it from a backup first.");
+    }
 
     if (!pwalletMain->EncryptWallet(strWalletPass))
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");

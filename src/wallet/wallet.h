@@ -194,6 +194,16 @@ public:
 
     std::set<int64_t> setKeyPool GUARDED_BY(cs_wallet);
     std::map<CKeyID, CKeyMetadata> mapKeyMetadata GUARDED_BY(cs_wallet);
+    //! The keys that a key data record of the wallet file names, with a public key that is valid.
+    //! The load also gives key data in memory to a key pool entry without any; that does not
+    //! count here.
+    std::set<CKeyID> m_key_data_ids GUARDED_BY(cs_wallet);
+    //! The lost keys that the user has acknowledged, as the records of the file say. The standing
+    //! warning about lost keys does not count them.
+    std::set<CKeyID> m_lost_keys_acknowledged GUARDED_BY(cs_wallet);
+    //! Whether RepairFromSeeds() has run this session with the keys open: the keys that the HD
+    //! seeds cover are made again, and what is still lost is lost.
+    bool m_seeds_repaired GUARDED_BY(cs_wallet){false};
 
 
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
@@ -274,6 +284,25 @@ public:
 
     //! The keys NoteUnopenedKeys() has reported.
     std::set<CKeyID> m_unopened_keys_noted GUARDED_BY(cs_wallet);
+
+    //! The public keys of key records the load could not read. The wallet does not hold these
+    //! keys, and their records stay in the file.
+    std::set<CPubKey> m_unreadable_keys GUARDED_BY(cs_wallet);
+
+    //! Key records the load could not read whose public key could not be read either.
+    unsigned int m_unreadable_unnamed_records GUARDED_BY(cs_wallet){0};
+
+    //! Whether RepairFromSeeds() has tried the seed phrase record this session. A phrase with a
+    //! password of its own never opens, and each try costs a key derivation.
+    bool m_phrase_seed_tried GUARDED_BY(cs_wallet){false};
+
+    //! Whether RepairFromSeeds() has walked every seed this session, for keys set aside whose key
+    //! data names no seed. Such a key that no seed covers would otherwise cost a walk at every unlock.
+    bool m_all_seeds_walked GUARDED_BY(cs_wallet){false};
+
+    //! Set by RescanAtNextStart(): the best block records are erased and stay so until the restart.
+    std::atomic<bool> m_rescan_at_next_start{false};
+
     int64_t nTimeFirstKey GUARDED_BY(cs_wallet);
 
     // check whether we are allowed to upgrade (or already support) to the named feature
@@ -563,7 +592,20 @@ public:
         //! shutdown was requested or its caller cancelled it
         //! (PassphraseAttemptCancel). The passphrase was not checked.
         Abandoned,
+
+        //! The wallet holds encrypted keys and no master key record, so no
+        //! passphrase can open them. The passphrase was not checked, and the
+        //! attempt is neither counted nor delayed.
+        NoMasterKey,
     };
+
+    //! What to say when an attempt fails with UnlockFailure::NoMasterKey.
+    static constexpr const char* NO_MASTER_KEY_TEXT =
+        "The wallet holds encrypted keys and no master key record, so no passphrase can open them. Restore the "
+        "wallet from a backup.";
+
+    //! Whether the wallet holds encrypted keys and no master key record.
+    bool HasNoMasterKeyRecord() const;
 
     //! The attempt first waits for its turn (AwaitPassphraseTurn()), and one
     //! given up while it waits fails with UnlockFailure::Abandoned. A wrong
@@ -839,10 +881,8 @@ public:
     // -- CValidationInterface callbacks ---------------------------------------
     // Invoked by the validation/mempool layer through GetMainSignals() with
     // cs_main held. Lock-order rule for all of these: callers must hold cs_main
-    // and must NOT hold cs_wallet. Most acquire cs_wallet internally;
-    // ChainStateFlushed is the exception -- it only writes the wallet DB and
-    // takes no cs_wallet. Override the (UpperCamelCase) CValidationInterface
-    // virtuals.
+    // and must NOT hold cs_wallet. Each acquires cs_wallet internally. Override
+    // the (UpperCamelCase) CValidationInterface virtuals.
     void TransactionAddedToMempool(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void BlockConnected(const CBlock& block, int height) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void TransactionRemovedFromMempool(const CTransactionRef& tx,
@@ -851,8 +891,15 @@ public:
     void TransactionReplacedInMempool(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     void BlockDisconnected(const CBlock& block, int height) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
     //! Persist the best-block locator so a restored wallet can detect its
-    //! position. Writes wallet DB only; takes no cs_wallet.
+    //! position. Takes cs_wallet, so that it does not write the locator between
+    //! the erase of a repair from the HD seeds and its RescanAtNextStart().
+    //! Writes nothing once RescanAtNextStart() has erased the locator.
     void ChainStateFlushed(const CBlockLocator& locator) override EXCLUSIVE_LOCKS_REQUIRED(cs_main) LOCKS_EXCLUDED(cs_wallet);
+
+    //! Erases the best block records so that the next start scans the chain, keeps them erased
+    //! for the rest of the run, and warns that the wallet needs a restart. For keys made again
+    //! that may have been paid while the wallet could not see them.
+    void RescanAtNextStart() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //!
     //! \brief Note that a block's connect displaced these transactions from the
@@ -1175,6 +1222,66 @@ public:
     std::vector<CTxDestination> NoteUnopenedKeys(std::optional<CPubKey>& new_default_key)
         EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    //! Sets aside the key of a key record the load could not read, and logs its address. A record
+    //! whose public key cannot be read either is counted.
+    void LoadUnreadableKey(const std::optional<CPubKey>& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! How many key records the load could not read and no key has replaced since.
+    unsigned int UnreadableKeyRecords() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! The keys of key records the load could not read.
+    std::vector<CPubKey> UnreadableKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! The keys the wallet knows of and holds no record of that it can use: keys that a key data
+    //! record of the file names, and that the wallet neither holds nor has set aside. An HD seed is
+    //! not among them. A salvage keeps the key data of the keys it could not keep, so that such a
+    //! key is named here until it is back, from its seed or by an import.
+    std::vector<CKeyID> LostKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Writes key data for a key that a record names and the wallet neither holds nor has set
+    //! aside, before that record goes, so that the wallet names the key among its lost keys. Does
+    //! nothing for a key that has key data already. Throws nothing.
+    void RememberLostKey(const CPubKey& pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Logs each lost key that the user has not acknowledged and sets the standing warning that
+    //! names them, when there are any, and returns that warning.
+    std::optional<std::string> NoteLostKeys() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Takes in a record that the user knows the key \p id to be lost.
+    void LoadLostKeyAcknowledged(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Whether the user has acknowledged the key \p id as lost.
+    bool IsLostKeyAcknowledged(const CKeyID& id) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Records that the user knows the lost key \p id to be lost. False when the record cannot be
+    //! written. The caller checks that the key is lost.
+    bool AcknowledgeLostKey(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Forgets that the user acknowledged the key \p id as lost, which is back. Throws nothing.
+    void ForgetLostKeyAcknowledgement(const CKeyID& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! What RepairFromSeeds() made again.
+    struct SeedRepair
+    {
+        //! Keys whose records did not open or could not be read, made again from their seed.
+        std::vector<CPubKey> repaired;
+        //! Children of a seed that the file had lost, below the last child the wallet knew of.
+        std::vector<CPubKey> added;
+        //! The seed of the seed phrase record, made again from that record because its own record was
+        //! lost or set aside.
+        std::optional<CKeyID> seed_from_phrase;
+        //! Whether a key was added or replaced. Either may have been paid while the wallet did not
+        //! hold it, so the chain must be scanned again for it.
+        bool needs_scan{false};
+    };
+
+    //! Makes keys again from the HD seeds the wallet holds: the keys whose records do not open or
+    //! cannot be read, and the children of a seed that the file lost, below the last child it knew
+    //! of. A seed whose own record is lost or set aside is made again from the seed phrase record,
+    //! when the phrase has no password of its own. Does nothing unless the wallet may make keys
+    //! (CanCreateKeys()). Writes what it makes. Throws nothing.
+    SeedRepair RepairFromSeeds() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     //! Gives the wallet a new HD seed when it does not hold the one its HD chain names and may
     //! make keys. Returns the warning to show when it did.
     std::optional<std::string> ReplaceUnheldHDSeed() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -1186,14 +1293,17 @@ public:
         std::vector<CTxDestination> set_aside;
         //! The key that took the place of a default key set aside.
         std::optional<CPubKey> new_default_key;
+        //! What RepairFromSeeds() made again.
+        SeedRepair repair;
     };
 
-    //! The work after an unlock: notes the keys it set aside and replaces a seed the wallet
-    //! does not hold. It runs in the hold of cs_wallet that made the unlock, also where that
-    //! unlock was ended at once for its relock: the keys stay set aside on the locked wallet.
-    //! A caller between the two would find a key pool entry of a key the wallet no longer holds
-    //! and pass over it, and the entry's record would stay in the file. The seed is replaced
-    //! only where the wallet may make keys. Throws nothing.
+    //! The work after an unlock: makes keys again from the HD seeds the wallet holds, notes the
+    //! keys it set aside and replaces a seed the wallet does not hold. It runs in the hold of
+    //! cs_wallet that made the unlock, also where that unlock was ended at once for its relock:
+    //! the keys stay set aside on the locked wallet. A caller between the two would find a key
+    //! pool entry of a key the wallet no longer holds and pass over it, and the entry's record
+    //! would stay in the file. Keys are made again, and the seed replaced, only where the wallet
+    //! may make keys. Throws nothing.
     UnlockOutcome AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Tells the address book and coin control what AfterUnlock() changed, after the hold of
@@ -1204,6 +1314,12 @@ public:
 
     //! Adds \p warning to the standing warning, after what it already says.
     static void AddMiscWarning(const std::string& warning);
+
+    //! Takes \p warning, as AddMiscWarning() added it, out of the standing warning.
+    static void RemoveMiscWarning(const std::string& warning);
+
+    //! The standing warning about lost keys that the user has not acknowledged.
+    static std::string LostKeysWarning();
 
     // signify that a particular wallet feature is now used.
     bool SetMinVersion(enum wallet::WalletFeature, CWalletDB* pwalletdbIn = nullptr);

@@ -297,6 +297,10 @@ UniValue ExecuteWithElevation(const std::optional<SecureString>& header, const s
             throw JSONRPCError(RPC_WALLET_ERROR,
                                "Error: the node is shutting down; the wallet passphrase was not checked.");
         }
+
+        if (failure == CWallet::UnlockFailure::NoMasterKey) {
+            throw JSONRPCError(RPC_WALLET_ERROR, std::string("Error: ") + CWallet::NO_MASTER_KEY_TEXT);
+        }
     }
 
     if (!id) {
@@ -545,6 +549,7 @@ static const CRPCCommand vRPCCommands[] =
     { "help",                    &help,                    cat_null, &help_helpman, heritage_mixed, "4ce89ec7b45f", access_read_only },
 
   // Wallet commands
+    { "acknowledgelostkeys",     &acknowledgelostkeys,     cat_wallet, &acknowledgelostkeys_helpman, heritage_pure_gridcoin, "", access_elevate },
     { "addmultisigaddress",      &addmultisigaddress,      cat_wallet, &addmultisigaddress_helpman, heritage_removed_upstream, "b0bd7231da33", access_free },
     { "addredeemscript",         &addredeemscript,         cat_wallet, &addredeemscript_helpman, heritage_removed_upstream, "c9e4350b4a75", access_free },
     { "backupwallet",            &backupwallet,            cat_wallet, &backupwallet_helpman, heritage_mixed, "658099c7930f", access_elevate },
@@ -582,7 +587,7 @@ static const CRPCCommand vRPCCommands[] =
     { "gettransaction",          &gettransaction,          cat_wallet, &gettransaction_helpman, heritage_mixed, "b82e0de9cd38", access_read_only },
     { "abandontransaction",      &abandontransaction,      cat_wallet, &abandontransaction_helpman, heritage_mixed, "8a15aece8d9f", access_free },
     { "getunconfirmedbalance",   &getunconfirmedbalance,   cat_wallet, &getunconfirmedbalance_helpman, heritage_removed_upstream, "e169db2f48c0", access_read_only },
-    { "getwalletinfo",           &getwalletinfo,           cat_wallet, &getwalletinfo_helpman, heritage_mixed, "e3ea0016a490", access_read_only },
+    { "getwalletinfo",           &getwalletinfo,           cat_wallet, &getwalletinfo_helpman, heritage_mixed, "df398b4625cb", access_read_only },
     { "importprivkey",           &importprivkey,           cat_wallet, &importprivkey_helpman, heritage_removed_upstream, "907321bb2292", access_elevate },
     { "importwallet",            &importwallet,            cat_wallet, &importwallet_helpman, heritage_removed_upstream, "eaad3c94f6a6", access_elevate },
     { "inspectwalletstate",      &inspectwalletstate,      cat_wallet, &inspectwalletstate_helpman, heritage_pure_gridcoin, "", access_read_only },

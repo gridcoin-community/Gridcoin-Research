@@ -20,17 +20,21 @@ another key too and is the key of an account.
     give out the account address that names the second one. A dump passes
     over a pool entry for a key the wallet does not have.
   - The wallet locks and unlocks again, and starts again, in the same state.
-  - A salvage of the file logs the two keys that hold the same data.
-  - A plain key record put into the encrypted wallet is left out by a
-    salvage, and the wallet loads.
+  - A salvage of the file logs the two keys that hold the same data, and
+    keeps the account and a move between accounts.
+  - A plain key record put into the encrypted wallet is not loaded at the
+    start, and a salvage leaves it out of the file. The wallet loads both
+    times.
   - Importing the key's true secret replaces its record, and the key is back.
+  - Without its master key record the wallet loads, and an unlock or a
+    passphrase change says that no passphrase can open it.
 """
 
 import os
 import struct
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, chain_subdir
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error, chain_subdir
 from test_framework.wallet_records import records, records_of
 
 PASSPHRASE = "salvage test passphrase"
@@ -147,6 +151,8 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         node = self.nodes[0]
         assert_equal(node.getbalance(), balance)
         assert node.validateaddress(bad)["ismine"]
+        # The pool entry for a key that is not in the wallet names no lost key: no key data does.
+        assert "keys_lost" not in node.getwalletinfo()
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
         assert not node.validateaddress(bad)["ismine"]
@@ -197,6 +203,10 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
         assert node.validateaddress(fresh)["ismine"]
         assert_equal(node.getbalance(), balance - bad_coins)
+        # A move between accounts is in the wallet's records and in no transaction.
+        node.move("", "salvage account", 1)
+        account_balance = node.getbalance("salvage account")
+        assert_equal(account_balance, 1)
 
         self.log.info("A salvage logs the two keys that hold the same data")
         with node.assert_debug_log(["hold the same data", "Salvage recovered"], timeout=60):
@@ -209,8 +219,21 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
 
-        self.log.info("A plain key record in the encrypted wallet is left out by a salvage, and the wallet loads")
+        self.log.info("The salvage keeps the account and the move between accounts")
+        assert_equal(node.getaccountaddress("salvage account"), account)
+        assert_equal(node.getbalance("salvage account"), account_balance)
+
+        self.log.info("A plain key record in the encrypted wallet is not loaded, and the wallet loads")
         node.walletrecord("put", plain_record[0][0].hex(), plain_record[0][1].hex())
+        with node.assert_debug_log([f"a plain key record of {funded} is from before the encryption"], timeout=60):
+            self.restart_node(0)
+        node = self.nodes[0]
+        node.walletpassphrase(PASSPHRASE, 600)
+        assert node.validateaddress(funded)["ismine"]
+        assert_equal(len(records_of(node, "key")), 1)
+        assert_equal(sorted(node.getwalletinfo()["keys_set_aside"]), set_aside)
+
+        self.log.info("A salvage leaves it out of the file")
         with node.assert_debug_log([f"a plain key record of {funded} is left out", "Salvage recovered"], timeout=60):
             self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
         node = self.nodes[0]
@@ -236,6 +259,12 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         self.restart_node(0)
         node = self.nodes[0]
         assert node.validateaddress(good)["ismine"]
+
+        self.log.info("An unlock and a passphrase change say so, instead of calling the passphrase wrong")
+        no_master_key = "The wallet holds encrypted keys and no master key record, so no passphrase can open them."
+        assert_raises_rpc_error(-4, no_master_key, node.walletpassphrase, PASSPHRASE, 600)
+        assert_raises_rpc_error(-4, no_master_key, node.walletpassphrasechange, PASSPHRASE, "another passphrase")
+        assert "holds encrypted keys and no master key record" in node.getinfo()["errors"]
         self.stop_node(0, expected_stderr="Gridcoin: wallet.dat holds encrypted keys and no master key record, so no "
                                           "passphrase can open them. Restore the wallet from a backup.")
 

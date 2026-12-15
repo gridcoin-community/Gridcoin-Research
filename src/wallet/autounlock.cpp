@@ -82,6 +82,7 @@ bool TryAutoUnlockStakingOnly(CWallet& wallet, const std::function<std::optional
         case CWallet::UnlockFailure::RelockUnavailable: reason = "relock unavailable"; break;
         case CWallet::UnlockFailure::AlreadyUnlocked: reason = "already unlocked"; break;
         case CWallet::UnlockFailure::Abandoned: reason = "attempt abandoned"; break;
+        case CWallet::UnlockFailure::NoMasterKey: reason = "no master key record"; break;
         default: break;
         }
 

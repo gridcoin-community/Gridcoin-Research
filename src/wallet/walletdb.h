@@ -141,9 +141,10 @@ public:
 //! What a salvage does with a record of a wallet file.
 enum class SalvageClass
 {
-    KEEP,    //!< Written back if it validates.
-    REBUILD, //!< Left out. The node makes it again, from the key pool or from the chain.
-    DROP,    //!< Left out, and not made again.
+    KEEP,      //!< Written back if it validates.
+    KEEP_HELD, //!< Written back if it validates and the database holds it. A copy that only the
+               //!< aggressive salvage found is left out: it can be one the wallet deleted on purpose.
+    REBUILD,   //!< Left out. The node makes it again, from the key pool or from the chain.
 };
 
 //! The salvage class of a record type, or nothing for a type the wallet code does not write.
@@ -171,6 +172,10 @@ public:
     bool WriteBestBlock(const CBlockLocator& locator);
     bool ReadBestBlock(CBlockLocator& locator);
 
+    //! Erases the best block records. Without them the next start scans the chain from the
+    //! wallet's first key.
+    bool EraseBestBlock();
+
     bool WriteTx(uint256 hash, const CWalletTx& wtx)
     {
         nWalletDBUpdated++;
@@ -183,14 +188,38 @@ public:
         return Erase(std::make_pair(std::string("tx"), hash));
     }
 
-    bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta)
+    //! \p overwrite replaces a record the key already has, for a key whose record could not be read.
+    bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta,
+                  bool overwrite = false)
     {
         nWalletDBUpdated++;
 
         if(!Write(std::make_pair(std::string("keymeta"), vchPubKey), keyMeta))
             return false;
 
-        return Write(std::make_pair(std::string("key"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchPrivKey, false);
+        return Write(std::make_pair(std::string("key"), std::vector<unsigned char>(vchPubKey.begin(), vchPubKey.end())), vchPrivKey, overwrite);
+    }
+
+    bool WriteKeyMetadata(const CPubKey& pubkey, const CKeyMetadata& meta)
+    {
+        nWalletDBUpdated++;
+        return Write(std::make_pair(std::string("keymeta"), pubkey), meta);
+    }
+
+    //! Erases the old-style key record of a key, which a key record written over a record that
+    //! could not be read replaces.
+    bool EraseWalletKey(const CPubKey& pubkey)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("wkey"), std::vector<unsigned char>(pubkey.begin(), pubkey.end())));
+    }
+
+    //! Erases the encrypted key record of a key in a wallet that is not encrypted, which no
+    //! passphrase opens there and which a key record written over it replaces.
+    bool EraseCryptedKey(const CPubKey& pubkey)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("ckey"), std::vector<unsigned char>(pubkey.begin(), pubkey.end())));
     }
 
     //! \p overwrite replaces a record the key already has, for a key whose record did not open.
@@ -261,6 +290,20 @@ public:
         return Erase(std::string("defaultkey"));
     }
 
+    //! Records that the user knows the key \p id to be lost, at the time \p time.
+    bool WriteLostKeyAcknowledged(const CKeyID& id, int64_t time)
+    {
+        nWalletDBUpdated++;
+        return Write(std::make_pair(std::string("lostkeyack"), id), time);
+    }
+
+    //! Erases that record. A file without one succeeds.
+    bool EraseLostKeyAcknowledged(const CKeyID& id)
+    {
+        nWalletDBUpdated++;
+        return Erase(std::make_pair(std::string("lostkeyack"), id));
+    }
+
     bool ReadPool(int64_t nPool, CKeyPool& keypool)
     {
         return Read(std::make_pair(std::string("pool"), nPool), keypool);
@@ -325,8 +368,9 @@ public:
     //! Rebuilds a wallet file from what a salvage can read of it, record by record, each by
     //! the salvage class of its type. Both entries use it, -salvagewallet on a file that
     //! verifies and the recovery of a file that does not (\p damaged, which adds the aggressive
-    //! salvage). The file as it was becomes wallet.<time>.bak. False says that no key was
-    //! recovered and that the file is back under its name.
+    //! salvage). The file is read where it is, and only when the new file holds a key is the file
+    //! as it was renamed wallet.<time>.bak and the new one given its name. False says that no key
+    //! was recovered, or the new file could not take the name, and that the file keeps its name.
     static bool Recover(CDBEnv& dbenv, std::string filename, bool damaged);
 
     //! Recover() for a file that does not verify, in the form CDBEnv::Verify() calls.
@@ -334,6 +378,10 @@ public:
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+
+    //! Whether the file holds a record of the type \p type that passes the checks a salvage
+    //! makes of a record it keeps. False also when the database cannot be read there.
+    bool HasSoundRecordOfType(const std::string& type);
 
     //! \name Raw record access
     //! For the regtest-only walletrecord RPC, with which a functional test puts a wallet

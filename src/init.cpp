@@ -2491,6 +2491,10 @@ bool AppInit2(ThreadHandlerPtr threads)
           "from a backup, or move the file away to start with a new wallet."),
         walletFileName.string());
 
+    // Whether this start salvaged the wallet file. The keys a salvage could not keep are said
+    // at the start that salvaged, and stand as a warning from then on.
+    bool salvaged = false;
+
     // A regtest wallet in memory reads no file. A wallet file in its data directory, from a run
     // with -diskwallet, is left alone: the in-memory environment would look for its name in
     // the working directory.
@@ -2513,6 +2517,7 @@ bool AppInit2(ThreadHandlerPtr threads)
                                      " your balance or transactions are incorrect you should"
                                      " restore from a backup."), fsbridge::LongPathString(datadir));
             InitWarning(msg);
+            salvaged = true;
         }
         else if (gArgs.GetBoolArg("-salvagewallet"))
         {
@@ -2520,6 +2525,7 @@ bool AppInit2(ThreadHandlerPtr threads)
             // salvaged just now.
             if (!CWalletDB::Recover(bitdb, walletFileName.string(), /*damaged=*/false))
                 return InitError(wallet_unreadable);
+            salvaged = true;
         }
     }
 
@@ -2836,80 +2842,149 @@ bool AppInit2(ThreadHandlerPtr threads)
     LogPrintf("Loading wallet...");
     bool fFirstRun = true;
     pwalletMain = new CWallet(walletFileName.string());
-    DBErrors nLoadWalletRet = pwalletMain->LoadWallet(fFirstRun);
-    if (nLoadWalletRet != DB_LOAD_OK)
-    {
-        if (nLoadWalletRet == DB_CORRUPT)
-            strErrors << _("Error loading wallet.dat: Wallet corrupted") << "\n";
-        else if (nLoadWalletRet == DB_NONCRITICAL_ERROR)
+
+    // A wallet that does not load stops the start here, before the rescan and the rest of the
+    // start write to its file. An exception in this step stops it the same way, with its message.
+    try {
+        DBErrors nLoadWalletRet = pwalletMain->LoadWallet(fFirstRun);
+        if (nLoadWalletRet != DB_LOAD_OK)
         {
-            string msg(_("Warning: error reading wallet.dat! All keys read correctly, but transaction data"
-                         " or address book entries might be missing or incorrect."));
-            InitWarning(msg);
+            if (nLoadWalletRet == DB_CORRUPT)
+                return InitError(strprintf(_("%s is damaged and cannot be loaded. Start with -salvagewallet to "
+                                             "recover what can be read from it, or restore the wallet from a backup. "
+                                             "The debug log says what could not be read."),
+                                           walletFileName.string()));
+            else if (nLoadWalletRet == DB_NONCRITICAL_ERROR)
+            {
+                // Key records that cannot be read are reported below, after what can be made
+                // again from the seeds is made.
+                bool key_records_unread;
+                {
+                    LOCK(pwalletMain->cs_wallet);
+                    key_records_unread = pwalletMain->UnreadableKeyRecords() > 0;
+                }
+                if (!key_records_unread) {
+                    string msg(_("Warning: error reading wallet.dat! All keys read correctly, but transaction data"
+                                 " or address book entries might be missing or incorrect."));
+                    InitWarning(msg);
+                }
+            }
+            else if (nLoadWalletRet == DB_TOO_NEW)
+                return InitError(_("Error loading wallet.dat: Wallet requires newer version of Gridcoin"));
+            else if (nLoadWalletRet == DB_NEED_REWRITE)
+            {
+                strErrors << _("Wallet needed to be rewritten: restart Gridcoin to complete") << "\n";
+                LogPrintf("%s", strErrors.str());
+                return InitError(strErrors.str());
+            }
+            else
+                return InitError(_("Error loading wallet.dat"));
         }
-        else if (nLoadWalletRet == DB_TOO_NEW)
-            strErrors << _("Error loading wallet.dat: Wallet requires newer version of Gridcoin") << "\n";
-        else if (nLoadWalletRet == DB_NEED_REWRITE)
+
+        if (fFirstRun)
         {
-            strErrors << _("Wallet needed to be rewritten: restart Gridcoin to complete") << "\n";
-            LogPrintf("%s", strErrors.str());
-            return InitError(strErrors.str());
+            // So Clang doesn't complain, even though we are really essentially single-threaded here.
+            LOCK(pwalletMain->cs_wallet);
+
+            pwalletMain->SetMinVersion(wallet::FEATURE_LATEST);
+
+            // generate a new master key
+            CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
+            if (!pwalletMain->SetHDMasterKey(masterPubKey))
+                throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
         }
-        else
-            strErrors << _("Error loading wallet.dat") << "\n";
-    }
+        else if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+        {
+            LOCK(pwalletMain->cs_wallet);
 
-    if (fFirstRun)
-    {
-        // So Clang doesn't complain, even though we are really essentially single-threaded here.
-        LOCK(pwalletMain->cs_wallet);
+            // No passphrase opens an encrypted key without the master key record, which a salvage
+            // of a damaged file can lose. The wallet loads, so its addresses can be seen. The
+            // warning stands, since every unlock is refused, and the GUI shows it there.
+            if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
+                const std::string no_master_key = strprintf(_("%s holds encrypted keys and no master key record, so "
+                                                              "no passphrase can open them. Restore the wallet from "
+                                                              "a backup."), walletFileName.string());
+                InitWarning(no_master_key);
+                CWallet::AddMiscWarning(no_master_key);
+            }
 
-        pwalletMain->SetMinVersion(wallet::FEATURE_LATEST);
+            // The keys of an unencrypted wallet are open here, and what can be made again from its
+            // seeds is made now: a key whose record could not be read, a child the file lost, and
+            // a lost seed from the seed phrase record. An encrypted one does this at its first
+            // full unlock, and the start after it scans the chain. A key made again here may have
+            // been paid while the wallet did not hold it, so this start scans the chain.
+            if (!pwalletMain->IsCrypted()) {
+                const CWallet::SeedRepair repair = pwalletMain->RepairFromSeeds();
+                if (repair.needs_scan) {
+                    // The best block records go first. A scan that does not finish, or a start
+                    // with -rescan=0, then leaves the scan to the next start, as a start without
+                    // them does; the scan's end writes them again.
+                    CWalletDB(walletFileName.string()).EraseBestBlock();
+                    gArgs.SoftSetBoolArg("-rescan", true);
+                }
+            }
 
-        // generate a new master key
-        CPubKey masterPubKey = pwalletMain->GenerateNewHDMasterKey();
-        if (!pwalletMain->SetHDMasterKey(masterPubKey))
-            throw std::runtime_error(std::string(__func__) + ": Storing master key failed");
-    }
-    else if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
-    {
-        LOCK(pwalletMain->cs_wallet);
+            // The key records that still cannot be read. An unencrypted wallet keeps a standing
+            // warning for them; an encrypted one gets it at its unlock, after its own repair.
+            if (pwalletMain->UnreadableKeyRecords() > 0) {
+                InitWarning(strprintf(_("Some key records of %s cannot be read. Their keys are set aside, and "
+                                        "getwalletinfo lists their addresses. The other keys loaded."),
+                                      walletFileName.string()));
+                if (!pwalletMain->IsCrypted()) {
+                    CWallet::AddMiscWarning(_("Some wallet key records cannot be read, and their keys are set "
+                                              "aside. getwalletinfo lists their addresses."));
+                }
+            }
 
-        // No passphrase opens an encrypted key without the master key record, which a salvage
-        // of a damaged file can lose. The wallet loads, so its addresses can be seen.
-        if (pwalletMain->IsCrypted() && pwalletMain->mapMasterKeys.empty()) {
-            InitWarning(strprintf(_("%s holds encrypted keys and no master key record, so no passphrase can "
-                                    "open them. Restore the wallet from a backup."), walletFileName.string()));
-        }
+            // A salvage that could not read the record of the HD seed leaves a wallet that cannot
+            // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
+            // encrypted one is locked here, and gets it at its first full unlock.
+            if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
+                InitWarning(*warning);
+            }
 
-        // A salvage that could not read the record of the HD seed leaves a wallet that cannot
-        // make a key. An unencrypted one gets a new seed here and keeps the keys it has. An
-        // encrypted one is locked here, and gets it at its first full unlock.
-        if (const std::optional<std::string> warning = pwalletMain->ReplaceUnheldHDSeed()) {
-            InitWarning(*warning);
-        }
-    }
+            // A default key that the wallet does not hold is replaced below, and its record is
+            // the last that names it. The wallet keeps key data for it first.
+            if (pwalletMain->vchDefaultKey.IsValid()) {
+                pwalletMain->RememberLostKey(pwalletMain->vchDefaultKey);
+            }
 
-    // A wallet that loaded without a default key takes one from the key pool. A new wallet has
-    // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
-    // default key. While the pool is empty and no key can be made, as in a locked wallet, the
-    // wallet stays without one, and the next start tries again.
-    if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
-    {
-        LOCK(pwalletMain->cs_wallet);
-
-        if (!pwalletMain->vchDefaultKey.IsValid()) {
-            CPubKey newDefaultKey;
-            if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
-                pwalletMain->SetDefaultKey(newDefaultKey);
-                if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
-                    strErrors << _("Cannot write default address") << "\n";
+            // The keys the wallet knows of and cannot use, once the repair of an unencrypted
+            // wallet has made again what it could. The warning stands while there are any; the
+            // start that salvaged the file says it on the console and the screen as well. An
+            // encrypted wallet names them at a full unlock, after its own repair.
+            if (!pwalletMain->IsCrypted()) {
+                const std::optional<std::string> warning = pwalletMain->NoteLostKeys();
+                if (warning && salvaged) {
+                    InitWarning(*warning);
+                }
             }
         }
-    }
 
-    if (Params().IsMockableChain()) {
-        PlantRegtestPremineKey(pwalletMain);
+        // A wallet that loaded without a default key takes one from the key pool. A new wallet has
+        // none yet, and neither has a wallet that -salvagewallet wrote, which holds its keys and no
+        // default key. Nor has one whose default key's record could not be read. While the pool is
+        // empty and no key can be made, as in a locked wallet, the wallet stays without one, and the
+        // next start tries again.
+        if (nLoadWalletRet == DB_LOAD_OK || nLoadWalletRet == DB_NONCRITICAL_ERROR)
+        {
+            LOCK(pwalletMain->cs_wallet);
+
+            if (!pwalletMain->vchDefaultKey.IsValid() || !pwalletMain->HaveKey(pwalletMain->vchDefaultKey.GetID())) {
+                CPubKey newDefaultKey;
+                if (pwalletMain->GetKeyFromPool(newDefaultKey, false)) {
+                    pwalletMain->SetDefaultKey(newDefaultKey);
+                    if (!pwalletMain->SetAddressBookName(pwalletMain->vchDefaultKey.GetID(), ""))
+                        strErrors << _("Cannot write default address") << "\n";
+                }
+            }
+        }
+
+        if (Params().IsMockableChain()) {
+            PlantRegtestPremineKey(pwalletMain);
+        }
+    } catch (const std::exception& e) {
+        return InitError(strprintf(_("%s could not be loaded: %s"), walletFileName.string(), e.what()));
     }
 
     LogPrintf("%s", strErrors.str());
@@ -3040,7 +3115,10 @@ bool AppInit2(ThreadHandlerPtr threads)
         // The wallet has seen the chain to its tip. A block connected later writes this too,
         // but not during the initial block download, and a wallet without the record would
         // scan from the first block again at the next start.
-        CWalletDB(walletFileName.string()).WriteBestBlock(CBlockLocator(pindexBest));
+        // Not when a key made again during this start needs the chain scanned at the next one.
+        if (!pwalletMain->m_rescan_at_next_start) {
+            CWalletDB(walletFileName.string()).WriteBestBlock(CBlockLocator(pindexBest));
+        }
     }
 
     // ********************************************************* Step 9: initialize GRC code

@@ -71,7 +71,7 @@
     {"name": "sendalert", "reason": "Signs with the alert key the caller passes."},
     {"name": "sendalert2", "reason": "Signs with the alert key the caller passes."},
     {"name": "walletlock", "reason": "Discards the master key; reads no key."},
-    {"name": "walletpassphrase", "reason": "The unlock itself, proved by the passphrase."},
+    {"name": "walletpassphrase", "reason": "The unlock itself, proved by the passphrase. A full unlock reads the HD seeds to make again keys whose records do not open (CWallet::RepairFromSeeds); one for staking only reads no key."},
     {"name": "walletpassphrasechange", "reason": "Re-encrypts the master key, proved by the old passphrase."},
     {"name": "setautounlock", "reason": "Stores the passphrase for autounlock once it has opened the master key; reads no key."},
     {"name": "clearautounlock", "reason": "Removes the stored passphrase once it has opened the master key, and locks the wallet; reads no key."},
@@ -103,7 +103,7 @@
     {"interface": "Wallet", "method": "beginBackup", "reason": "Snapshots the wallet file, its keys still encrypted, into the core's transfer directory and streams it through a FileSource; reads no key."},
     {"interface": "Wallet", "method": "encryptWallet", "reason": "Makes key material only on an unencrypted wallet; an encrypted one refuses it."},
     {"interface": "Wallet", "method": "lockWallet", "reason": "Discards the master key; reads no key."},
-    {"interface": "Wallet", "method": "unlockWallet", "reason": "The unlock itself, proved by the passphrase."},
+    {"interface": "Wallet", "method": "unlockWallet", "reason": "The unlock itself, proved by the passphrase. A full unlock reads the HD seeds to make again keys whose records do not open (CWallet::RepairFromSeeds); one for staking only reads no key."},
     {"interface": "Wallet", "method": "changeWalletPassphrase", "reason": "Re-encrypts the master key, proved by the old passphrase."},
     {"interface": "Wallet", "method": "beginElevation", "reason": "Begins a capability, proved by the passphrase; reads no key."},
     {"interface": "Wallet", "method": "setAutoUnlockSecret", "reason": "Stores the passphrase for autounlock once it has opened the master key; reads no key."},
@@ -128,7 +128,7 @@
     "src/wallet/rpcwallet.cpp": 2,
     "src/wallet/staking_signer.cpp": 1,
     "src/wallet/staking_signer.h": 1,
-    "src/wallet/wallet.cpp": 3,
+    "src/wallet/wallet.cpp": 6,
     "src/wallet/wallet.h": 1,
     "src/wallet/walletdump.cpp": 2
   }
