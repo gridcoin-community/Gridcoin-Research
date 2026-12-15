@@ -6171,9 +6171,11 @@ BOOST_AUTO_TEST_CASE(load_wallet_reports_no_first_run_for_a_master_key_record_or
 
         BOOST_REQUIRE(CWalletDB(file).WriteMasterKey(1, CMasterKey()));
 
+        // With no key that loads beside it, the master key record fails the load, which is no
+        // first run either.
         bool first = true;
         CWallet w(file);
-        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_LOAD_OK);
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(first), DB_CORRUPT);
         {
             LOCK(w.cs_wallet);
             BOOST_REQUIRE_EQUAL(w.mapMasterKeys.size(), 1u);
@@ -6283,6 +6285,8 @@ BOOST_AUTO_TEST_CASE(load_wallet_trusts_the_birthday_only_when_every_held_key_ha
 // A whole master key record says that the wallet is encrypted, and a key the start made in a
 // wallet in which no key loads would be plain, which the next load passes over. No passphrase
 // unlocks such a wallet, since an unlock needs a key that the master key opens, and the load fails.
+// It fails too for a master key record that cannot be read, which would otherwise leave the start
+// to take the file for a new wallet.
 BOOST_AUTO_TEST_CASE(load_wallet_fails_for_a_master_key_record_and_no_key_that_loads)
 {
     const std::string saved_warning = strMiscWarning;
@@ -6317,6 +6321,32 @@ BOOST_AUTO_TEST_CASE(load_wallet_fails_for_a_master_key_record_and_no_key_that_l
         BOOST_REQUIRE(CWalletDB(file).WriteCryptedKey(key.GetPubKey(), source.Crypted(key, key.GetPubKey()),
                                                       CKeyMetadata(1'600'000'000)));
         BOOST_CHECK_EQUAL(load(), DB_LOAD_OK);
+    }
+
+    {
+        const std::string file = "wallet_unreadable_master_key_no_key.dat";
+        MockWalletDbScope db_scope(file);
+        BOOST_REQUIRE(db_scope.isolated());
+        grc_test::StateGuard guard;
+
+        const auto load = [&file] {
+            bool first = true;
+            CWallet w(file);
+            return w.LoadWallet(first);
+        };
+
+        // The record of master key 1, with a value too short to be read as a master key.
+        CDataStream record_key(SER_DISK, CLIENT_VERSION);
+        record_key << std::string("mkey") << uint32_t{1};
+        BOOST_REQUIRE(CWalletDB(file).WriteRawRecord(
+            {UCharCast(record_key.data()), UCharCast(record_key.data()) + record_key.size()}, {0x01, 0x02}));
+        BOOST_CHECK_EQUAL(load(), DB_CORRUPT);
+
+        // Non-vacuity: with a key that loads beside it, the wallet loads, with the error it can live with.
+        CKey key;
+        key.MakeNewKey(true);
+        BOOST_REQUIRE(CWalletDB(file).WriteKey(key.GetPubKey(), key.GetPrivKey(), CKeyMetadata(1'600'000'000)));
+        BOOST_CHECK_EQUAL(load(), DB_NONCRITICAL_ERROR);
     }
 
     strMiscWarning = saved_warning;

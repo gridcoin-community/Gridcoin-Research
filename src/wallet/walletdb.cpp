@@ -574,6 +574,9 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     // an unencrypted wallet has none.
     bool encrypted_keys = false;
 
+    // Whether the file has a master key record at all, whole or not.
+    bool master_key_record = false;
+
     try {
         int nMinVersion = 0;
         if (Read((string)"minversion", nMinVersion))
@@ -614,6 +617,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 
             // What the record is, read before ReadKeyValue() takes the key apart.
             const RecordName name = NameOfRecord(ssKey);
+            if (name.type == "mkey") master_key_record = true;
             if (encrypted_keys && (name.type == "key" || name.type == "wkey")) {
                 LogPrintf("WARNING: %s: the wallet is encrypted, and a plain key record of %s is from before the "
                           "encryption. It is not loaded, and stays in the file.", __func__,
@@ -657,17 +661,17 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     }
 
     // A file with key records none of which can be read gives the wallet nothing to start from,
-    // and so does one with a master key record and no key that loads: no passphrase unlocks it,
-    // since an unlock needs a key that the master key opens, and a key the start made in it would
-    // be plain, which the next load passes over. The load fails for both rather than let the start
-    // take the file for a new wallet or make keys in it.
+    // and so does one with a master key record and no key that loads, whether the master key
+    // record is whole or not: no passphrase unlocks it, since an unlock needs a key that the master
+    // key opens. The load fails for both rather than let the start take the file for a new wallet
+    // or make keys in it, which the next load passes over where the master key record is whole.
     std::set<CKeyID> loaded;
     pwallet->GetKeys(loaded);
     if (loaded.empty() && key_records_unread > 0) {
         LogPrintf("ERROR: %s: the wallet file has %u key records and none of them can be read.", __func__,
                   key_records_unread);
         result = DB_CORRUPT;
-    } else if (loaded.empty() && encrypted_keys) {
+    } else if (loaded.empty() && master_key_record) {
         LogPrintf("ERROR: %s: the wallet file has a master key record and no key that loads.", __func__);
         result = DB_CORRUPT;
     }
