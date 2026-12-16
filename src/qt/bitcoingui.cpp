@@ -1790,10 +1790,9 @@ void BitcoinGUI::gotoMRCPage()
     mrcAction->setChecked(true);
     centralWidget->setCurrentWidget(mrcPage);
 
-    // No CSV export surface on this page (the dialog's precedent and the
-    // PSGT pool page both disable export for the same reason).
-    exportAction->setEnabled(false);
+    exportAction->setEnabled(true);
     disconnect(exportAction, &QAction::triggered, nullptr, nullptr);
+    connect(exportAction, &QAction::triggered, mrcPage, &MRCPage::exportHistory);
 }
 
 void BitcoinGUI::gotoSendCoinsPage()
