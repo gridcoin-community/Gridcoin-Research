@@ -254,16 +254,21 @@ bool EditSideStakeDialog::saveCurrentRow()
         const bool end_first = start_changed && end_changed
             && start_time != 0 && m_loaded_end != 0 && start_time > m_loaded_end;
 
-        if (end_first) {
-            success = write_end() && write_start();
-        } else if (start_changed) {
-            success = write_start();
+        // A refused write stops the sequence: the dialog stays open and shows
+        // that refusal, instead of a later successful write overwriting the
+        // status and silently dropping the user's refused change.
+        if (success) {
+            if (end_first) {
+                success = write_end() && write_start();
+            } else if (start_changed) {
+                success = write_start();
 
-            if (success && end_changed) {
+                if (success && end_changed) {
+                    success = write_end();
+                }
+            } else if (end_changed) {
                 success = write_end();
             }
-        } else if (end_changed) {
-            success = write_end();
         }
 
         // A remainder rule stores no percentage and the node refuses
