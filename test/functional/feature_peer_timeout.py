@@ -15,8 +15,11 @@ class PeerTimeoutTest(GridcoinTestFramework):
         self.setup_clean_chain = True
         self.extra_args = [["-noncruncher=1", "-connect=0", "-listen=0"]]
 
+    def setup_network(self):
+        # This test only checks startup; it does not need a wallet or blocks.
+        self.add_nodes(self.num_nodes, self.extra_args)
+
     def run_test(self):
-        self.stop_node(0)
         self.nodes[0].assert_start_raises_init_error(
             extra_args=self.extra_args[0] + ["-peertimeout=0"],
             expected_msg="Invalid amount for -peertimeout=<amount>: '0'",
