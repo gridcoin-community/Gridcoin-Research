@@ -24,6 +24,7 @@
 #include <rpc/blockchain.h>
 #include <test/state_guard.h>
 #include <test/test_gridcoin.h>
+#include <validation.h>
 #include <wallet/wallet.h>
 
 namespace {
@@ -178,6 +179,63 @@ struct CoinstakeSetup {
         return block;
     }
 };
+
+//! The number of outputs of a transaction that pay to the given script.
+size_t CountOutputsTo(const CMutableTransaction& tx, const CScript& script)
+{
+    size_t count = 0;
+
+    for (const CTxOut& out : tx.vout) {
+        if (out.scriptPubKey == script) ++count;
+    }
+
+    return count;
+}
+
+//! The summed value of the outputs of a transaction that pay to the given script.
+CAmount SumOutputsTo(const CMutableTransaction& tx, const CScript& script)
+{
+    CAmount sum = 0;
+
+    for (const CTxOut& out : tx.vout) {
+        if (out.scriptPubKey == script) sum += out.nValue;
+    }
+
+    return sum;
+}
+
+//! A mandatory sidestake contract in the form addkey builds: contract v3, payload v1. The same helper as in the
+//! sidestake registry tests, where it is local to that file.
+GRC::Contract MakeSideStakeContract(const GRC::ContractAction action,
+                                    const CTxDestination& destination,
+                                    const GRC::Allocation& allocation)
+{
+    return GRC::MakeContract<GRC::SideStakePayload>(
+                uint32_t {3},
+                action,
+                uint32_t {1},
+                destination,
+                allocation,
+                std::string {},
+                GRC::MandatorySideStake::MandatorySideStakeStatus::MANDATORY);
+}
+
+//! Commit a mandatory sidestake to the registry as connecting a block at the given height would.
+void CommitSideStake(const CTxDestination& destination, const GRC::Allocation& allocation, const int height)
+{
+    LOCK(cs_main);
+
+    const GRC::Contract contract = MakeSideStakeContract(GRC::ContractAction::ADD, destination, allocation);
+
+    CMutableTransaction mtx;
+    mtx.vContracts.push_back(contract);
+    const CTransaction tx(mtx);
+
+    CBlockIndex index {};
+    index.nHeight = height;
+
+    GRC::GetSideStakeRegistry().Add({contract, tx, &index});
+}
 
 } // anonymous namespace
 
@@ -523,6 +581,333 @@ BOOST_AUTO_TEST_CASE(full_pipeline_roundtrip)
     ss2 >> cb2;
 
     BOOST_CHECK(cb2.GetHash() == cb_hash);
+}
+
+// --------------------------------------------------------------------------
+// Test 6b: A researcher whose wallet does not hold the beacon key stakes as a
+// non-cruncher. The claim's dry run in CreateMRCRewards fails, and the
+// research subsidy that CreateGridcoinReward added comes off the reward as
+// well as off the coinstake output, so a 50% sidestake is sized from the
+// block subsidy alone and the stake keeps its own value.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(failed_claim_dry_run_takes_the_subsidy_off_the_reward)
+{
+    CKey sidestake_key;
+    sidestake_key.MakeNewKey(true);
+    const CTxDestination sidestake_dest = sidestake_key.GetPubKey().GetID();
+
+    GRC::LocalSideStake sidestake(
+        sidestake_dest,
+        GRC::Allocation(0.5), // 50%
+        "test sidestake",
+        GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE
+    );
+    GRC::GetSideStakeRegistry().NonContractAdd(sidestake, false);
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    // A wallet without the beacon key: the claim's dry run fails on the missing key.
+    auto keyless = std::make_unique<CWallet>();
+
+    account.m_accrual = 500 * COIN;
+
+    CMutableTransaction coinbase = MakeCoinbase();
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN);
+    CBlock block = MakeBlock();
+
+    std::map<GRC::Cpid, std::pair<uint256, GRC::MRC>> mrc_map;
+    std::map<GRC::Cpid, uint256> mrc_tx_map;
+    uint32_t claim_contract_version = 2;
+
+    LOCK(cs_main);
+
+    int64_t nReward = 0;
+    GRC::Claim claim;
+    BOOST_REQUIRE(CreateGridcoinReward(coinbase, coinstake, block, pindex->pprev, nReward, claim));
+
+    const CAmount cbr = claim.m_block_subsidy;
+    const CAmount subsidy = claim.m_research_subsidy;
+    BOOST_REQUIRE(subsidy > 0);
+    BOOST_REQUIRE_EQUAL(nReward, cbr + subsidy);
+
+    BOOST_REQUIRE(CreateMRCRewards(coinbase, coinstake, block, mrc_map, mrc_tx_map, nReward,
+                                   claim_contract_version, claim, keyless.get()));
+
+    // CreateMRCRewards moved the claim into the coinbase contract: read it back from there.
+    const GRC::Claim out = coinbase.vContracts.back().CopyPayloadAs<GRC::Claim>();
+    BOOST_REQUIRE(!out.m_mining_id.TryCpid());
+    BOOST_CHECK_EQUAL(out.m_research_subsidy, 0);
+
+    BOOST_CHECK_EQUAL(nReward, cbr);
+    BOOST_CHECK_EQUAL(coinstake.vout[1].nValue, 10000 * COIN + cbr);
+
+    const CScript stake_script = coinstake.vout[1].scriptPubKey;
+    CScript sidestake_script;
+    sidestake_script.SetDestination(sidestake_dest);
+
+    bool split = false;
+    bool side_on = true;
+    int64_t min_split = 800;
+    double eff = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, split, side_on, min_split, eff);
+
+    const CAmount side = (GRC::Allocation(0.5) * cbr).ToCAmount();
+
+    BOOST_REQUIRE_EQUAL(CountOutputsTo(coinstake, sidestake_script), 1u);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, sidestake_script), side);
+
+    const CAmount sum = SumOutputsTo(coinstake, stake_script);
+    BOOST_CHECK_EQUAL(sum, 10000 * COIN + cbr - side);
+    BOOST_CHECK(sum >= 10000 * COIN);
+}
+
+// --------------------------------------------------------------------------
+// Test 6c: As Test 6b with a 100% sidestake, the final sidestake that
+// SplitCoinStakeOutput sizes from the stake's input value: it is paid the
+// block subsidy, and the stake keeps exactly its input.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(failed_claim_dry_run_full_sidestake_pays_only_the_reward)
+{
+    CKey sidestake_key;
+    sidestake_key.MakeNewKey(true);
+    const CTxDestination sidestake_dest = sidestake_key.GetPubKey().GetID();
+
+    GRC::LocalSideStake sidestake(
+        sidestake_dest,
+        GRC::Allocation(1), // 100%
+        "test sidestake",
+        GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE
+    );
+    GRC::GetSideStakeRegistry().NonContractAdd(sidestake, false);
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    // A wallet without the beacon key: the claim's dry run fails on the missing key.
+    auto keyless = std::make_unique<CWallet>();
+
+    account.m_accrual = 500 * COIN;
+
+    CMutableTransaction coinbase = MakeCoinbase();
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN);
+    CBlock block = MakeBlock();
+
+    std::map<GRC::Cpid, std::pair<uint256, GRC::MRC>> mrc_map;
+    std::map<GRC::Cpid, uint256> mrc_tx_map;
+    uint32_t claim_contract_version = 2;
+
+    LOCK(cs_main);
+
+    int64_t nReward = 0;
+    GRC::Claim claim;
+    BOOST_REQUIRE(CreateGridcoinReward(coinbase, coinstake, block, pindex->pprev, nReward, claim));
+
+    const CAmount cbr = claim.m_block_subsidy;
+    const CAmount subsidy = claim.m_research_subsidy;
+    BOOST_REQUIRE(subsidy > 0);
+    BOOST_REQUIRE_EQUAL(nReward, cbr + subsidy);
+
+    BOOST_REQUIRE(CreateMRCRewards(coinbase, coinstake, block, mrc_map, mrc_tx_map, nReward,
+                                   claim_contract_version, claim, keyless.get()));
+
+    // CreateMRCRewards moved the claim into the coinbase contract: read it back from there.
+    const GRC::Claim out = coinbase.vContracts.back().CopyPayloadAs<GRC::Claim>();
+    BOOST_REQUIRE(!out.m_mining_id.TryCpid());
+    BOOST_CHECK_EQUAL(out.m_research_subsidy, 0);
+
+    BOOST_CHECK_EQUAL(nReward, cbr);
+    BOOST_CHECK_EQUAL(coinstake.vout[1].nValue, 10000 * COIN + cbr);
+
+    const CScript stake_script = coinstake.vout[1].scriptPubKey;
+    CScript sidestake_script;
+    sidestake_script.SetDestination(sidestake_dest);
+
+    bool split = false;
+    bool side_on = true;
+    int64_t min_split = 800;
+    double eff = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, split, side_on, min_split, eff);
+
+    BOOST_REQUIRE_EQUAL(CountOutputsTo(coinstake, sidestake_script), 1u);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, sidestake_script), cbr);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, stake_script), 10000 * COIN);
+}
+
+// --------------------------------------------------------------------------
+// Test 6d: As Test 6b with a protocol mandatory sidestake (block version 13)
+// in place of the local one: the mandatory output is sized from the reward
+// too, and with the subsidy off the reward it is paid its share of the
+// block subsidy only.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(failed_claim_dry_run_mandatory_sidestake_pays_only_the_reward)
+{
+    // Clears the mandatory sidestake entries and the sidestake database on entry and on exit, not the local entries.
+    grc_test::RegistryReset sidestake_reset({GRC::ContractType::SIDESTAKE});
+
+    CKey mandatory_key;
+    mandatory_key.MakeNewKey(true);
+    const CTxDestination mandatory_dest = mandatory_key.GetPubKey().GetID();
+
+    CommitSideStake(mandatory_dest, GRC::Allocation(1, 20), pindex->nHeight + 1);
+
+    // A wallet without the beacon key: the claim's dry run fails on the missing key.
+    auto keyless = std::make_unique<CWallet>();
+
+    account.m_accrual = 500 * COIN;
+
+    CMutableTransaction coinbase = MakeCoinbase();
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN);
+    CBlock block = MakeBlock();
+    block.nVersion = 13;
+
+    std::map<GRC::Cpid, std::pair<uint256, GRC::MRC>> mrc_map;
+    std::map<GRC::Cpid, uint256> mrc_tx_map;
+    uint32_t claim_contract_version = 2;
+
+    LOCK(cs_main);
+
+    int64_t nReward = 0;
+    GRC::Claim claim;
+    BOOST_REQUIRE(CreateGridcoinReward(coinbase, coinstake, block, pindex->pprev, nReward, claim));
+
+    const CAmount cbr = claim.m_block_subsidy;
+    const CAmount subsidy = claim.m_research_subsidy;
+    BOOST_REQUIRE(subsidy > 0);
+    BOOST_REQUIRE_EQUAL(nReward, cbr + subsidy);
+
+    BOOST_REQUIRE(CreateMRCRewards(coinbase, coinstake, block, mrc_map, mrc_tx_map, nReward,
+                                   claim_contract_version, claim, keyless.get()));
+
+    // CreateMRCRewards moved the claim into the coinbase contract: read it back from there.
+    const GRC::Claim out = coinbase.vContracts.back().CopyPayloadAs<GRC::Claim>();
+    BOOST_REQUIRE(!out.m_mining_id.TryCpid());
+    BOOST_CHECK_EQUAL(out.m_research_subsidy, 0);
+
+    BOOST_CHECK_EQUAL(nReward, cbr);
+    BOOST_CHECK_EQUAL(coinstake.vout[1].nValue, 10000 * COIN + cbr);
+
+    const CScript stake_script = coinstake.vout[1].scriptPubKey;
+    CScript mandatory_script;
+    mandatory_script.SetDestination(mandatory_dest);
+
+    // The miner's own test for sidestaking: a mandatory entry turns it on whatever -enablesidestaking says.
+    bool split = false;
+    bool side_on = !GRC::GetSideStakeRegistry().ActiveSideStakeEntries(GRC::SideStake::FilterFlag::ALL, false).empty();
+    BOOST_REQUIRE(side_on);
+    int64_t min_split = 800;
+    double eff = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, split, side_on, min_split, eff);
+
+    const CAmount mand = (GRC::Allocation(1, 20) * cbr).ToCAmount();
+
+    BOOST_REQUIRE_EQUAL(CountOutputsTo(coinstake, mandatory_script), 1u);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, mandatory_script), mand);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, stake_script), 10000 * COIN + cbr - mand);
+}
+
+// --------------------------------------------------------------------------
+// Test 6e: As Test 6b, with an MRC paid in the same block. CreateMRCRewards
+// adds the staker's share of the MRC fee to the reward and to the coinstake
+// output before the claim's dry run fails, and the failure branch takes only
+// the research subsidy off both, so that share stays in each: a 50% sidestake
+// is paid half of the block subsidy plus the share, and the stake keeps its
+// own value.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(failed_claim_dry_run_keeps_the_mrc_staker_fees)
+{
+    CKey sidestake_key;
+    sidestake_key.MakeNewKey(true);
+    const CTxDestination sidestake_dest = sidestake_key.GetPubKey().GetID();
+
+    GRC::LocalSideStake sidestake(
+        sidestake_dest,
+        GRC::Allocation(0.5), // 50%
+        "test sidestake",
+        GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE
+    );
+    GRC::GetSideStakeRegistry().NonContractAdd(sidestake, false);
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    // A wallet without the beacon key: the claim's dry run fails on the missing key.
+    auto keyless = std::make_unique<CWallet>();
+
+    account.m_accrual = 500 * COIN;
+
+    CMutableTransaction coinbase = MakeCoinbase();
+    CMutableTransaction coinstake = MakeCoinstake(10000 * COIN);
+    CBlock block = MakeBlock();
+
+    std::map<GRC::Cpid, std::pair<uint256, GRC::MRC>> mrc_map;
+    std::map<GRC::Cpid, uint256> mrc_tx_map;
+    uint32_t claim_contract_version = 2;
+
+    LOCK(cs_main);
+
+    int64_t nReward = 0;
+    GRC::Claim claim;
+    BOOST_REQUIRE(CreateGridcoinReward(coinbase, coinstake, block, pindex->pprev, nReward, claim));
+
+    const CAmount cbr = claim.m_block_subsidy;
+    const CAmount subsidy = claim.m_research_subsidy;
+    BOOST_REQUIRE(subsidy > 0);
+    BOOST_REQUIRE_EQUAL(nReward, cbr + subsidy);
+
+    // One MRC in the block, built as full_pipeline_roundtrip builds it. The
+    // fixture's wallet holds the beacon key and signs the MRC; only the
+    // staker's wallet lacks the key.
+    BOOST_REQUIRE(CreateRestOfTheBlock(block, coinbase, coinstake, pindex->pprev, mrc_map, false));
+
+    GRC::MRC mrc;
+    CAmount mrc_reward{0}, mrc_fee{0};
+    GRC::CreateMRC(pindex->pprev, mrc, mrc_reward, mrc_fee, wallet);
+    mrc_map[cpid] = {uint256{}, mrc};
+
+    // The fee split as CreateMRCRewards makes it: the foundation's share, the
+    // staker's share (the rest of the fee), and what the MRC output pays.
+    const Fraction foundation = FoundationSideStakeAllocation();
+    const CAmount foundation_fee = mrc.m_fee * foundation.GetNumerator() / foundation.GetDenominator();
+    const CAmount staker_fee = mrc.m_fee - foundation_fee;
+    const CAmount mrc_paid = mrc.m_research_subsidy - mrc.m_fee;
+    BOOST_REQUIRE(foundation_fee > 0);
+    BOOST_REQUIRE(staker_fee > 0);
+    BOOST_REQUIRE(mrc_paid > 0);
+
+    BOOST_REQUIRE(CreateMRCRewards(coinbase, coinstake, block, mrc_map, mrc_tx_map, nReward,
+                                   claim_contract_version, claim, keyless.get()));
+
+    // CreateMRCRewards moved the claim into the coinbase contract: read it back from there.
+    const GRC::Claim out = coinbase.vContracts.back().CopyPayloadAs<GRC::Claim>();
+    BOOST_REQUIRE(!out.m_mining_id.TryCpid());
+    BOOST_CHECK_EQUAL(out.m_research_subsidy, 0);
+    BOOST_CHECK_EQUAL(out.m_mrc_tx_map.size(), 1u);
+
+    // The MRC was paid: the foundation's share and the MRC output follow the
+    // stake output. The MRC pays the beacon's address, which is the fixture
+    // key's, so it shares the stake's script.
+    BOOST_REQUIRE_EQUAL(coinstake.vout.size(), 4u);
+    BOOST_CHECK_EQUAL(coinstake.vout[2].nValue, foundation_fee);
+    BOOST_CHECK_EQUAL(coinstake.vout[3].nValue, mrc_paid);
+    BOOST_REQUIRE(coinstake.vout[3].scriptPubKey == coinstake.vout[1].scriptPubKey);
+
+    BOOST_CHECK_EQUAL(nReward, cbr + staker_fee);
+    BOOST_CHECK_EQUAL(coinstake.vout[1].nValue, 10000 * COIN + cbr + staker_fee);
+
+    const CScript stake_script = coinstake.vout[1].scriptPubKey;
+    CScript sidestake_script;
+    sidestake_script.SetDestination(sidestake_dest);
+
+    bool split = false;
+    bool side_on = true;
+    int64_t min_split = 800;
+    double eff = 98.0;
+    SplitCoinStakeOutput(coinstake, block, nReward, split, side_on, min_split, eff);
+
+    const CAmount side = (GRC::Allocation(0.5) * (cbr + staker_fee)).ToCAmount();
+
+    BOOST_REQUIRE_EQUAL(CountOutputsTo(coinstake, sidestake_script), 1u);
+    BOOST_CHECK_EQUAL(SumOutputsTo(coinstake, sidestake_script), side);
+
+    // The stake's own outputs: everything paid to its script but the MRC output.
+    const CAmount sum = SumOutputsTo(coinstake, stake_script) - mrc_paid;
+    BOOST_CHECK_EQUAL(sum, 10000 * COIN + cbr + staker_fee - side);
+    BOOST_CHECK(sum >= 10000 * COIN);
 }
 
 // --------------------------------------------------------------------------

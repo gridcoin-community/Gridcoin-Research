@@ -311,7 +311,10 @@ bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtx
     if (!TrySignClaim(pwallet, claim, blocknew, true)) {
         error("%s: Failed to sign researcher claim. Staking as non-cruncher", __func__);
 
+        // CreateGridcoinReward added the research subsidy to both the coinstake output and the reward, and
+        // SplitCoinStakeOutput sizes the sidestakes from the reward, so the subsidy comes off both.
         mtxCoinstake.vout[1].nValue -= claim.m_research_subsidy;
+        reward -= claim.m_research_subsidy;
         claim.m_mining_id = GRC::MiningId::ForNoncruncher();
         claim.m_research_subsidy = 0;
         claim.m_magnitude = 0;
