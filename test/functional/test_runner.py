@@ -295,6 +295,7 @@ BASE_SCRIPTS = [
     # feature_options_named_no.py: -noncruncher, -nonewprivs and -nobuildwarn are
     # taken by their own names on the command line and in the config file.
     'feature_options_named_no.py',
+    'feature_peer_timeout.py',
     # interface_cli_listener_check.py: the RPC client identifies the owner of the RPC
     # listener before it sends credentials; -rpcserviceuser and -rpcskiplistenercheck.
     'interface_cli_listener_check.py',

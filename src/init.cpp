@@ -2170,7 +2170,7 @@ bool AppInit2(ThreadHandlerPtr threads)
         int nNewPeerTimeout = gArgs.GetArg("-peertimeout", 45);
 
         if (nNewPeerTimeout <= 0)
-            InitError(strprintf(_("Invalid amount for -peertimeout=<amount>: '%s'"), gArgs.GetArg("-peertimeout", "")));
+            return InitError(strprintf(_("Invalid amount for -peertimeout=<amount>: '%s'"), gArgs.GetArg("-peertimeout", "")));
 
         PEER_TIMEOUT = nNewPeerTimeout;
     }
@@ -3250,7 +3250,7 @@ bool AppInit2(ThreadHandlerPtr threads)
     }
 
     if (!threads->createThread(StartNode, nullptr, "Start Thread"))
-        InitError(_("Error: could not start node"));
+        return InitError(_("Error: could not start node"));
 
     // The stake miner is a staking thread, not a network thread, so it is
     // launched here rather than from StartNode(). It self-gates each loop
