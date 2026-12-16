@@ -602,7 +602,7 @@ public:
             GRC::Beacon left_beacon = left.second;
             auto right = m_beacons_reinit.find(left.first);
 
-            if (right == m_beacons_reinit.end())
+            if (right == m_beacons_init.end())
             {
                 BOOST_TEST_CHECKPOINT("MISSING: beacon in init not found in reinit for cpid "
                                       << left.first.ToString());
