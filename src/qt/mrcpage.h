@@ -66,6 +66,13 @@ public:
     //! contract in bitcoin.cpp).
     void setWalletModel(WalletModel* wallet_model);
 
+public slots:
+    //! Export the rows the rail last showed to a CSV file, in the rail's
+    //! order. CSV is the format the other pages' exports use. Wired both to
+    //! the rail's Export button and to the window's per-tab Export menu
+    //! action, like the other pages' exportClicked.
+    void exportHistory();
+
 private slots:
     //! Re-read the MRCModel figures into the left panel (mirrors the
     //! dialog's updateMRCStatus on the rows this page shows).
@@ -90,10 +97,6 @@ private slots:
 
     //! Rebuild the history rail from the VIEW_MRC cursor's rows.
     void rebuildHistory();
-
-    //! Export the rows the rail last showed to a CSV file, in the rail's
-    //! order. CSV is the format the other pages' exports use.
-    void exportHistory();
 
     //! The display unit changed: the money figures render through it.
     void displayUnitChanged(int unit);
