@@ -2117,11 +2117,12 @@ CWalletTx VoteBuilder::BuildContractTx(CWallet* const pwallet, const uint32_t& c
     CWalletTx tx;
 
     const VoteClaimBuilder claim_builder(*pwallet, Researcher::Get());
+    const bool v15_poll = PollStartsAtOrAfterV15(m_vote->m_poll_txid);
     std::optional<COutPoint> pending_vote_output;
     if (m_claim_outpoints) {
         claim_builder.BuildClaimFromOutpoints(*m_vote, *m_claim_outpoints);
     } else {
-        claim_builder.BuildClaim(*m_vote, *m_poll, PollStartsAtOrAfterV15(m_vote->m_poll_txid), pending_vote_output);
+        claim_builder.BuildClaim(*m_vote, *m_poll, v15_poll, pending_vote_output);
     }
 
     {
@@ -2133,6 +2134,30 @@ CWalletTx VoteBuilder::BuildContractTx(CWallet* const pwallet, const uint32_t& c
 
     SelectFinalInputs<Vote>(*pwallet, tx, m_fee_outpoint, pending_vote_output);
     Vote& vote = tx.vContracts.back().SharePayload().As<Vote>();
+
+    // A poll mined below the v15 height is tallied by the earlier rules, which
+    // give no weight to a claimed output that the vote transaction itself
+    // spends (VoteResolver::ResolveAmount). A vote without a magnitude claim
+    // whose inputs spend every output its balance claim names would carry no
+    // weight, so the wallet refuses it.
+    if (!v15_poll && !vote.m_claim.m_magnitude_claim.m_mining_id.TryCpid()) {
+        const auto spent_by_vote = [&tx](const COutPoint& outpoint) {
+            return std::any_of(tx.vin.begin(), tx.vin.end(),
+                               [&outpoint](const CTxIn& input) { return input.prevout == outpoint; });
+        };
+
+        const std::vector<AddressClaim>& address_claims = vote.m_claim.m_balance_claim.m_address_claims;
+
+        if (std::all_of(address_claims.begin(), address_claims.end(), [&spent_by_vote](const AddressClaim& claim) {
+                return std::all_of(claim.m_outpoints.begin(), claim.m_outpoints.end(), spent_by_vote);
+            }))
+        {
+            throw VotingError(_("This vote would carry no weight. The poll started before block version 15, and "
+                                "under its rules the vote's fee would spend every output the vote claims. Claim an "
+                                "output that the fee does not spend, or send some GRC to an address in this wallet "
+                                "and vote again once that payment has enough confirmations to be claimed."));
+        }
+    }
 
     if (!claim_builder.SignClaim(vote, tx)) {
         throw VotingError(_("Vote signature failed. See debug.log."));
