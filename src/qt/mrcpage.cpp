@@ -6,6 +6,7 @@
 
 #include "bitcoinamountfield.h"
 #include "bitcoinunits.h"
+#include "csvmodelwriter.h"
 #include "guiutil.h"
 #include "interfaces/wallet.h" // For CapabilityKind.
 #include "interfaces/wallet_tx_source.h"
@@ -29,6 +30,9 @@
 #include <QStringList>
 #include <QVariant>
 #include <QTimer>
+#include <QAbstractTableModel>
+#include <QDateTime>
+#include <QMessageBox>
 #include <QVBoxLayout>
 
 #include <cstdint>
@@ -69,6 +73,79 @@ constexpr int kHistoryMaxScan = 5000;
 //! Debounce between a drained batch touching this page's cursor and the
 //! rebuild, so a burst of events (a catch-up) costs one rebuild.
 constexpr int kHistoryDebounceMs = 1000;
+
+//! Table adapter for CSVModelWriter over the rail's rows. The rail itself is
+//! a widget list, so the export hands the writer the same rows the page last
+//! built, with machine-parseable values - ISO dates, raw satoshi decimals,
+//! stable English type names - instead of the display formatting.
+class ExportMrcHistoryModel : public QAbstractTableModel
+{
+public:
+    enum Column { Date = 0, Type, Transaction, Address, Amount, Foundation,
+                  Staker, Researcher, N_COLUMNS };
+
+    explicit ExportMrcHistoryModel(const std::vector<MrcHistoryRow>& rows)
+        : m_rows(rows)
+    {
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : N_COLUMNS;
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (role != Qt::EditRole || !index.isValid()
+            || index.row() < 0 || index.row() >= static_cast<int>(m_rows.size())) {
+            return QVariant();
+        }
+
+        const MrcHistoryRow& row = m_rows[static_cast<size_t>(index.row())];
+
+        switch (index.column()) {
+        case Date:
+            return QDateTime::fromSecsSinceEpoch(row.time).toString(Qt::ISODate);
+
+        case Type:
+            switch (row.kind) {
+            case MrcHistoryRowKind::Received:     return QStringLiteral("MRC Received");
+            case MrcHistoryRowKind::Paid:         return QStringLiteral("MRC Paid");
+            case MrcHistoryRowKind::ClaimRequest: return QStringLiteral("Manual Rewards Claim Request");
+            }
+            break;
+
+        case Transaction: return QString::fromStdString(row.txid.GetHex());
+        case Address:     return QString::fromStdString(row.address);
+
+        case Amount:
+            return row.headline_known
+                ? QString::fromStdString(FormatMoney(row.headline)) : QString();
+
+        case Foundation:
+            return row.fees
+                ? QString::fromStdString(FormatMoney(row.fees->foundation_fees)) : QString();
+
+        case Staker:
+            return row.fees
+                ? QString::fromStdString(FormatMoney(row.fees->staker_fees)) : QString();
+
+        case Researcher:
+            return row.fees
+                ? QString::fromStdString(FormatMoney(row.fees->net_paid_to_researchers)) : QString();
+        }
+
+        return QVariant();
+    }
+
+private:
+    const std::vector<MrcHistoryRow>& m_rows;
+};
 
 } // anonymous namespace
 
@@ -213,7 +290,14 @@ MRCPage::MRCPage(QWidget* parent)
     QWidget* history_panel = new QWidget;
     QVBoxLayout* history_outer = new QVBoxLayout(history_panel);
     history_outer->setContentsMargins(0, 0, 0, 0);
-    history_outer->addWidget(section_title(tr("MRC History")));
+    QWidget* history_title_row = new QWidget;
+    QHBoxLayout* history_title_line = new QHBoxLayout(history_title_row);
+    history_title_line->setContentsMargins(0, 0, 0, 0);
+    history_title_line->addWidget(section_title(tr("MRC History")));
+    history_title_line->addStretch(1);
+    QPushButton* export_button = new QPushButton(tr("Export"));
+    history_title_line->addWidget(export_button);
+    history_outer->addWidget(history_title_row);
     history_outer->addWidget(header_line());
 
     m_history_scroll = new QScrollArea;
@@ -238,6 +322,7 @@ MRCPage::MRCPage(QWidget* parent)
     m_history_timer->setSingleShot(true);
     m_history_timer->setInterval(kHistoryDebounceMs);
     connect(m_history_timer, &QTimer::timeout, this, &MRCPage::rebuildHistory);
+    connect(export_button, &QPushButton::clicked, this, &MRCPage::exportHistory);
 
     updateStatus();
 }
@@ -671,6 +756,8 @@ void MRCPage::rebuildHistory()
 
     const std::vector<MrcHistoryRow> rows = BuildMrcHistoryRows(records, fees_for);
 
+    m_history_rows = rows;
+
     std::vector<std::pair<uint256, unsigned int>> missing;
     for (const auto& row : rows) {
         if (row.kind != MrcHistoryRowKind::ClaimRequest && !row.fees) {
@@ -725,5 +812,35 @@ void MRCPage::rebuildHistory()
                                     : tr("N/A"));
 
         addHistoryRow(header, address, fee_lines, row.txid);
+    }
+}
+void MRCPage::exportHistory()
+{
+    // CSV, as on the other pages' export buttons. Unresolved fee figures
+    // (the rows the N/A lines mark) export as empty cells rather than
+    // writing a zero the wallet never confirmed.
+    QString filename = GUIUtil::getSaveFileName(
+            this,
+            tr("Export MRC History Data"), QString(),
+            tr("Comma separated file", "Name of CSV file format") + QLatin1String(" (*.csv)"), nullptr);
+
+    if (filename.isNull()) return;
+
+    CSVModelWriter writer(filename);
+    ExportMrcHistoryModel model(m_history_rows);
+    writer.setModel(&model);
+    writer.addColumn("Date", ExportMrcHistoryModel::Date, Qt::EditRole);
+    writer.addColumn("Type", ExportMrcHistoryModel::Type, Qt::EditRole);
+    writer.addColumn("Transaction", ExportMrcHistoryModel::Transaction, Qt::EditRole);
+    writer.addColumn("Address", ExportMrcHistoryModel::Address, Qt::EditRole);
+    writer.addColumn("Amount (GRC)", ExportMrcHistoryModel::Amount, Qt::EditRole);
+    writer.addColumn("Foundation (GRC)", ExportMrcHistoryModel::Foundation, Qt::EditRole);
+    writer.addColumn("Staker (GRC)", ExportMrcHistoryModel::Staker, Qt::EditRole);
+    writer.addColumn("Researcher(s) (GRC)", ExportMrcHistoryModel::Researcher, Qt::EditRole);
+
+    if (!writer.write())
+    {
+        QMessageBox::critical(this, tr("Error exporting"), tr("Could not write to file %1.").arg(filename),
+                              QMessageBox::Abort, QMessageBox::Abort);
     }
 }

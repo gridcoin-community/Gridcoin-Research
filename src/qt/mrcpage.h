@@ -7,6 +7,7 @@
 
 #include "amount.h"
 #include "interfaces/wallet_tx_channel.h"
+#include "mrchistoryrows.h"
 #include "uint256.h"
 
 #include <QHash>
@@ -90,6 +91,10 @@ private slots:
     //! Rebuild the history rail from the VIEW_MRC cursor's rows.
     void rebuildHistory();
 
+    //! Export the rows the rail last showed to a CSV file, in the rail's
+    //! order. CSV is the format the other pages' exports use.
+    void exportHistory();
+
     //! The display unit changed: the money figures render through it.
     void displayUnitChanged(int unit);
 
@@ -152,6 +157,10 @@ private:
 
     //! Debounce for history rebuilds driven by drained event batches.
     QTimer* m_history_timer;
+
+    //! The rows the rail was last built from, kept so the export writes
+    //! what the user saw; refreshed by every rebuildHistory().
+    std::vector<MrcHistoryRow> m_history_rows;
 };
 
 #endif // GRIDCOIN_QT_MRCPAGE_H
