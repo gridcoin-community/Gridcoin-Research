@@ -190,7 +190,7 @@ private:
 
     //! Worker entry point: the WalletTxStore park/drain loop, verbatim shape.
     void workerLoop();
-    void applyIntake(IntakeItem item);
+    void applyIntake(IntakeItem item) EXCLUSIVE_LOCKS_REQUIRED(!cs_intake);
 
     //! Worker / tip-refresh core: diff \p records against the stored
     //! outpoints of \p hash and apply removals / inserts / in-place updates.
