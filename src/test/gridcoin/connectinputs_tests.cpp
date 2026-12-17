@@ -385,6 +385,159 @@ BOOST_AUTO_TEST_CASE(a_p2sh_cleanstack_failure_scores_the_relayer)
 }
 
 namespace {
+//! What ConnectInputs needs to judge a spend of a coinbase or coinstake output
+//! held in the block at file 7, block position 42: the previous transaction
+//! with its index entry, and the spending transaction.
+struct MaturitySpend
+{
+    MapPrevTx inputs;
+    CTransaction tx;
+};
+
+//! The previous transaction is a coinstake when \p coinstake is true, else a
+//! coinbase, and the spend takes its one spendable output. Both nTimes are set
+//! because CMutableTransaction defaults to GetAdjustedTime(). The spend leaves
+//! half a coin as fee, which keeps GetMinFee() out of the verdict, and its
+//! empty scriptSig leaves the output script's OP_1 alone on the stack.
+MaturitySpend MakeMaturitySpend(const bool coinstake)
+{
+    CMutableTransaction prev;
+    prev.nTime = 1000;
+    prev.vin.resize(1);
+    if (coinstake) {
+        prev.vin[0].prevout = COutPoint(uint256{7}, 0);
+        prev.vout.resize(2);
+        prev.vout[0].SetEmpty();
+        prev.vout[1].nValue = 1 * COIN;
+        prev.vout[1].scriptPubKey = CScript() << OP_1;
+    } else {
+        prev.vin[0].prevout.SetNull();
+        prev.vin[0].scriptSig = CScript() << OP_11 << OP_11;
+        prev.vout.resize(1);
+        prev.vout[0].nValue = 1 * COIN;
+        prev.vout[0].scriptPubKey = CScript() << OP_1;
+    }
+
+    const CTransaction prev_tx(prev);
+    if (coinstake) {
+        BOOST_REQUIRE(prev_tx.IsCoinStake());
+    } else {
+        BOOST_REQUIRE(prev_tx.IsCoinBase());
+    }
+    const uint256 prev_hash = prev_tx.GetHash();
+
+    CTxIndex txindex(CDiskTxPos(7, 42, 0), coinstake ? 2U : 1U);
+    MapPrevTx inputs;
+    inputs[prev_hash] = {txindex, prev_tx};
+
+    CMutableTransaction spender;
+    spender.nTime = 2000;
+    spender.vin.emplace_back();
+    spender.vin.back().prevout = COutPoint(prev_hash, coinstake ? 1U : 0U);
+    spender.vout.resize(1);
+    spender.vout[0].nValue = COIN / 2;
+    spender.vout[0].scriptPubKey = CScript() << OP_1;
+
+    return MaturitySpend{inputs, CTransaction(spender)};
+}
+
+//! The maturity check is live only off a mockable chain. Testnet is not
+//! mockable either, so these cases require mainnet itself; a network leaked by
+//! another suite then fails here, loudly.
+void RequireMainnetMaturity()
+{
+    BOOST_REQUIRE_EQUAL(Params().NetworkIDString(), CBaseChainParams::MAIN);
+    BOOST_REQUIRE(!Params().IsMockableChain());
+    BOOST_REQUIRE_GT(nCoinbaseMaturity, 1);
+}
+} // namespace
+
+//!
+//! A coinstake spent before it matures is refused with a reason that names the
+//! coinstake, and with no score. The control spends the same output at exactly
+//! the maturity depth and is accepted, so the refusal comes from maturity
+//! alone, and the two legs hold both sides of the depth boundary.
+//!
+BOOST_AUTO_TEST_CASE(a_premature_coinstake_spend_is_named_and_unscored)
+{
+    LOCK(cs_main);
+    RequireMainnetMaturity();
+
+    const MaturitySpend spend = MakeMaturitySpend(/*coinstake=*/true);
+
+    CBlockIndex holder;   // the block that holds the coinstake
+    holder.nFile = 7;
+    holder.nBlockPos = 42;
+    holder.nHeight = nGrandfather + 1;
+
+    CTxDB txdb("r");
+
+    // One block short of maturity: refused, named, unscored.
+    {
+        CBlockIndex tip;
+        tip.pprev = &holder;
+        tip.nHeight = holder.nHeight + nCoinbaseMaturity - 1;
+
+        CValidationState state;
+        std::map<uint256, CTxIndex> test_pool;
+
+        const bool ok = ConnectInputs(spend.tx, state, txdb, spend.inputs, test_pool,
+                                      CDiskTxPos(1, 1, 1), &tip, /*fBlock=*/false, /*fMiner=*/false);
+        BOOST_CHECK(!ok);
+        BOOST_CHECK(state.IsInvalid());
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-premature-spend-of-coinstake");
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+    }
+
+    // Control, exactly mature: the same spend is accepted.
+    {
+        CBlockIndex tip;
+        tip.pprev = &holder;
+        tip.nHeight = holder.nHeight + nCoinbaseMaturity;
+
+        CValidationState state;
+        std::map<uint256, CTxIndex> test_pool;
+
+        const bool ok = ConnectInputs(spend.tx, state, txdb, spend.inputs, test_pool,
+                                      CDiskTxPos(1, 1, 1), &tip, /*fBlock=*/false, /*fMiner=*/false);
+        BOOST_CHECK(ok);
+        BOOST_CHECK(state.IsValid());
+    }
+}
+
+//!
+//! The coinbase arm of the same check, refused with its own reason. With the
+//! coinstake case above it pins which string each arm of the check returns.
+//!
+BOOST_AUTO_TEST_CASE(a_premature_coinbase_spend_is_named_and_unscored)
+{
+    LOCK(cs_main);
+    RequireMainnetMaturity();
+
+    const MaturitySpend spend = MakeMaturitySpend(/*coinstake=*/false);
+
+    CBlockIndex holder;   // the block that holds the coinbase
+    holder.nFile = 7;
+    holder.nBlockPos = 42;
+    holder.nHeight = nGrandfather + 1;
+
+    CBlockIndex tip;
+    tip.pprev = &holder;
+    tip.nHeight = holder.nHeight + nCoinbaseMaturity - 1;
+
+    CTxDB txdb("r");
+    CValidationState state;
+    std::map<uint256, CTxIndex> test_pool;
+
+    const bool ok = ConnectInputs(spend.tx, state, txdb, spend.inputs, test_pool,
+                                  CDiskTxPos(1, 1, 1), &tip, /*fBlock=*/false, /*fMiner=*/false);
+    BOOST_CHECK(!ok);
+    BOOST_CHECK(state.IsInvalid());
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-premature-spend-of-coinbase");
+    BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+}
+
+namespace {
 //! A superblock whose serialized size is at least `target` bytes.
 GRC::Superblock SuperblockOfAtLeast(const size_t target)
 {

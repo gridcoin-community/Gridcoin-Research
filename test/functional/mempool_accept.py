@@ -4,13 +4,15 @@
 # file COPYING or https://opensource.org/licenses/mit-license.php.
 """Phase 4A mempool acceptance / rejection on regtest.
 
-Investor-mode only. Gridcoin's merged RPC surface has no testmempoolaccept, so
-this drives sendrawtransaction + getrawmempool directly against a staked
-coinstake output:
+Investor-mode only. Cases 1-3 drive sendrawtransaction + getrawmempool directly
+against a staked coinstake output, and case 4 reads a reject reason from
+testmempoolaccept:
 
   - a valid raw tx is accepted into the mempool;
   - a double-spend of the same in-mempool UTXO is rejected;
-  - a spend of an outpoint already spent by a CONFIRMED transaction is rejected.
+  - a spend of an outpoint already spent by a CONFIRMED transaction is rejected;
+  - a raw tx that lists the same input twice is refused by testmempoolaccept
+    with the reason bad-txns-inputs-duplicate.
 
 The third case is a different code path from the second. An in-mempool conflict
 is caught by AcceptToMemoryPool's mapNextTx scan; a conflict with a confirmed
@@ -138,6 +140,15 @@ class MempoolAcceptTest(GridcoinTestFramework):
         assert_raises_rpc_error(None, None, node.sendrawtransaction, signed["hex"])
         self.log.info("confirmed-spend replay correctly rejected (%s:%d)",
                       prev_txid, prev_vout)
+
+        # 4. duplicate inputs are refused with a named reason. CheckTransaction
+        # runs before any input lookup, so the outpoint need not exist and the
+        # transaction need not be signed.
+        fake = {"txid": "11" * 32, "vout": 0}
+        dup = node.createrawtransaction([fake, fake], {node.getnewaddress(): 1})
+        res = node.testmempoolaccept([dup])
+        assert_equal(res[0]["allowed"], False)
+        assert_equal(res[0]["reject-reason"], "bad-txns-inputs-duplicate")
 
 
 if __name__ == "__main__":

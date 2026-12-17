@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <list>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -3310,6 +3311,8 @@ BOOST_AUTO_TEST_SUITE_END()
 //!
 //! FixSpentCoins and the inputs of an own unconfirmed transaction that the
 //! wallet still tags in-mempool but the pool does not hold.
+//! It also holds three cases that read the log lines a refused commit, a reorg
+//! re-offer and a resend print, which need this chain's wallet and blocks.
 //!
 //! A suite of its own, so it runs on a regtest chain of its own with its own
 //! premine outputs; each case runs under WalletTxScope, as in the suite above.
@@ -3327,6 +3330,7 @@ using miner_block_assembly_tests::IsAbandonedInWallet;
 using miner_block_assembly_tests::MaxSizeRestorer;
 using miner_block_assembly_tests::OwnOutputSpent;
 using miner_block_assembly_tests::SignalsForThisCase;
+using miner_block_assembly_tests::TipRestorer;
 
 //!
 //! A size eviction takes an own spend and its child out of the pool. The wallet
@@ -4160,6 +4164,210 @@ BOOST_FIXTURE_TEST_CASE(a_send_committed_again_after_its_abandonment_is_released
     BOOST_CHECK_MESSAGE(!OwnOutputSpent(coins[1].hash, coins[1].n),
                         "a send committed again after its abandonment still holds an input nothing else spends");
     BOOST_CHECK(OwnOutputSpent(coins[0].hash, coins[0].n));
+
+    mempool.clear();
+}
+
+namespace {
+//! Collects the logger's lines that mention \p needle while in scope, with
+//! \p category enabled when one is given, and removes the callback and puts
+//! the category back however the case exits.
+struct CapturedLines {
+    std::vector<std::string> m_lines;
+    const std::optional<BCLog::LogFlags> m_category;
+    const bool m_was_enabled;
+    std::list<std::function<void(const std::string&)>>::iterator m_callback;
+
+    explicit CapturedLines(std::string needle, std::optional<BCLog::LogFlags> category = std::nullopt)
+        : m_category(category),
+          m_was_enabled(category && LogInstance().WillLogCategory(*category)),
+          m_callback(LogInstance().PushBackCallback([this, needle = std::move(needle)](const std::string& s) {
+              if (s.find(needle) != std::string::npos) m_lines.push_back(s);
+          }))
+    {
+        if (m_category) LogInstance().EnableCategory(*m_category);
+    }
+
+    ~CapturedLines()
+    {
+        LogInstance().DeleteCallback(m_callback);
+        if (m_category && !m_was_enabled) LogInstance().DisableCategory(*m_category);
+    }
+
+    CapturedLines(const CapturedLines&) = delete;
+    CapturedLines& operator=(const CapturedLines&) = delete;
+
+    bool AnyContains(const std::string& text) const
+    {
+        return std::any_of(m_lines.begin(), m_lines.end(),
+                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    }
+
+    //! The first line from \p marker on, without its final newline, or "none":
+    //! what a failed check prints, free of the logger's timestamp and of the
+    //! transaction hash.
+    std::string FirstFrom(const std::string& marker) const
+    {
+        if (m_lines.empty()) return "none";
+        const std::string& line = m_lines.front();
+        const size_t from = line.find(marker);
+        const std::string tail = from == std::string::npos ? line : line.substr(from);
+        return tail.substr(0, tail.find('\n'));
+    }
+};
+} // anonymous namespace
+
+//!
+//! A send that lists one input twice is refused at commit, and the commit log
+//! names the reason the pool gave.
+//!
+BOOST_FIXTURE_TEST_CASE(the_commit_log_names_a_duplicate_input_refusal, grc_test::WalletTxScope)
+{
+    mempool.clear();
+
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE_GE(coins.size(), 1u);
+
+    CTransaction send = CreateSignedSpend({{PremineCoinbase(), coins[0].n}, {PremineCoinbase(), coins[0].n}}, 400000);
+    BOOST_REQUIRE_EQUAL(send.vin.size(), 2u);
+    BOOST_REQUIRE(send.vin[0].prevout == send.vin[1].prevout);
+    const uint256 send_hash = send.GetHash();
+
+    LOCK(cs_main);
+
+    const std::string leaked = DescribeRelayableCandidates();
+    BOOST_REQUIRE_MESSAGE(leaked.empty(), "relayable candidates left by a sibling case: " << leaked);
+
+    {
+        const CapturedLines commit_log("CommitTransaction() : Error: Transaction ");
+
+        CWalletTx wtx(pwalletMain, send);
+        CReserveKey reservekey(pwalletMain);
+        BOOST_REQUIRE(!pwalletMain->CommitTransaction(wtx, reservekey));
+
+        BOOST_CHECK_MESSAGE(commit_log.AnyContains("not valid: bad-txns-inputs-duplicate\n"),
+                            "commit log line ends: [" << commit_log.FirstFrom("not valid:") << "]");
+    }
+
+    BOOST_CHECK(!mempool.exists(send_hash));
+
+    mempool.clear();
+}
+
+//!
+//! A spend that lists one input twice, planted in the wallet as conflicted by
+//! a block (a state production never reaches), is offered to the pool again
+//! when that block is disconnected; the reorg log names the refusal.
+//!
+BOOST_FIXTURE_TEST_CASE(the_reorg_log_names_a_conflicted_duplicate_input_refusal, grc_test::WalletTxScope)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+
+    {
+        LOCK(cs_main);
+        const std::string leaked = DescribeRelayableCandidates();
+        BOOST_REQUIRE_MESSAGE(leaked.empty(), "relayable candidates left by a sibling case: " << leaked);
+    }
+
+    CBlock block;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(CreateAndProcessBlock(block, err), "could not mine: " << err);
+
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE_GE(coins.size(), 1u);
+
+    const CTransaction dup = CreateSignedSpend({{PremineCoinbase(), coins[0].n}, {PremineCoinbase(), coins[0].n}}, 400000);
+    BOOST_REQUIRE(dup.vin[0].prevout == dup.vin[1].prevout);
+    const uint256 dup_hash = dup.GetHash();
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        CWalletTx planted(pwalletMain, dup);
+        BOOST_REQUIRE(pwalletMain->AddToWallet(planted, &walletdb));
+        pwalletMain->mapWallet.at(dup_hash).SetTxState(TxStateInMempool{});
+    }
+    pwalletMain->RecordConflictedBy({dup_hash}, block.GetHash());
+
+    {
+        const CapturedLines reorg_log("stays conflicted", BCLog::LogFlags::MEMPOOL);
+        {
+            const SignalsForThisCase signals;
+            BOOST_REQUIRE_MESSAGE(ForceReorganizeToHash(block.hashPrevBlock), "could not disconnect the block");
+        }
+
+        BOOST_CHECK_MESSAGE(reorg_log.AnyContains("stays conflicted: bad-txns-inputs-duplicate\n"),
+                            "reorg log line ends: [" << reorg_log.FirstFrom("stays conflicted") << "]");
+    }
+
+    BOOST_CHECK(!mempool.exists(dup_hash));
+
+    mempool.clear();
+}
+
+//!
+//! An inactive own spend of the coinstake output of a block just mined is
+//! offered back to the pool by the resend pass. The chain is regtest, so the
+//! network is switched to mainnet for the resend pass only, under a guard that
+//! puts it back: that turns the maturity check on (its depth stays the
+//! fixture's nCoinbaseMaturity), the pool refuses the spend as premature, and
+//! the resend log names the reason.
+//!
+BOOST_FIXTURE_TEST_CASE(the_resend_log_names_a_premature_coinstake_spend, grc_test::WalletTxScope)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+
+    {
+        LOCK(cs_main);
+        const std::string leaked = DescribeRelayableCandidates();
+        BOOST_REQUIRE_MESSAGE(leaked.empty(), "relayable candidates left by a sibling case: " << leaked);
+    }
+
+    CBlock block;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(CreateAndProcessBlock(block, err), "could not mine: " << err);
+
+    const auto coinstake = std::find_if(block.vtx.begin(), block.vtx.end(),
+                                        [](const CTransaction& tx) { return tx.IsCoinStake(); });
+    BOOST_REQUIRE(coinstake != block.vtx.end());
+    BOOST_REQUIRE_GE(coinstake->vout.size(), 2u);
+
+    const CTransaction spend = CreateSignedSpend({{*coinstake, 1}}, 400000);
+    const uint256 spend_hash = spend.GetHash();
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        CWalletTx planted(pwalletMain, spend);
+        planted.fFromMe = true;
+        planted.SetTxState(TxStateInactive{false});
+        BOOST_REQUIRE(pwalletMain->AddToWallet(planted, &walletdb));
+        BOOST_REQUIRE_EQUAL(pwalletMain->mapWallet.at(spend_hash).GetDepthInMainChain(), -1);
+    }
+
+    {
+        // A StateGuard in a case that mines is safe only here: it is built after the
+        // block is mined and gone before TipRestorer, so the tip it puts back is the
+        // mined one. It is here to put the network back.
+        grc_test::StateGuard network;
+        SelectParams(CBaseChainParams::MAIN);
+        BOOST_REQUIRE(!Params().IsMockableChain());
+
+        const CapturedLines resend_log("not re-offered", BCLog::LogFlags::VERBOSE);
+
+        LOCK(cs_main);
+        BOOST_CHECK_EQUAL(pwalletMain->ResendWalletTransactions(/*fForce=*/true), 0u);
+
+        BOOST_CHECK_MESSAGE(resend_log.AnyContains("not re-offered: bad-txns-premature-spend-of-coinstake\n"),
+                            "resend log line ends: [" << resend_log.FirstFrom("not re-offered") << "]");
+    }
+
+    BOOST_CHECK(InWallet(spend_hash));
+    BOOST_CHECK(!mempool.exists(spend_hash));
 
     mempool.clear();
 }
