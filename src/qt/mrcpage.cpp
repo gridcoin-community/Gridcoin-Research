@@ -293,9 +293,15 @@ MRCPage::MRCPage(QWidget* parent)
     QWidget* history_title_row = new QWidget;
     QHBoxLayout* history_title_line = new QHBoxLayout(history_title_row);
     history_title_line->setContentsMargins(0, 0, 0, 0);
-    history_title_line->addWidget(section_title(tr("MRC History")));
+    QLabel* history_title = section_title(tr("MRC History"));
+    history_title_line->addWidget(history_title);
     history_title_line->addStretch(1);
     QPushButton* export_button = new QPushButton(tr("Export"));
+    // A push button's own height is a few pixels past the 11-point title's,
+    // and in this row it would drag the whole history rail below the left
+    // rail's grid. Clamped to the title's line height the two rails' titles,
+    // rules and rows stay on one grid; the text still fits the button.
+    export_button->setMaximumHeight(history_title->sizeHint().height());
     history_title_line->addWidget(export_button);
     history_outer->addWidget(history_title_row);
     history_outer->addWidget(header_line());
