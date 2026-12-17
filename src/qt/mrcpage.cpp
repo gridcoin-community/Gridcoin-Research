@@ -156,7 +156,7 @@ MRCPage::MRCPage(QWidget* parent)
     , m_tx_source(nullptr)
     , m_view_registered(false)
 {
-    QHBoxLayout* root = new QHBoxLayout(this);
+    QGridLayout* root = new QGridLayout(this);
 
     // Section headers follow the overview's Recent Transactions treatment
     // (overviewpage.ui / overviewpage.cpp): a plain label scaled to 11 points
@@ -175,14 +175,15 @@ MRCPage::MRCPage(QWidget* parent)
 
     // ---- Left panel: Queue & fees ----------------------------------------
 
-    QVBoxLayout* left = new QVBoxLayout();
-    root->addLayout(left, 3);
+    // Both rails' titles and rules are rows of this one grid: whatever a
+    // widget next to a title measures, the two rules land on the same
+    // pixel row across the gutter, because they are the same grid row.
+    root->addWidget(section_title(tr("Queue & fees")), 0, 0);
+    root->addWidget(header_line(), 1, 0);
 
     QWidget* queue_panel = new QWidget;
     QVBoxLayout* queue_outer = new QVBoxLayout(queue_panel);
     queue_outer->setContentsMargins(0, 0, 0, 0);
-    queue_outer->addWidget(section_title(tr("Queue & fees")));
-    queue_outer->addWidget(header_line());
 
     QGridLayout* rows = new QGridLayout();
     queue_outer->addLayout(rows);
@@ -282,14 +283,10 @@ MRCPage::MRCPage(QWidget* parent)
     buttons->addStretch(1);
     queue_outer->addLayout(buttons);
 
-    left->addWidget(queue_panel);
-    left->addStretch(1);
+    queue_outer->addStretch(1);
 
     // ---- Right rail: MRC History ------------------------------------------
 
-    QWidget* history_panel = new QWidget;
-    QVBoxLayout* history_outer = new QVBoxLayout(history_panel);
-    history_outer->setContentsMargins(0, 0, 0, 0);
     QWidget* history_title_row = new QWidget;
     QHBoxLayout* history_title_line = new QHBoxLayout(history_title_row);
     history_title_line->setContentsMargins(0, 0, 0, 0);
@@ -297,14 +294,7 @@ MRCPage::MRCPage(QWidget* parent)
     history_title_line->addWidget(history_title);
     history_title_line->addStretch(1);
     QPushButton* export_button = new QPushButton(tr("Export"));
-    // A push button's own height is a few pixels past the 11-point title's,
-    // and in this row it would drag the whole history rail below the left
-    // rail's grid. Clamped to the title's line height the two rails' titles,
-    // rules and rows stay on one grid; the text still fits the button.
-    export_button->setMaximumHeight(history_title->sizeHint().height());
     history_title_line->addWidget(export_button);
-    history_outer->addWidget(history_title_row);
-    history_outer->addWidget(header_line());
 
     m_history_scroll = new QScrollArea;
     m_history_scroll->setWidgetResizable(true);
@@ -315,8 +305,13 @@ MRCPage::MRCPage(QWidget* parent)
     m_history_layout->addStretch(1);
     m_history_scroll->setWidget(m_history_container);
 
-    history_outer->addWidget(m_history_scroll);
-    root->addWidget(history_panel, 2);
+    root->addWidget(history_title_row, 0, 1);
+    root->addWidget(header_line(), 1, 1);
+    root->addWidget(m_history_scroll, 2, 1);
+    root->addWidget(queue_panel, 2, 0);
+    root->setColumnStretch(0, 3);
+    root->setColumnStretch(1, 2);
+    root->setRowStretch(2, 1);
 
     // ---- Connections -------------------------------------------------------
 
