@@ -393,6 +393,10 @@ BASE_SCRIPTS = [
     # feature_no_network_diagnose_on_regtest.py: walletdiagnose's NTP and port
     # checks report NA on regtest instead of reaching outside hosts (#3359).
     'feature_no_network_diagnose_on_regtest.py',
+    # feature_walletdiagnose_researcher_mode.py: walletdiagnose runs its five
+    # researcher-only checks for a -forcecpid node and reports them NA for an
+    # investor node.
+    'feature_walletdiagnose_researcher_mode.py',
     # feature_datadir_tmpfs.py: an explicit -datadir on tmpfs warns in debug.log,
     # not on stderr, which the framework treats as a failure on every host whose
     # /tmp is tmpfs; the default data directory on tmpfs is still refused.

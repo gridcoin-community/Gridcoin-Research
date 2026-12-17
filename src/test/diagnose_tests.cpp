@@ -3,10 +3,26 @@
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
 #include "chainparams.h"
+#include "interfaces/node.h"
+#include "rpc/server.h"
+#include "sync.h"
 #include "test/state_guard.h"
+#include "util/system.h"
 #include "wallet/diagnose.h"
+#include "wallet/wallet.h"
+
+#include <chrono>
+#include <future>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <univalue.h>
+#include <vector>
 
 #include <boost/test/unit_test.hpp>
+
+extern CWallet* pwalletMain;
 
 BOOST_AUTO_TEST_SUITE(diagnose_tests)
 
@@ -57,6 +73,188 @@ BOOST_AUTO_TEST_CASE(arg_substitute_fills_markers_the_way_qstring_arg_does)
 
     // An argument is copied as it is; "$" in it has no meaning.
     BOOST_CHECK_EQUAL(ArgSubstitute("%1", {"$1 $& $$"}), "$1 $& $$");
+}
+
+//! walletdiagnose holds cs_main only over its state phase and never holds
+//! cs_wallet; the ETTS check takes cs_wallet itself where it needs it. Here
+//! another thread holds cs_wallet over the whole call, which still returns.
+//!
+//! The case runs on regtest, where the clock and port checks return before any
+//! network access and the client version check returns before its download,
+//! and in investor mode (-noncruncher), where no check takes cs_wallet: the
+//! ETTS check returns before its stake estimate. The two NA results at the end
+//! confirm that this run took the investor path. The guard puts the network
+//! and the arguments back.
+BOOST_AUTO_TEST_CASE(walletdiagnose_returns_while_another_thread_holds_cs_wallet)
+{
+    grc_test::StateGuard guard;
+    SelectParams(CBaseChainParams::REGTEST);
+    BOOST_REQUIRE(Params().IsMockableChain());
+    gArgs.ForceSetArg("-noncruncher", "1");
+
+    std::promise<void> held;
+    std::future<void> is_held = held.get_future();
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+
+    std::thread holder([&held, released] {
+        LOCK(pwalletMain->cs_wallet);
+        held.set_value();
+        released.wait();
+    });
+    is_held.wait();
+
+    std::future<UniValue> fut = std::async(std::launch::async, [] {
+        return walletdiagnose(UniValue(UniValue::VARR));
+    });
+
+    BOOST_CHECK(fut.wait_for(std::chrono::seconds{30}) == std::future_status::ready);
+
+    // The holder lets go whatever the check above found, so a call that waits
+    // for cs_wallet ends here instead of hanging the binary.
+    release.set_value();
+    holder.join();
+
+    const UniValue report = fut.get();
+    BOOST_REQUIRE_EQUAL(report["check_etts"]["result"].get_str(), "NA");
+    BOOST_REQUIRE_EQUAL(report["verify_cpid_has_rac"]["result"].get_str(), "NA");
+}
+
+//! Both callers resolve the researcher mode at the start of their state phase,
+//! before any check that reads it, and walletdiagnose does so under its
+//! cs_main hold. It runs in the case above's environment, where -noncruncher
+//! resolves the mode to false; the case presets it to true, so a researcher
+//! check that ran before the mode was resolved would report a result, not NA. While
+//! this thread holds cs_main, walletdiagnose neither returns nor writes the
+//! mode. Node::runDiagnostics() takes no cs_main, so its leg holds nothing.
+//! The legs run one after the other, since the two callers never overlap. The
+//! mode is put back at the end.
+BOOST_AUTO_TEST_CASE(walletdiagnose_and_run_diagnostics_resolve_the_mode_before_the_state_checks)
+{
+    grc_test::StateGuard guard;
+    SelectParams(CBaseChainParams::REGTEST);
+    BOOST_REQUIRE(Params().IsMockableChain());
+    gArgs.ForceSetArg("-noncruncher", "1");
+
+    struct RestoreMode {
+        const bool saved{DiagnoseLib::Diagnose::m_researcher_mode};
+        ~RestoreMode() { DiagnoseLib::Diagnose::m_researcher_mode = saved; }
+    } restore_mode;
+
+    // The preset below differs from the mode a run computes here.
+    DiagnoseLib::Diagnose::setResearcherModel();
+    BOOST_REQUIRE(!DiagnoseLib::Diagnose::m_researcher_mode);
+
+    const std::vector<std::string> researcher_checks{
+        "verify_boinc_path", "verify_cpid_valid", "verify_cpid_has_rac", "verify_cpid_is_Active", "check_etts"};
+
+    // walletdiagnose
+    DiagnoseLib::Diagnose::m_researcher_mode = true;
+    std::future<UniValue> rpc_run;
+    {
+        LOCK(cs_main);
+
+        rpc_run = std::async(std::launch::async, [] {
+            return walletdiagnose(UniValue(UniValue::VARR));
+        });
+
+        BOOST_CHECK(rpc_run.wait_for(std::chrono::seconds{2}) == std::future_status::timeout);
+        BOOST_CHECK(DiagnoseLib::Diagnose::m_researcher_mode);
+    }
+    BOOST_CHECK(rpc_run.wait_for(std::chrono::seconds{30}) == std::future_status::ready);
+    const UniValue report = rpc_run.get();
+    for (const std::string& check : researcher_checks) {
+        BOOST_CHECK_MESSAGE(report[check]["result"].get_str() == "NA",
+                            "walletdiagnose " << check << ": " << report[check]["result"].get_str());
+    }
+
+    // Node::runDiagnostics()
+    DiagnoseLib::Diagnose::m_researcher_mode = true;
+    const std::unique_ptr<interfaces::Node> node = interfaces::MakeNode();
+    std::future<std::vector<interfaces::DiagnosticResult>> node_run = std::async(std::launch::async, [&node] {
+        return node->runDiagnostics();
+    });
+    BOOST_CHECK(node_run.wait_for(std::chrono::seconds{30}) == std::future_status::ready);
+    const std::set<int> researcher_ids{
+        static_cast<int>(interfaces::DiagnosticTest::VerifyBoincPath),
+        static_cast<int>(interfaces::DiagnosticTest::VerifyCPIDValid),
+        static_cast<int>(interfaces::DiagnosticTest::VerifyCPIDHasRAC),
+        static_cast<int>(interfaces::DiagnosticTest::VerifyCPIDIsActive),
+        static_cast<int>(interfaces::DiagnosticTest::CheckETTS)};
+    int seen = 0;
+    for (const interfaces::DiagnosticResult& result : node_run.get()) {
+        if (researcher_ids.count(result.test_id) == 0) continue;
+        ++seen;
+        BOOST_CHECK_MESSAGE(result.status == static_cast<int>(interfaces::DiagnosticStatus::NONE),
+                            "runDiagnostics test " << result.test_id << ": status " << result.status);
+    }
+    BOOST_CHECK_EQUAL(seen, 5);
+}
+
+//! One diagnostic run at a time: walletdiagnose and Node::runDiagnostics(), the
+//! Diagnostics dialog's entry point, both wait for cs_diagnose_run. While this
+//! thread holds it neither returns, nor has either resolved the researcher
+//! mode or registered a test in the shared map; once it lets go both return.
+//! The environment is the case above's, so a run with the lock free reaches
+//! no network and takes a small fraction of the two seconds allowed here.
+BOOST_AUTO_TEST_CASE(walletdiagnose_and_run_diagnostics_wait_for_the_run_lock)
+{
+    grc_test::StateGuard guard;
+    SelectParams(CBaseChainParams::REGTEST);
+    BOOST_REQUIRE(Params().IsMockableChain());
+    gArgs.ForceSetArg("-noncruncher", "1");
+
+    const std::unique_ptr<interfaces::Node> node = interfaces::MakeNode();
+    std::future<UniValue> rpc_run;
+    std::future<std::vector<interfaces::DiagnosticResult>> node_run;
+
+    // A researcher mode that no run sets under -noncruncher, and an empty test
+    // map, so that the checks below see any work a caller does before it has
+    // the lock.
+    DiagnoseLib::Diagnose::m_researcher_mode = true;
+    for (int name = 0; name < DiagnoseLib::Diagnose::TestSize; ++name) {
+        BOOST_REQUIRE(DiagnoseLib::Diagnose::getTest(static_cast<DiagnoseLib::Diagnose::TestNames>(name)) == nullptr);
+    }
+
+    {
+        LOCK(DiagnoseLib::Diagnose::cs_diagnose_run);
+
+        rpc_run = std::async(std::launch::async, [] {
+            return walletdiagnose(UniValue(UniValue::VARR));
+        });
+        node_run = std::async(std::launch::async, [&node] {
+            return node->runDiagnostics();
+        });
+
+        BOOST_CHECK(rpc_run.wait_for(std::chrono::seconds{2}) == std::future_status::timeout);
+        BOOST_CHECK(node_run.wait_for(std::chrono::seconds{2}) == std::future_status::timeout);
+
+        // Neither caller has resolved the researcher mode or built a test while
+        // the lock is held.
+        BOOST_CHECK(DiagnoseLib::Diagnose::m_researcher_mode);
+        for (int name = 0; name < DiagnoseLib::Diagnose::TestSize; ++name) {
+            BOOST_CHECK(DiagnoseLib::Diagnose::getTest(static_cast<DiagnoseLib::Diagnose::TestNames>(name)) == nullptr);
+        }
+    }
+
+    BOOST_CHECK(rpc_run.wait_for(std::chrono::seconds{30}) == std::future_status::ready);
+    BOOST_CHECK(node_run.wait_for(std::chrono::seconds{30}) == std::future_status::ready);
+}
+
+//! The two phases of a run: exactly the seven tests that read chain or
+//! researcher state run in the second, the one walletdiagnose holds cs_main
+//! over; the five network tests run in the first.
+BOOST_AUTO_TEST_CASE(runs_under_cs_main_selects_the_state_tests)
+{
+    using Diagnose = DiagnoseLib::Diagnose;
+    const std::set<Diagnose::TestNames> state_tests{
+        Diagnose::VerifyWalletIsSynced, Diagnose::VerifyBoincPath, Diagnose::VerifyCPIDHasRAC,
+        Diagnose::VerifyCPIDIsActive, Diagnose::VerifyCPIDValid, Diagnose::CheckDifficulty, Diagnose::CheckETTS};
+
+    for (int name = 0; name < Diagnose::TestSize; ++name) {
+        const auto test = static_cast<Diagnose::TestNames>(name);
+        BOOST_CHECK_MESSAGE(Diagnose::RunsUnderCsMain(test) == (state_tests.count(test) == 1), "test " << name);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
