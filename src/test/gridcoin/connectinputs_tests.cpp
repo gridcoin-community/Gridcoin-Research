@@ -12,12 +12,15 @@
 #include <consensus/consensus.h>
 #include <limits>
 #include <string>
+#include <vector>
 #include <tinyformat.h>
 #include <util/system.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <txdb.h>
 #include <primitives/transaction.h>
+#include <key.h>
+#include <pubkey.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -206,15 +209,320 @@ BOOST_AUTO_TEST_CASE(v15_script_flags_close_malleability_at_activation)
 {
     // Below the gate: none of them. At and above: all of them, and the v14 set
     // is still present, since v15 adds rather than replaces.
+    //
+    // Each flag but MINIMALDATA is named on its own. A check against
+    // V15_SCRIPT_VERIFY_FLAGS alone holds whatever the constant contains, so
+    // it stays green when a flag is deleted from the constant.
     const unsigned int below = GetBlockScriptFlags(std::numeric_limits<int>::max() - 1);
     BOOST_CHECK((below & SCRIPT_VERIFY_LOW_S) == 0);
+    BOOST_CHECK((below & SCRIPT_VERIFY_DERSIG) == 0);
+    BOOST_CHECK((below & SCRIPT_VERIFY_STRICTENC) == 0);
+    BOOST_CHECK((below & SCRIPT_VERIFY_NULLDUMMY) == 0);
+    BOOST_CHECK((below & SCRIPT_VERIFY_CLEANSTACK) == 0);
 
     const unsigned int at = GetBlockScriptFlags(std::numeric_limits<int>::max());
+
+    // This line pins that the gate applies the whole constant, whatever it
+    // holds. The named checks below pin which flags it holds. MINIMALDATA is
+    // not named, so in this file this line is its only check at v15.
     BOOST_CHECK((at & V15_SCRIPT_VERIFY_FLAGS) == V15_SCRIPT_VERIFY_FLAGS);
     BOOST_CHECK((at & SCRIPT_VERIFY_LOW_S) != 0);
+    BOOST_CHECK((at & SCRIPT_VERIFY_DERSIG) != 0);
+    BOOST_CHECK((at & SCRIPT_VERIFY_STRICTENC) != 0);
+    BOOST_CHECK((at & SCRIPT_VERIFY_NULLDUMMY) != 0);
+    BOOST_CHECK((at & SCRIPT_VERIFY_CLEANSTACK) != 0);
     BOOST_CHECK((at & SCRIPT_VERIFY_P2SH) != 0);
     BOOST_CHECK((at & SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY) != 0);
     BOOST_CHECK((at & SCRIPT_VERIFY_CHECKSEQUENCEVERIFY) != 0);
+}
+
+
+namespace {
+//! A key from a fixed 32-byte secret. With MakeSpend's fixed nTime, a failing
+//! signature case replays byte for byte. CKey::MakeNewKey draws from
+//! GetStrongRandBytes, which no test seed reaches.
+CKey FixedKey()
+{
+    std::vector<unsigned char> secret(32);
+    for (size_t i = 0; i < secret.size(); ++i) {
+        secret[i] = static_cast<unsigned char>(i + 1);
+    }
+
+    CKey key;
+    key.Set(secret.begin(), secret.end(), /*fCompressedIn=*/true);
+    BOOST_REQUIRE(key.IsValid());
+
+    return key;
+}
+
+//! Replace S in a DER signature (without its hashtype byte) by its complement
+//! modulo the curve order. The result is the high-S twin of the signature: it
+//! verifies against the same key and hash, and anyone can make it from the
+//! original. Ported from Bitcoin Core's script_tests as of v24.0, with
+//! BOOST_REQUIRE in place of its assert, and a check of the DER layout it
+//! slices.
+void NegateSignatureS(std::vector<unsigned char>& sig)
+{
+    BOOST_REQUIRE(sig.size() >= 8 && sig[0] == 0x30 && sig[2] == 0x02);
+    BOOST_REQUIRE(static_cast<size_t>(sig[3]) + 6 <= sig.size() && sig[4 + sig[3]] == 0x02);
+    BOOST_REQUIRE(static_cast<size_t>(sig[3]) + 6 + sig[5 + sig[3]] == sig.size());
+
+    const std::vector<unsigned char> r(sig.begin() + 4, sig.begin() + 4 + sig[3]);
+    std::vector<unsigned char> s(sig.begin() + 6 + sig[3], sig.begin() + 6 + sig[3] + sig[5 + sig[3]]);
+
+    static const unsigned char order[33] = {
+        0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+        0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B,
+        0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41
+    };
+    while (s.size() < 33) {
+        s.insert(s.begin(), static_cast<unsigned char>(0x00));
+    }
+    int carry = 0;
+    for (int p = 32; p >= 1; p--) {
+        const int n = static_cast<int>(order[p]) - s[p] - carry;
+        s[p] = static_cast<unsigned char>((n + 256) & 0xFF);
+        carry = (n < 0);
+    }
+    BOOST_REQUIRE(carry == 0);
+    if (s.size() > 1 && s[0] == 0 && s[1] < 0x80) {
+        s.erase(s.begin());
+    }
+
+    sig.clear();
+    sig.push_back(0x30);
+    sig.push_back(static_cast<unsigned char>(4 + r.size() + s.size()));
+    sig.push_back(0x02);
+    sig.push_back(static_cast<unsigned char>(r.size()));
+    sig.insert(sig.end(), r.begin(), r.end());
+    sig.push_back(0x02);
+    sig.push_back(static_cast<unsigned char>(s.size()));
+    sig.insert(sig.end(), s.begin(), s.end());
+}
+
+//! One coin paying `script_pubkey`, and a spend of it with an empty scriptSig.
+//! The spend leaves half a coin as fee: ConnectInputs refuses a spend below
+//! GetMinFee() after its script checks, with no score, so a zero-fee spend
+//! could never be accepted in the control half. Both transactions carry a
+//! fixed nTime, which SignatureHash commits to (the default is the clock).
+void MakeSpend(const CScript& script_pubkey, CMutableTransaction& prev, CMutableTransaction& spender)
+{
+    prev.nTime = 1000;
+    prev.vout.resize(1);
+    prev.vout[0].nValue = 1 * COIN;
+    prev.vout[0].scriptPubKey = script_pubkey;
+
+    spender.nTime = 1000;   // not before prev's, which ConnectInputs refuses
+    spender.vin.emplace_back();
+    spender.vin.back().prevout = COutPoint(CTransaction(prev).GetHash(), 0);
+    spender.vout.resize(1);
+    spender.vout[0].nValue = COIN / 2;
+}
+
+//! Connect `tx`, which spends output 0 of `prev_tx`, twice: with v15
+//! unscheduled, where it must be accepted with no score, and at
+//! -blockv15height=0, where it must be refused and the relayer scored 100.
+//!
+//! ConnectInputs scores every script failure 100, whichever flag refused, so
+//! the score cannot say which flag refused. The three VerifyScript checks at
+//! the end name it: the flags ConnectInputs applies with v15 unscheduled
+//! accept the spend, the same flags with `target` added refuse it, and the
+//! activated flags with `target` removed accept it again. So `target` is the
+//! cause, and no other flag of the v15 set refuses the spend. Every spend
+//! passed here pushes minimally and leaves exactly one item on the stack,
+//! which the last check confirms for MINIMALDATA and CLEANSTACK.
+//!
+//! The caller holds a V15HeightGuard, which puts the argument back.
+void CheckRefusedOnlyUnderV15(const CTransaction& prev_tx, const CTransaction& tx, const unsigned int target)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CBlockIndex index;
+    index.nHeight = nGrandfather + 1;   // past the grandfathered accept path
+
+    CTxIndex txindex;
+    txindex.vSpent.resize(1);          // unspent
+    MapPrevTx inputs;
+    inputs[prev_tx.GetHash()] = {txindex, prev_tx};
+
+    CTxDB txdb("r");
+
+    // The flags ConnectInputs applies on the mempool path: those of the height
+    // after the index.
+    unsigned int unscheduled_flags = 0;
+    unsigned int activated_flags = 0;
+
+    {
+        gArgs.ForceSetArg("-blockv15height", strprintf("%d", std::numeric_limits<int>::max()));
+        BOOST_REQUIRE_EQUAL(GetBlockV15Height(), std::numeric_limits<int>::max());
+        unscheduled_flags = GetBlockScriptFlags(index.nHeight + 1);
+
+        CValidationState state;
+        std::map<uint256, CTxIndex> test_pool;
+
+        BOOST_CHECK(ConnectInputs(tx, state, txdb, inputs, test_pool,
+                                  CDiskTxPos(1, 1, 1), &index, /*fBlock=*/false, /*fMiner=*/false));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+    }
+
+    {
+        gArgs.ForceSetArg("-blockv15height", "0");
+        BOOST_REQUIRE_EQUAL(GetBlockV15Height(), 0);
+        activated_flags = GetBlockScriptFlags(index.nHeight + 1);
+
+        CValidationState state;
+        std::map<uint256, CTxIndex> test_pool;
+
+        BOOST_CHECK(!ConnectInputs(tx, state, txdb, inputs, test_pool,
+                                   CDiskTxPos(1, 1, 1), &index, /*fBlock=*/false, /*fMiner=*/false));
+        BOOST_CHECK(state.IsInvalid());
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+    }
+
+    const CScript& script_sig = tx.vin[0].scriptSig;
+    const CScript& script_pubkey = prev_tx.vout[0].scriptPubKey;
+
+    BOOST_CHECK(VerifyScript(script_sig, script_pubkey, unscheduled_flags, tx, 0));
+    BOOST_CHECK(!VerifyScript(script_sig, script_pubkey, unscheduled_flags | target, tx, 0));
+    BOOST_CHECK(VerifyScript(script_sig, script_pubkey, activated_flags & ~target, tx, 0));
+}
+} // namespace
+
+//!
+//! A high-S signature is accepted while v15 is unscheduled, and refused under
+//! v15 with the relayer scored 100. LOW_S is what refuses it.
+//!
+//! Negating S gives a second signature that verifies against the same key and
+//! hash, and anyone can make it from the first without the key. The case signs
+//! with CKey::Sign, requires the result to be low-S, and negates it.
+//!
+BOOST_AUTO_TEST_CASE(a_high_s_signature_scores_the_relayer_under_v15)
+{
+    LOCK(cs_main);
+
+    // Restored before leaving: other suites in this binary assert that v15 is
+    // unscheduled.
+    grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
+
+    const CKey key = FixedKey();
+    const CScript script_pubkey = CScript() << key.GetPubKey() << OP_CHECKSIG;
+
+    CMutableTransaction prev;
+    CMutableTransaction spender;
+    MakeSpend(script_pubkey, prev, spender);
+
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(key.Sign(SignatureHash(script_pubkey, CTransaction(spender), 0, SIGHASH_ALL), sig));
+    BOOST_REQUIRE(CPubKey::CheckLowS(sig));
+    NegateSignatureS(sig);
+    BOOST_REQUIRE(!CPubKey::CheckLowS(sig));
+    sig.push_back(static_cast<unsigned char>(SIGHASH_ALL));
+    spender.vin[0].scriptSig = CScript() << sig;
+
+    CheckRefusedOnlyUnderV15(CTransaction(prev), CTransaction(spender), SCRIPT_VERIFY_LOW_S);
+}
+
+//!
+//! A signature whose R carries a superfluous leading zero byte is accepted
+//! while v15 is unscheduled, and refused under v15 with the relayer scored 100.
+//!
+//! The verifier parses DER laxly and ignores the extra byte, so the padded
+//! signature verifies. Each of DERSIG, LOW_S and STRICTENC turns on the strict
+//! encoding check that refuses it, so the three are the target together, and
+//! this case cannot tell DERSIG apart from the other two. That DERSIG is in the
+//! v15 set is pinned by v15_script_flags_close_malleability_at_activation.
+//!
+BOOST_AUTO_TEST_CASE(a_padded_der_signature_scores_the_relayer_under_v15)
+{
+    LOCK(cs_main);
+
+    // Restored before leaving: other suites in this binary assert that v15 is
+    // unscheduled.
+    grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
+
+    const CKey key = FixedKey();
+    const CScript script_pubkey = CScript() << key.GetPubKey() << OP_CHECKSIG;
+
+    CMutableTransaction prev;
+    CMutableTransaction spender;
+    MakeSpend(script_pubkey, prev, spender);
+
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(key.Sign(SignatureHash(script_pubkey, CTransaction(spender), 0, SIGHASH_ALL), sig));
+
+    // A zero byte in front of R, with the R length and the sequence length each
+    // raised by one, so every length still matches and the leading-zero rule
+    // is what the strict check refuses.
+    sig.insert(sig.begin() + 4, static_cast<unsigned char>(0x00));
+    ++sig[3];
+    ++sig[1];
+    BOOST_REQUIRE(static_cast<size_t>(sig[1]) == sig.size() - 2);
+    sig.push_back(static_cast<unsigned char>(SIGHASH_ALL));
+    spender.vin[0].scriptSig = CScript() << sig;
+
+    CheckRefusedOnlyUnderV15(CTransaction(prev), CTransaction(spender),
+                             SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_STRICTENC);
+}
+
+//!
+//! A signature with an undefined hashtype byte is accepted while v15 is
+//! unscheduled, and refused under v15 with the relayer scored 100. STRICTENC is
+//! what refuses it.
+//!
+//! The byte is 0x00, which no SIGHASH_ type defines. SignatureHash commits to
+//! the raw byte, so a signature made over hashtype 0x00 verifies.
+//!
+BOOST_AUTO_TEST_CASE(an_undefined_sighash_type_scores_the_relayer_under_v15)
+{
+    LOCK(cs_main);
+
+    // Restored before leaving: other suites in this binary assert that v15 is
+    // unscheduled.
+    grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
+
+    const CKey key = FixedKey();
+    const CScript script_pubkey = CScript() << key.GetPubKey() << OP_CHECKSIG;
+
+    CMutableTransaction prev;
+    CMutableTransaction spender;
+    MakeSpend(script_pubkey, prev, spender);
+
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(key.Sign(SignatureHash(script_pubkey, CTransaction(spender), 0, 0x00), sig));
+    sig.push_back(static_cast<unsigned char>(0x00));
+    spender.vin[0].scriptSig = CScript() << sig;
+
+    CheckRefusedOnlyUnderV15(CTransaction(prev), CTransaction(spender), SCRIPT_VERIFY_STRICTENC);
+}
+
+//!
+//! A CHECKMULTISIG whose dummy argument is not empty is accepted while v15 is
+//! unscheduled, and refused under v15 with the relayer scored 100. NULLDUMMY is
+//! what refuses it.
+//!
+//! The output is a 0-of-0 multisig, OP_0 OP_0 OP_CHECKMULTISIG, so no
+//! signature is involved, and the spend pushes the dummy as the opcode OP_1.
+//! A push of the single byte 0x01 would not do: OP_1 is the minimal encoding
+//! of that value, so MINIMALDATA, also in the v15 set, would refuse the spend
+//! too, and the case could not show that NULLDUMMY is the flag that refuses it.
+//!
+BOOST_AUTO_TEST_CASE(a_non_null_multisig_dummy_scores_the_relayer_under_v15)
+{
+    LOCK(cs_main);
+
+    // Restored before leaving: other suites in this binary assert that v15 is
+    // unscheduled.
+    grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
+
+    const CScript script_pubkey = CScript() << OP_0 << OP_0 << OP_CHECKMULTISIG;
+
+    CMutableTransaction prev;
+    CMutableTransaction spender;
+    MakeSpend(script_pubkey, prev, spender);
+    spender.vin[0].scriptSig = CScript() << OP_1;
+
+    CheckRefusedOnlyUnderV15(CTransaction(prev), CTransaction(spender), SCRIPT_VERIFY_NULLDUMMY);
 }
 
 
