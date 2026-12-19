@@ -467,15 +467,22 @@ void AddressTableModel::requestUnbookedReceiveAddresses()
 }
 
 /* Look up label for address in address book, if not found return empty string.
+ * Reads the model's cached rows, never the wallet: the side-stake table resolves
+ * a label per painted cell and per sort comparison, all on the GUI thread, and a
+ * wallet read there locks the wallet against the miner on every table update.
  */
 QString AddressTableModel::labelForAddress(const QString &address) const
 {
-    std::string label;
-    if (walletModel->wallet().getAddressLabel(address.toStdString(), label))
-    {
-        return QString::fromStdString(label);
+    const int row = lookupAddress(address);
+
+    if (row < 0) {
+        return QString();
     }
-    return QString();
+
+    // EditRole, not DisplayRole: DisplayRole decorates an empty label with
+    // "(no label)", and callers of this function treat the result as data,
+    // not presentation (send forms persist it into the address book).
+    return index(row, Label, QModelIndex()).data(Qt::EditRole).toString();
 }
 
 int AddressTableModel::lookupAddress(const QString &address) const

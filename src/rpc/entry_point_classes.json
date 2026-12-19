@@ -654,6 +654,21 @@
       "effect": "state",
       "kind": "Settings"
     },
+    "SideStakeManager.setEndDate": {
+      "class": "elevate",
+      "effect": "value",
+      "kind": "Settings"
+    },
+    "SideStakeManager.setRemainder": {
+      "class": "elevate",
+      "effect": "value",
+      "kind": "Settings"
+    },
+    "SideStakeManager.setStartDate": {
+      "class": "elevate",
+      "effect": "value",
+      "kind": "Settings"
+    },
     "StakingStatus.destroy": {
       "class": "read_only",
       "effect": "read_only"

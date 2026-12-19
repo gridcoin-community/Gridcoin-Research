@@ -25,6 +25,16 @@ private slots:
     void removeRowDelegatesToInterface();
     void removeRowRefusesMandatory();
     void elevationRequiredStatusMaps();
+    void windowColumnsDisplay();
+    void addRowWindowDelegatesToInterface();
+    void addRowReversedWindowSkipsInterface();
+    void setDataWindowRoundTrip();
+    void setDataWindowRefusalsMap();
+    void sortWindowColumnsUsesRawValues();
+    void labelColumnWithoutAddressModel();
+    void rowForAddressTracksSorting();
+    void addRowRemainderPrecheckSkipsInterface();
+    void addRowRollsBackRefusedFollowUp();
 };
 
 #endif // BITCOIN_QT_TEST_SIDESTAKEMODELTESTS_H
