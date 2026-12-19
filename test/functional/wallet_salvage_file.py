@@ -47,6 +47,9 @@ from test_framework.wallet_records import record_counts, record_type, records_of
 # What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
 RESET = "carried the log sequence numbers of another database environment"
 
+# The warning of each start of a wallet that has keys from an HD seed and no HD chain record.
+NO_HD_CHAIN = "holds keys made from an HD seed, but its HD chain record is missing or cannot be read"
+
 PASSPHRASE = "salvage test passphrase"
 
 
@@ -268,10 +271,12 @@ class WalletSalvageFileTest(GridcoinTestFramework):
             self.start_node(0)
         node = self.nodes[0]
         assert_greater_than(record_counts(node)["key"], 0)
-        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own.
+        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own. So does
+        # the HD chain record, and that warning stands: each later start of this wallet gives it again.
         node.stderr.seek(0)
         warnings = node.stderr.read().decode("utf-8").strip()
         assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
+        standing = "\n".join(line for line in warnings.splitlines() if NO_HD_CHAIN in line)
         self.stop_node(0, expected_stderr=warnings)
 
         self.log.info("A wallet file none of whose key records can be read stops the start with one message")
@@ -282,7 +287,7 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         # Each key record gets the data of the next, so that no private key matches its public key.
         for (key, _), (_, value) in zip(keys, keys[1:] + keys[:1]):
             node.walletrecord("put", key.hex(), value.hex())
-        self.stop_node(0)
+        self.stop_node(0, expected_stderr=standing)
         damaged = ("Gridcoin: wallet.dat is damaged and cannot be loaded. Start with -salvagewallet to recover what can "
                    "be read from it, or restore the wallet from a backup. The debug log says what could not be read.")
         with node.assert_debug_log([f"the wallet file has {len(keys)} key records and none of them can be read"]):

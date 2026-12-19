@@ -2913,6 +2913,19 @@ bool AppInit2(ThreadHandlerPtr threads)
                 CWallet::AddMiscWarning(no_master_key);
             }
 
+            // Key data that names an HD seed in a wallet with no HD chain means the HD chain record
+            // is gone, or could not be read. The keys load, and the keys the wallet makes from now
+            // on are random, not made from the seed, so no backup of the seed or of its seed
+            // phrase holds them. The warning stands until SetHDMasterKey() gives the wallet an HD
+            // chain again.
+            if (!pwalletMain->IsHDEnabled()
+                && std::any_of(pwalletMain->mapKeyMetadata.begin(), pwalletMain->mapKeyMetadata.end(),
+                               [](const auto& entry) { return !entry.second.hdMasterKeyID.IsNull(); })) {
+                const std::string no_hd_chain = CWallet::NoHDChainWarning(walletFileName.string());
+                InitWarning(no_hd_chain);
+                CWallet::AddMiscWarning(no_hd_chain);
+            }
+
             // The keys of an unencrypted wallet are open here, and what can be made again from its
             // seeds is made now: a key whose record could not be read, a child the file lost, and
             // a lost seed from the seed phrase record. An encrypted one does this at its first

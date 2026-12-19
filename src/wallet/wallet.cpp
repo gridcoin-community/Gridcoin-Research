@@ -1059,6 +1059,14 @@ std::string CWallet::LostKeysWarning()
              "them. Once a rescan has rebuilt the balance, acknowledgelostkeys stops this warning.");
 }
 
+std::string CWallet::NoHDChainWarning(const std::string& wallet_file)
+{
+    return strprintf(_("%s holds keys made from an HD seed, but its HD chain record is missing or cannot be read. "
+                       "New keys are random, not made from the seed or the seed phrase, so only a backup of the "
+                       "wallet file holds them."),
+                     wallet_file);
+}
+
 CWallet::UnlockOutcome CWallet::AfterUnlock() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
 {
     UnlockOutcome outcome;
@@ -3010,6 +3018,10 @@ bool CWallet::SetHDMasterKey(const CPubKey& pubkey)
     CHDChain newHdChain;
     newHdChain.masterKeyID = pubkey.GetID();
     SetHDChain(newHdChain, false);
+
+    // With an HD chain the wallet makes its new keys from the seed again, so the standing warning
+    // that it has none goes now, as the next start would not give it.
+    RemoveMiscWarning(NoHDChainWarning(strWalletFile));
 
     return true;
 }

@@ -1321,6 +1321,10 @@ public:
     //! The standing warning about lost keys that the user has not acknowledged.
     static std::string LostKeysWarning();
 
+    //! The standing warning about the wallet file \p wallet_file, whose keys name an HD seed while
+    //! the wallet has no HD chain.
+    static std::string NoHDChainWarning(const std::string& wallet_file);
+
     // signify that a particular wallet feature is now used.
     bool SetMinVersion(enum wallet::WalletFeature, CWalletDB* pwalletdbIn = nullptr);
 

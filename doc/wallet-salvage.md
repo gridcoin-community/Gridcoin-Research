@@ -100,6 +100,10 @@ key and not the wallet.
   seed phrase record, when the phrase was made without a password of its own. Otherwise the
   wallet gets a new seed and says so: new addresses come from the new seed, and are not covered
   by the seed phrase. `restoreseedphrase` makes the phrase's seed the wallet's seed again.
+- **The HD chain.** The record that names the wallet's seed and counts its children. A wallet that
+  has lost it, or cannot read it, loads its keys but is no longer HD: the keys it makes from then
+  on are random, not made from the seed, and no backup of the seed or of its seed phrase holds
+  them. A standing warning says so. It goes when `upgradewallet` gives the wallet a new seed.
 - **Keys no seed covers.** An imported key, or a key from before the wallet was HD, cannot be made
   again. Importing its secret with `importprivkey` replaces its record, and the key is back.
 - **A key the wallet holds.** A key can be set aside although the wallet holds it: its record
@@ -163,6 +167,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 | `Some wallet keys are lost: the wallet file holds no record of them that it can use.` | The wallet knows of keys whose records are gone and that no seed it holds makes again | `getwalletinfo` lists them under `keys_lost`. Import each from a backup, or from the file as it was before a salvage, with `importprivkey`. Once a rescan has rebuilt the balance, `acknowledgelostkeys` stops the warning for those that stay lost |
 | `The wallet does not hold its HD seed ... and has a new one.` | The seed was lost and could not be made again | Keep the seed phrase; run `restoreseedphrase` to use its seed again |
 | `wallet.dat holds encrypted keys and no master key record, so no passphrase can open them.` | The record that the passphrase opens is lost | Restore from a backup. Every unlock says the same |
+| `wallet.dat holds keys made from an HD seed, but its HD chain record is missing or cannot be read.` | The record that names the seed is lost; the keys loaded, and new keys are random | Back up the wallet file after new keys are made |
 
 ## For developers
 
