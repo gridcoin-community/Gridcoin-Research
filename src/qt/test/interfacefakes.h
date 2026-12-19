@@ -259,6 +259,19 @@ public:
 
     bool isOutOfSync() override { return false; }
 
+    //! Scripted fee split for the history rail's per-claim lookup, with a
+    //! call count so a test can assert the worker asked (and asked once per
+    //! key across rebuilds). The default is not-found: rows render N/A.
+    interfaces::MRCBlockFees m_block_fees_answer;
+    std::atomic<int> m_block_fees_calls{0};
+
+    interfaces::MRCBlockFees getBlockMrcFees(const uint256& /*txid*/,
+                                             unsigned int /*vout*/) override
+    {
+        ++m_block_fees_calls;
+        return m_block_fees_answer;
+    }
+
     std::unique_ptr<interfaces::Handler> handleMRCChanged(interfaces::MRCChangedFn /*fn*/) override
     {
         return interfaces::MakeCleanupHandler([] {});

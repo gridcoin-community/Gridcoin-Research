@@ -103,7 +103,13 @@ void ResearcherWizardSummaryPage::refreshSummary()
 
     bool near_limit = false;
     ui->accrualLabel->setText(m_researcher_model->formatAccrual(unit, near_limit));
-    ui->reviewBeaconAuthButton->setVisible(m_researcher_model->needsBeaconAuth());
+
+    // While the chain or MRC state is out of sync the snapshot is stale: the
+    // page says "Waiting for sync...", and actions derived from the stale
+    // fields go dark too, so the visible state and the possible actions agree
+    // (the wizard's beacon page hides its send button on the same condition).
+    ui->reviewBeaconAuthButton->setVisible(!m_researcher_model->outOfSync()
+                                           && m_researcher_model->needsBeaconAuth());
 
     ui->beaconDetailsIconLabel->setPixmap(
         m_researcher_model->getBeaconStatusIcon().pixmap(icon_size, icon_size));
@@ -111,7 +117,8 @@ void ResearcherWizardSummaryPage::refreshSummary()
     ui->beaconAgeLabel->setText(m_researcher_model->formatBeaconAge());
     ui->beaconExpiresLabel->setText(m_researcher_model->formatTimeToBeaconExpiration());
     ui->rainAddressLabel->setText(m_researcher_model->formatBeaconAddress());
-    ui->renewBeaconButton->setEnabled(m_researcher_model->hasRenewableBeacon());
+    ui->renewBeaconButton->setEnabled(!m_researcher_model->outOfSync()
+                                      && m_researcher_model->hasRenewableBeacon());
 
     GRC::ScaleFontPointSize(ui->cpidLabel, 12);
     GRC::ScaleFontPointSize(ui->rainAddressLabel, 8);
