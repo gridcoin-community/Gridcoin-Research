@@ -152,8 +152,6 @@ GRC::MRCFees CBlock::GetMRCFees() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         return mrc_fees;
     }
 
-    Fraction foundation_fee_fraction = FoundationSideStakeAllocation();
-
     const GRC::Claim claim = GetClaim();
 
     CAmount mrc_total_fees = 0;
@@ -173,8 +171,7 @@ GRC::MRCFees CBlock::GetMRCFees() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
                 mrc_fees.m_mrc_minimum_calc_fees += mrc.ComputeMRCFee();
 
                 mrc_total_fees += mrc.m_fee;
-                mrc_fees.m_mrc_foundation_fees += mrc.m_fee * foundation_fee_fraction.GetNumerator()
-                                                            / foundation_fee_fraction.GetDenominator();
+                mrc_fees.m_mrc_foundation_fees += MRCFoundationFee(mrc.m_fee);
             }
         }
     }

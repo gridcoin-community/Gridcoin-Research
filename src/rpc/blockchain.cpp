@@ -744,10 +744,7 @@ UniValue getmrcinfo(const UniValue& params)
 
                     ++mrcs_paid;
 
-                    Fraction foundation_fee_fraction = FoundationSideStakeAllocation();
-
-                    CAmount mrc_foundation_fee = mrc.m_fee * foundation_fee_fraction.GetNumerator()
-                                                           / foundation_fee_fraction.GetDenominator();
+                    CAmount mrc_foundation_fee = MRCFoundationFee(mrc.m_fee);
 
                     mrc_fees.m_mrc_foundation_fees += mrc_foundation_fee;
 

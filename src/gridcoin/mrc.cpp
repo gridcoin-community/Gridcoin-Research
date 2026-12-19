@@ -312,7 +312,7 @@ bool GRC::MRCLeavesFoundationShare(const MRC& mrc)
         return true;
     }
 
-    return mrc.m_fee * allocation.GetNumerator() / allocation.GetDenominator() > 0;
+    return MRCFoundationFee(mrc.m_fee) > 0;
 }
 
 bool GRC::MRCEligibleForClaim(const CpidOption& claim_cpid, const MRC& mrc)
