@@ -28,6 +28,9 @@ database environment and survives a restart, an encryption and a salvage.
   - A seed whose phrase has a password of its own cannot be made again: the
     wallet gets a new seed at its unlock, says that new addresses are not
     covered by its seed phrase, and makes new keys.
+  - A wallet whose HD chain record does not read, or is erased, loads with a
+    standing warning that its new keys are random and not made from the seed.
+    With the record back, it has its seed again and no warning.
 """
 
 import os
@@ -73,6 +76,14 @@ class WalletSalvageHdTest(GridcoinTestFramework):
     def salvage(self):
         """Restart the node with -salvagewallet. A node that stops here fails the test."""
         self.restart_node(0, extra_args=self.extra_args[0] + ["-salvagewallet"])
+
+    def restart_after_warnings(self):
+        """Restart node 0, whose last start may have written warnings to stderr, and return it."""
+        node = self.nodes[0]
+        node.stderr.seek(0)
+        self.stop_node(0, expected_stderr=node.stderr.read().decode("utf-8").strip())
+        self.start_node(0)
+        return self.nodes[0]
 
     def mine(self, node, address):
         """One block, which takes in what the memory pool holds."""
@@ -442,6 +453,32 @@ class WalletSalvageHdTest(GridcoinTestFramework):
         node.walletpassphrase(PASSPHRASE, 600)
         assert_equal(node.getwalletinfo()["masterkeyid"], new_seed)
         assert node.validateaddress(newest)["ismine"]
+
+        self.log.info("An HD chain record that does not read leaves the wallet loaded, with a standing warning")
+        no_chain = "holds keys made from an HD seed, but its HD chain record is missing or cannot be read"
+        assert no_chain not in node.getinfo()["errors"]
+        chain_key, chain_value = records_of(node, "hdchain")[0]
+        # Half of the record, which does not read.
+        node.walletrecord("put", chain_key.hex(), chain_value[:len(chain_value) // 2].hex())
+        node = self.restart_after_warnings()
+        assert "masterkeyid" not in node.getwalletinfo()
+        assert no_chain in node.getinfo()["errors"]
+        node.stderr.seek(0)
+        assert no_chain in node.stderr.read().decode("utf-8")
+
+        self.log.info("So does one whose HD chain record is erased")
+        node.walletpassphrase(PASSPHRASE, 600)
+        node.walletrecord("erase", chain_key.hex())
+        node = self.restart_after_warnings()
+        assert "masterkeyid" not in node.getwalletinfo()
+        assert no_chain in node.getinfo()["errors"]
+
+        self.log.info("With the record back, the wallet has its seed again and no warning")
+        node.walletpassphrase(PASSPHRASE, 600)
+        node.walletrecord("put", chain_key.hex(), chain_value.hex())
+        node = self.restart_after_warnings()
+        assert_equal(node.getwalletinfo()["masterkeyid"], new_seed)
+        assert no_chain not in node.getinfo()["errors"]
 
 
 if __name__ == "__main__":
