@@ -335,7 +335,12 @@ void Shutdown(void* parg)
             LOCK(cs_main);
             unsigned int nFile = 0;
             bool block_file_synced = false;
-            if (FILE* fp = AppendBlockFile(nFile)) {
+            // Without a genesis block no block chain was loaded, and the block index holds no block
+            // of this run, so there is nothing to flush. In a new data directory the index database
+            // does not exist yet either, and the CTxDB below, which does not create one, would throw.
+            if (!pindexGenesisBlock) {
+                LogPrintf("INFO: %s: No block chain was loaded, so there is nothing to flush.", __func__);
+            } else if (FILE* fp = AppendBlockFile(nFile)) {
                 block_file_synced = FileCommit(fp);
                 // The handle is cached and owned by blockstorage, not by us.
                 CloseBlockFile();

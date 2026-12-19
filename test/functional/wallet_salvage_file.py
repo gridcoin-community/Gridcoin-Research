@@ -18,7 +18,9 @@ database environment.
     the aggressive salvage behind the plain one.
   - A wallet file that is not a database stops the start with one message. The
     file is left as it is under its own name, and the next start says the same
-    instead of making a new, empty wallet.
+    instead of making a new, empty wallet. In a new data directory, where no
+    block index has been made yet, the node then exits with status 1, not with
+    a crash at shutdown.
   - A wallet file none of whose key records can be read stops the start with
     one message, on that start and the next, instead of being taken for a new
     wallet. A salvage of it says no key could be recovered, and the start
@@ -70,13 +72,16 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         node.stdout.close()
         node.stderr.close()
 
-    def start_until_it_stops(self, i):
+    def start_until_it_stops(self, i, expected_status=None):
         """Start node i and wait for it to stop by itself, and return what it wrote to stderr. A start that fails
-        late in init can answer RPC first, so the wait is for the process, not for an RPC connection."""
+        late in init can answer RPC first, so the wait is for the process, not for an RPC connection. With
+        expected_status, the exit status must be that one: a crash ends the process with a signal instead."""
         node = self.nodes[i]
         node.start()
         node.process.wait(timeout=self.rpc_timeout)
         assert node.process.returncode != 0, "the node started"
+        if expected_status is not None:
+            assert_equal(node.process.returncode, expected_status)
         node.stderr.seek(0)
         stderr = node.stderr.read().decode("utf-8").strip()
 
@@ -147,6 +152,19 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         node.assert_start_raises_init_error(expected_msg=message, match=ErrorMatch.FULL_TEXT)
         with open(wallet_file, "rb") as f:
             assert f.read() == garbage, "the wallet file was changed or replaced"
+
+        self.log.info("So does a start in a new data directory, and the node exits without a crash")
+        # The start stops before a block index is made, and the shutdown after it must not open one.
+        kept_dir = chain_dir + ".kept"
+        os.rename(chain_dir, kept_dir)
+        os.mkdir(chain_dir)
+        os.chmod(chain_dir, os.stat(kept_dir).st_mode & 0o7777)
+        shutil.copy2(os.path.join(kept_dir, "wallet.dat"), wallet_file)
+        assert_equal(self.start_until_it_stops(0, expected_status=1), message)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == garbage, "the wallet file was changed or replaced"
+        shutil.rmtree(chain_dir)
+        os.rename(kept_dir, chain_dir)
 
         self.log.info("With the wallet file back, the node starts with its coins")
         shutil.copyfile(good_wallet, wallet_file)
