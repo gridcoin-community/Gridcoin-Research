@@ -4,6 +4,7 @@
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
 #include "wallet/db.h"
+#include "crypto/common.h"
 #include "node/shutdown.h"
 #include "dbwrapper.h"
 #include "net.h"
@@ -251,6 +252,30 @@ static bool SameFileBytes(const fs::path& a, const fs::path& b)
     return bytes_a == bytes_b;
 }
 
+//! The page size of a Berkeley DB btree file, from the metadata in its first page, or nullopt when
+//! the first page does not hold it.
+static std::optional<uint32_t> BtreePageSize(const fs::path& path)
+{
+    fsbridge::ifstream in(path, std::ios_base::in | std::ios_base::binary);
+    unsigned char meta[24];
+    if (!in.read(reinterpret_cast<char*>(meta), sizeof(meta))) return std::nullopt;
+
+    // The magic number is at byte 12 and the page size at byte 20, in the byte order of the
+    // machine that made the file. The magic number shows which order that is.
+    uint32_t page_size;
+    if (ReadLE32(meta + 12) == DB_BTREEMAGIC) {
+        page_size = ReadLE32(meta + 20);
+    } else if (ReadBE32(meta + 12) == DB_BTREEMAGIC) {
+        page_size = ReadBE32(meta + 20);
+    } else {
+        return std::nullopt;
+    }
+
+    // A page is a power of two from 512 to 65536 bytes.
+    if (page_size < 512 || page_size > 65536 || (page_size & (page_size - 1)) != 0) return std::nullopt;
+    return page_size;
+}
+
 CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDBEnv& dbenv, std::string strFile))
 {
     LOCK(cs_db);
@@ -284,6 +309,28 @@ CDBEnv::VerifyResult CDBEnv::Verify(std::string strFile, bool (*recoverFunc)(CDB
             // The copy then takes the wallet file's permissions. Where they cannot be carried, it
             // stays owner-only.
             (void)CDB::KeepRewrittenFilePermissions(file, kept);
+
+            // A copy that stopped part way ends inside a page, and the reset refuses a file that is
+            // not a whole number of pages. The records of a page are packed from its end down, so
+            // the part that is there can hold whole records. The file is filled out with zeros to
+            // a whole page, which keeps them for the salvage. A failed reset puts the copy back.
+            boost::system::error_code size_error;
+            const uintmax_t size = fs::file_size(file, size_error);
+            if (const std::optional<uint32_t> page_size = BtreePageSize(file);
+                !size_error && page_size && size % *page_size != 0) {
+                const uint32_t part = static_cast<uint32_t>(size % *page_size);
+                boost::system::error_code pad_error;
+                fs::resize_file(file, size - part + *page_size, pad_error);
+                if (pad_error) {
+                    LogPrintf("%s: %s ends %u bytes into a page of %u bytes, and cannot be filled out with "
+                              "zeros to a whole page: %s",
+                              __func__, strFile, part, *page_size, pad_error.message());
+                } else {
+                    LogPrintf("%s: %s ends %u bytes into a page of %u bytes. It is filled out with zeros to "
+                              "a whole page, so that the records in that part can be read.",
+                              __func__, strFile, part, *page_size);
+                }
+            }
 
             // This environment will not do the reset. It checks the numbers against its own log
             // before it opens the file, which is the failure at hand. An environment of its own

@@ -335,7 +335,12 @@ void Shutdown(void* parg)
             LOCK(cs_main);
             unsigned int nFile = 0;
             bool block_file_synced = false;
-            if (FILE* fp = AppendBlockFile(nFile)) {
+            // Without a genesis block no block chain was loaded, and the block index holds no block
+            // of this run, so there is nothing to flush. In a new data directory the index database
+            // does not exist yet either, and the CTxDB below, which does not create one, would throw.
+            if (!pindexGenesisBlock) {
+                LogPrintf("INFO: %s: No block chain was loaded, so there is nothing to flush.", __func__);
+            } else if (FILE* fp = AppendBlockFile(nFile)) {
                 block_file_synced = FileCommit(fp);
                 // The handle is cached and owned by blockstorage, not by us.
                 CloseBlockFile();
@@ -2906,6 +2911,22 @@ bool AppInit2(ThreadHandlerPtr threads)
                                                               "a backup."), walletFileName.string());
                 InitWarning(no_master_key);
                 CWallet::AddMiscWarning(no_master_key);
+            }
+
+            // Key data that names an HD seed in a wallet with no HD chain means the HD chain record
+            // is gone, or could not be read. The keys load, and the keys the wallet makes from now
+            // on are random, not made from the seed, so no backup of the seed or of its seed
+            // phrase holds them. The warning stands while the wallet stays so.
+            if (!pwalletMain->IsHDEnabled()
+                && std::any_of(pwalletMain->mapKeyMetadata.begin(), pwalletMain->mapKeyMetadata.end(),
+                               [](const auto& entry) { return !entry.second.hdMasterKeyID.IsNull(); })) {
+                const std::string no_hd_chain = strprintf(_("%s holds keys made from an HD seed, but its HD chain "
+                                                            "record is missing or cannot be read. New keys are "
+                                                            "random, not made from the seed or the seed phrase, so "
+                                                            "only a backup of the wallet file holds them."),
+                                                          walletFileName.string());
+                InitWarning(no_hd_chain);
+                CWallet::AddMiscWarning(no_hd_chain);
             }
 
             // The keys of an unencrypted wallet are open here, and what can be made again from its
