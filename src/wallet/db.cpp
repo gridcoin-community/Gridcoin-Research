@@ -464,9 +464,10 @@ CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnClose
             {
                 delete pdb;
                 pdb = nullptr;
+                string error = strprintf("CDB() : can't open database file %s, error %d", strFile, ret);
                 --bitdb.mapFileUseCount[strFile];
                 strFile = "";
-                throw runtime_error(strprintf("CDB() : can't open database file %s, error %d", strFile, ret));
+                throw runtime_error(error);
             }
 
             if (fCreate && !Exists(string("version")))
