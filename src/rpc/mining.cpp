@@ -181,11 +181,36 @@ UniValue getstakinginfo(const UniValue& params)
 
     // Note that if local_side_staking_enabled is true, then local sidestakes will be applicable and shown. Mandatory
     // sidestakes are always included.
+
+    // Window state is judged here on adjusted time for display; the applied
+    // decision happens in the miner on candidate block time. The window gates
+    // allocation now, so this view must not list an out-of-window rule as if it
+    // would pay: each local row carries a derived window_status key.
+    const int64_t window_now = GetAdjustedTime();
+
     for (const auto& alloc : vSideStakeAlloc)
     {
         sidestakingalloc.pushKV("address", EncodeDestination(alloc->GetDestination()));
         sidestakingalloc.pushKV("allocation_pct", alloc->GetAllocation().ToPercent());
         sidestakingalloc.pushKV("status", alloc->StatusToString());
+
+        if (!alloc->IsMandatory()) {
+            sidestakingalloc.pushKV("remainder", alloc->GetIsRemainder());
+
+            const int64_t start_time = alloc->GetStartTime();
+            const int64_t end_time   = alloc->GetEndTime();
+
+            const char* window_status = "unbounded";
+            if (start_time != 0 && window_now < start_time) {
+                window_status = "not_yet_active";
+            } else if (end_time != 0 && window_now > end_time) {
+                window_status = "ended";
+            } else if (start_time != 0 || end_time != 0) {
+                window_status = "live";
+            }
+
+            sidestakingalloc.pushKV("window_status", window_status);
+        }
 
         vsidestakingalloc.push_back(sidestakingalloc);
     }

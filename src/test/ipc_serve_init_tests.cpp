@@ -568,6 +568,9 @@ struct BindRecordingSideStakeManager : public interfaces::SideStakeManager {
     interfaces::SideStakeEditResult setAllocation(const std::string&, double) override { return {}; }
     interfaces::SideStakeEditResult setDescription(const std::string&, const std::string&) override { return {}; }
     interfaces::SideStakeEditResult deleteLocal(const std::string&) override { return {}; }
+    interfaces::SideStakeEditResult setStartDate(const std::string&, int64_t) override { return {}; }
+    interfaces::SideStakeEditResult setEndDate(const std::string&, int64_t) override { return {}; }
+    interfaces::SideStakeEditResult setRemainder(const std::string&, bool) override { return {}; }
     std::unique_ptr<interfaces::Handler> handleRwSettingsUpdated(interfaces::RwSettingsUpdatedFn) override
     {
         return nullptr;

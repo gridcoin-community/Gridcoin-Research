@@ -55,7 +55,9 @@ public:
         DUPLICATE_ADDRESS,      /**< Address already in sidestake registry */
         INVALID_ALLOCATION,     /**< Allocation is invalid (i.e. not parseable or not between 0.0 and 100.0) */
         INVALID_DESCRIPTION,    /**< Description contains an invalid character */
-        ELEVATION_REQUIRED      /**< Not saved: changing side stakes needs the wallet passphrase */
+        ELEVATION_REQUIRED,     /**< Not saved: changing side stakes needs the wallet passphrase */
+        INVALID_WINDOW,         /**< Window cannot be applied (negative epoch, or end before start) */
+        DUPLICATE_REMAINDER     /**< Wallet already has a remainder rule; only one is allowed */
     };
 
     /** @name Methods overridden from QAbstractTableModel
