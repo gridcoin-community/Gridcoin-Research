@@ -18,6 +18,10 @@ At every start the node checks `wallet.dat` before it loads it.
   every record it has. What the running node had written only to its log when the file was
   copied is not in the file: the changes since its last flush, which comes two seconds after
   the wallet's last change while no database is in use. The rescan finds the transactions again.
+  A copy that stopped part way, and so ends inside a page, is filled out with zeros to a whole
+  page before the reset, since the reset takes only whole pages. The part of the page that is
+  there can hold whole records, and this keeps them for the salvage. The copy aside is the file
+  as it was.
 - **A file that does not pass the check.** The node salvages it at the start and warns that the
   file was corrupt and its data salvaged.
 - **`-salvagewallet`.** Salvages the file at the start on request, also when it passes the check.
