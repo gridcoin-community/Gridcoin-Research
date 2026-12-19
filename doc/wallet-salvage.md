@@ -25,9 +25,13 @@ At every start the node checks `wallet.dat` before it loads it.
 ## What a salvage does
 
 A salvage reads the wallet file where it is and changes nothing in it. It writes what it can read
-to a new file of its own, record by record. Only when the new file holds a key is the file as it
-was renamed `wallet.<time>.bak` and the new file given the name `wallet.dat`. A salvage that keeps
-no key renames nothing: the file keeps its name, and the start stops.
+to a new file of its own, record by record. A record that cannot be written to the new file, as on
+a full disk, stops the salvage. Only when every record is written and the new file holds a key is
+the file as it was renamed `wallet.<time>.bak` and the new file given the name `wallet.dat`. A
+salvage that keeps no key, or that a write stopped, renames nothing: the new file is removed, the
+file keeps its name, and the start stops. On a full disk, or after a stop in the middle of a
+salvage, the new file `wallet.dat.salvage` can stay behind with part of the records in it. The
+wallet never loads it, and the next salvage removes it.
 
 The salvage reads the records the database holds first. For a file that does not pass the check,
 an aggressive salvage then reads every page as it lies, which finds what was on a damaged page,
@@ -133,6 +137,7 @@ The node stops at the start, before the wallet is used and before the rescan, on
 use no key at all:
 
 - the file cannot be read and a salvage recovers no key from it,
+- a salvage cannot write what it read to its new file, as on a full disk,
 - the file has key records and none of them can be read, or
 - the file has a master key record and no key that loads: no passphrase could unlock it.
 
@@ -146,7 +151,7 @@ file that a newer client wrote, and for a load error or an exception it cannot p
 | Message | Meaning | What to do |
 |---|---|---|
 | `wallet.dat corrupt, data salvaged!` | The file did not pass the check and was salvaged at the start | Check the balance after the rescan. The file as it was is `wallet.<time>.bak` |
-| `wallet.dat cannot be read, and no key could be recovered from it. It is not removed.` | Neither the file nor a salvage of it gave a key | Restore from a backup, or move the file away to start a new wallet |
+| `wallet.dat cannot be read, and no key could be recovered from it. It is not removed.` | Neither the file nor a salvage of it gave a key, or the salvage could not write what it read | Where the debug log says `because the records could not be written`, the file is as it was, and a warning before that line gives the error, such as a full disk: remedy it and start again. Otherwise restore from a backup, or move the file away to start a new wallet |
 | `wallet.dat is damaged and cannot be loaded.` | The file has key records and none can be read, or a master key record and no key that loads | Start with `-salvagewallet`, or restore from a backup |
 | `Some key records of wallet.dat cannot be read.` | The load set some keys aside; the others loaded | `getwalletinfo` lists them. An HD key is made again from its seed |
 | `Some wallet keys do not open with the passphrase and are set aside.` | The unlock set some keys aside; the others opened | As above |

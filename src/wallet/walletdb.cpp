@@ -12,6 +12,7 @@
 #include "gridcoin/mnemonics.h"
 
 #include <stdexcept>
+#include <utility>
 #include <variant>
 
 using namespace std;
@@ -1412,6 +1413,17 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     std::optional<int64_t> held_order_next;
     std::optional<int64_t> highest_order;
 
+    // The records are written in transactions of a thousand writes. A transaction keeps the lock
+    // of every page it writes until it ends, and the environment locks at most 10000 pages at a
+    // time (set_lk_max_objects in CDBEnv::Open()): one transaction for every record of a large
+    // wallet ran out of them, and every write after that failed. A write locks the page its record
+    // goes on and the pages of a split; a record too large for a page goes on overflow pages, which
+    // take no lock of their own. A thousand writes stay far below that. The file being built
+    // takes the wallet's name only after the last write, and what was committed to it before a
+    // stop is in that file alone, which the next salvage removes.
+    constexpr unsigned int WRITES_PER_TRANSACTION = 1000;
+    unsigned int writes_in_transaction = 0;
+
     DbTxn* ptxn = dbenv.TxnBegin();
     if (!ptxn) {
         LogPrintf("Cannot begin a transaction for %s. %s keeps its name and is not changed.", building, filename);
@@ -1429,7 +1441,29 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
     } abort_unless_committed{ptxn};
 
+    // A record that cannot be written, other than one written already, stops the salvage: a file
+    // without it is not the wallet that the salvage read, and the wallet file keeps its name.
+    bool write_failed = false;
+
     const auto write_back = [&](const std::string& type, const CDBEnv::KeyValPair& row) {
+        if (write_failed) return false;
+        if (writes_in_transaction == WRITES_PER_TRANSACTION) {
+            // A commit ends the transaction whether it succeeds or not, so the guard lets go of it
+            // first.
+            const int committed = std::exchange(ptxn, nullptr)->commit(0);
+            if (committed == 0) ptxn = dbenv.TxnBegin();
+            if (!ptxn) {
+                LogPrintf("WARNING: CWalletDB::Recover: %s. The salvage stops.",
+                          committed != 0 ? strprintf("the records written to %s could not be committed: %s", building,
+                                                     DbEnv::strerror(committed))
+                                         : strprintf("cannot begin a transaction for %s", building));
+                write_failed = true;
+                return false;
+            }
+            writes_in_transaction = 0;
+        }
+        ++writes_in_transaction;
+
         Dbt datKey(const_cast<unsigned char*>(row.first.data()), row.first.size());
         Dbt datValue(const_cast<unsigned char*>(row.second.data()), row.second.size());
         const int put = pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE);
@@ -1446,14 +1480,17 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
                 LogPrintf("WARNING: CWalletDB::Recover: the salvage found two different %s records under one key. "
                           "The first is kept, and the other stays in the file as it was.", type);
             }
-        } else {
-            ++tally[type].failed;
+            return false;
         }
+        LogPrintf("WARNING: CWalletDB::Recover: a %s record could not be written to %s: %s. The salvage stops.",
+                  type, building, DbEnv::strerror(put));
+        write_failed = true;
         return false;
     };
 
     for (const CDBEnv::KeyValPair& row : salvagedData)
     {
+        if (write_failed) break;
         const std::optional<std::string> type = SalvagedRecordType(row.first);
         const std::optional<SalvageClass> salvage_class = type ? SalvageClassOf(*type) : std::nullopt;
         if (!salvage_class) {
@@ -1625,6 +1662,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     std::set<CKeyID> key_data_written;
     for (const CDBEnv::KeyValPair* row : key_data)
     {
+        if (write_failed) break;
         CDataStream ssKey(row->first, SER_DISK, CLIENT_VERSION);
         CDataStream ssValue(row->second, SER_DISK, CLIENT_VERSION);
         string strType, strErr;
@@ -1692,6 +1730,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     unsigned int pool_keys_lost = 0;
     for (const auto& [id, pubkey] : named)
     {
+        if (write_failed) break;
         if (kept_ids.count(id) || id == chain_seed) continue;
         if (in_pool.count(id)) {
             ++pool_keys_lost;
@@ -1707,15 +1746,16 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
             write_back("keymeta", CDBEnv::KeyValPair{
                 std::vector<unsigned char>{UCharCast(key.data()), UCharCast(key.data()) + key.size()},
                 std::vector<unsigned char>{UCharCast(value.data()), UCharCast(value.data()) + value.size()}});
+            if (write_failed) break;
         }
         LogPrintf("WARNING: CWalletDB::Recover: the salvage could not keep the key of %s. Its key data stays.",
                   EncodeDestination(id));
     }
-    if (keys_lost > 0) {
+    if (!write_failed && keys_lost > 0) {
         LogPrintf("Salvage: %u keys could not be kept. The file as it was holds what is left of their records.",
                   keys_lost);
     }
-    if (pool_keys_lost > 0) {
+    if (!write_failed && pool_keys_lost > 0) {
         LogPrintf("Salvage: %u keys that the key pool had not handed out could not be kept. Nothing was paid to "
                   "them, and the wallet does not name them.", pool_keys_lost);
     }
@@ -1723,7 +1763,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
     // The HD chain names the seed that new keys come from. A salvage that could not keep that
     // seed says so here; the wallet makes it again from the seed phrase record where it can,
     // and gets a new seed otherwise, when its keys are next open.
-    if (!chain_seed.IsNull() && !kept_ids.count(chain_seed)) {
+    if (!write_failed && !chain_seed.IsNull() && !kept_ids.count(chain_seed)) {
         LogPrintf("WARNING: CWalletDB::Recover: the HD chain names the seed %s, which the salvage could not keep. "
                   "The wallet makes it again from the seed phrase record where it can, and otherwise gets a new "
                   "seed, when its keys are next open.", chain_seed.GetHex());
@@ -1743,9 +1783,23 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
         }
     }
 
-    const int committed = ptxn->commit(0);
+    // A commit ends the transaction whether it succeeds or not, so the guard lets go of it
+    // first. The close writes the pages of the file out.
+    bool all_written = !write_failed;
+    if (all_written) {
+        if (const int committed = std::exchange(ptxn, nullptr)->commit(0); committed != 0) {
+            LogPrintf("WARNING: CWalletDB::Recover: the records written to %s could not be committed: %s", building,
+                      DbEnv::strerror(committed));
+            all_written = false;
+        }
+    } else if (ptxn) {
+        ptxn->abort();
+    }
     ptxn = nullptr;
-    pdbCopy->close(0);
+    if (const int closed = pdbCopy->close(0); closed != 0) {
+        LogPrintf("WARNING: CWalletDB::Recover: %s could not be closed: %s", building, DbEnv::strerror(closed));
+        all_written = false;
+    }
 
     for (const auto& [type, count] : tally) {
         LogPrintf("Salvage: %s: %u kept, %u left to be made again, %u dropped, %u unreadable, %u repeated, "
@@ -1753,10 +1807,10 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool damaged)
                   type, count.kept, count.rebuilt, count.dropped, count.failed, count.repeated, count.not_held);
     }
 
-    if (keys_kept == 0 || committed != 0)
+    if (keys_kept == 0 || !all_written)
     {
         LogPrintf("Salvage recovered no key from %s%s. It keeps its name and is not changed.", filename,
-                  committed != 0 ? ", because the records could not be written" : "");
+                  !all_written ? ", because the records could not be written" : "");
         if (dbenv.dbenv.dbremove(nullptr, building.c_str(), nullptr, DB_AUTO_COMMIT) != 0)
             LogPrintf("Failed to remove %s", building);
         return false;

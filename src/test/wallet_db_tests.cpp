@@ -2,17 +2,50 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
+#include <crypto/common.h>
 #include <fs.h>
+#include <key.h>
+#include <key_io.h>
+#include <test/state_guard.h>
 #include <util.h>
 #include <wallet/db.h>
+#include <wallet/wallet.h>
+#include <wallet/walletdb.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <map>
 #include <string>
+#include <vector>
 
 #ifndef WIN32
 #include <sys/stat.h>
 #endif
+
+namespace {
+//! A fresh, empty data directory with -datadir pointing at it, for one case, as init_tests has
+//! it. The guard, constructed before -datadir is set, restores the fixture's settings when the
+//! case ends.
+struct ScratchDataDir
+{
+    fs::path path{fs::temp_directory_path() / fs::unique_path("wallet_db_tests_%%%%-%%%%-%%%%")};
+    grc_test::StateGuard guard;
+
+    ScratchDataDir()
+    {
+        fs::create_directories(path);
+        gArgs.ForceSetArg("-datadir", path.string());
+        gArgs.ClearPathCache();
+    }
+
+    ~ScratchDataDir()
+    {
+        gArgs.ClearPathCache();
+        boost::system::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+} // namespace
 
 BOOST_AUTO_TEST_SUITE(wallet_db_tests)
 
@@ -93,5 +126,86 @@ BOOST_AUTO_TEST_CASE(rewrite_keeps_the_mode_of_the_wallet_file)
     fs::remove_all(dir);
 }
 #endif
+
+// The salvage writes the records it keeps to a file of its own, which takes the wallet's name
+// only when it holds them. A transaction keeps the lock of every page it writes until it ends,
+// and the environment a node opens locks at most 10000 pages at a time (set_lk_max_objects).
+// The salvage wrote every record in one transaction: past some 40000 records of the size of a
+// wallet transaction, every write failed, and a file with only part of the wallet took the
+// wallet's name. A wallet file of a key and 80000 address book records with labels of 700
+// characters is salvaged here in that environment, and the new file holds every record.
+// Production change that would fail this: the salvage writing its records in one transaction.
+BOOST_AUTO_TEST_CASE(salvage_writes_every_record_of_a_large_wallet)
+{
+    ScratchDataDir datadir;
+    const std::string file = "wallet.dat";
+    constexpr size_t names = 80000;
+
+    CDBEnv env;
+    BOOST_REQUIRE(env.Open(GetDataDir()));
+
+    CKey key;
+    key.MakeNewKey(true);
+    {
+        Db db(&env.dbenv, 0);
+        BOOST_REQUIRE_EQUAL(db.open(nullptr, file.c_str(), "main", DB_BTREE, DB_CREATE | DB_AUTO_COMMIT, 0), 0);
+
+        // Each write is a transaction of its own.
+        size_t failed = 0;
+        const auto put = [&](CDataStream& record_key, CDataStream& value) {
+            Dbt k(record_key.data(), record_key.size());
+            Dbt v(value.data(), value.size());
+            if (db.put(nullptr, &k, &v, 0) != 0) ++failed;
+        };
+
+        // The key, as CWalletDB::WriteKey writes it. A salvage that keeps no key keeps nothing.
+        CDataStream key_key(SER_DISK, CLIENT_VERSION);
+        CDataStream key_value(SER_DISK, CLIENT_VERSION);
+        key_key << std::string("key") << key.GetPubKey();
+        key_value << key.GetPrivKey();
+        put(key_key, key_value);
+
+        for (uint32_t i = 0; i < names; ++i) {
+            uint160 id;
+            WriteLE32(id.begin(), i);
+            CDataStream name_key(SER_DISK, CLIENT_VERSION);
+            CDataStream name_value(SER_DISK, CLIENT_VERSION);
+            name_key << std::string("name") << EncodeDestination(CKeyID(id));
+            name_value << strprintf("%0700u", i);
+            put(name_key, name_value);
+        }
+        BOOST_REQUIRE_EQUAL(failed, 0U);
+        BOOST_REQUIRE_EQUAL(db.close(0), 0);
+    }
+
+    BOOST_REQUIRE(CWalletDB::Recover(env, file, /*damaged=*/false));
+    BOOST_CHECK(!fs::exists(GetDataDir() / (file + ".salvage")));
+
+    std::map<std::string, size_t> counts;
+    {
+        Db db(&env.dbenv, 0);
+        BOOST_REQUIRE_EQUAL(db.open(nullptr, file.c_str(), "main", DB_BTREE, DB_RDONLY, 0), 0);
+        Dbc* cursor = nullptr;
+        BOOST_REQUIRE_EQUAL(db.cursor(nullptr, &cursor, 0), 0);
+        Dbt k;
+        Dbt v;
+        int read = 0;
+        while ((read = cursor->get(&k, &v, DB_NEXT)) == 0) {
+            const unsigned char* data = static_cast<const unsigned char*>(k.get_data());
+            CDataStream record_key(std::vector<unsigned char>(data, data + k.get_size()), SER_DISK, CLIENT_VERSION);
+            std::string type;
+            record_key >> type;
+            ++counts[type];
+        }
+        BOOST_CHECK_EQUAL(read, DB_NOTFOUND);
+        BOOST_REQUIRE_EQUAL(cursor->close(), 0);
+        BOOST_REQUIRE_EQUAL(db.close(0), 0);
+    }
+    BOOST_CHECK_EQUAL(counts["key"], 1U);
+    BOOST_CHECK_EQUAL(counts["name"], names);
+    BOOST_CHECK_EQUAL(counts.size(), 2U);
+
+    env.Close();
+}
 
 BOOST_AUTO_TEST_SUITE_END()
