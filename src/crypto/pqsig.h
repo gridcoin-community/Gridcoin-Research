@@ -5,13 +5,16 @@
 #ifndef GRIDCOIN_CRYPTO_PQSIG_H
 #define GRIDCOIN_CRYPTO_PQSIG_H
 
+#include <span.h>
+
 #include <cstddef>
 #include <vector>
 
-//! TEMPORARY. A thin C++ face over the two vendored post-quantum signature
-//! libraries, enough for unit tests and timing. Nothing in the node calls it,
-//! and it is not the consensus wrapper: it has no algorithm table, takes no
-//! randomness of its own and does not wipe secrets.
+//! EXPERIMENTAL. A thin C++ face over the two vendored post-quantum signature
+//! libraries. It checks lengths and calls the library, and that is all: it has
+//! no algorithm table, takes no randomness of its own, adds no tag to a
+//! message and does not wipe secrets. Those belong to sigscheme.h, which is
+//! built on it. Nothing in the node calls either.
 namespace pqsig {
 
 //! SLH-DSA-SHA2-128s (FIPS 205), from slhdsa-c.
@@ -35,29 +38,36 @@ struct KeyPair
 };
 
 //! Make a key pair from the standard's three seeds, each SLH_DSA_SEED_SIZE bytes.
+//! secret is SLH_DSA_SECRET_KEY_SIZE bytes and pub SLH_DSA_PUBLIC_KEY_SIZE, or
+//! nothing is written.
+bool SlhDsaKeyGen(const unsigned char* sk_seed, const unsigned char* sk_prf, const unsigned char* pk_seed,
+                  Span<unsigned char> secret, Span<unsigned char> pub);
 bool SlhDsaKeyGen(const unsigned char* sk_seed, const unsigned char* sk_prf, const unsigned char* pk_seed, KeyPair& out);
 
 //! Sign as the standard's external function does, with an empty context
 //! string, but with the random value given by the caller: randomizer is
 //! SLH_DSA_RANDOMIZER_SIZE bytes, or nullptr for the standard's deterministic
 //! variant.
-bool SlhDsaSign(const std::vector<unsigned char>& secret, const unsigned char* msg, size_t msg_size,
+bool SlhDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
                 const unsigned char* randomizer, std::vector<unsigned char>& sig);
 
-bool SlhDsaVerify(const std::vector<unsigned char>& pub, const unsigned char* msg, size_t msg_size,
-                  const std::vector<unsigned char>& sig);
+bool SlhDsaVerify(Span<const unsigned char> pub, const unsigned char* msg, size_t msg_size,
+                  Span<const unsigned char> sig);
 
-//! Make a key pair from a seed of ML_DSA_SEED_SIZE bytes.
+//! Make a key pair from a seed of ML_DSA_SEED_SIZE bytes. secret is
+//! ML_DSA_SECRET_KEY_SIZE bytes and pub ML_DSA_PUBLIC_KEY_SIZE, or nothing is
+//! written.
+bool MlDsaKeyGen(const unsigned char* seed, Span<unsigned char> secret, Span<unsigned char> pub);
 bool MlDsaKeyGen(const unsigned char* seed, KeyPair& out);
 
 //! Sign as the standard's external function does with an empty context string.
 //! randomizer is ML_DSA_RANDOMIZER_SIZE bytes; all zero is the standard's
 //! deterministic variant.
-bool MlDsaSign(const std::vector<unsigned char>& secret, const unsigned char* msg, size_t msg_size,
+bool MlDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
                const unsigned char* randomizer, std::vector<unsigned char>& sig);
 
-bool MlDsaVerify(const std::vector<unsigned char>& pub, const unsigned char* msg, size_t msg_size,
-                 const std::vector<unsigned char>& sig);
+bool MlDsaVerify(Span<const unsigned char> pub, const unsigned char* msg, size_t msg_size,
+                 Span<const unsigned char> sig);
 
 } // namespace pqsig
 

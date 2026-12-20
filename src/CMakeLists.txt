@@ -414,6 +414,12 @@ endif()
 
 target_link_libraries(gridcoin_util PUBLIC ${LIBGRIDCOIN_CRYPTO})
 
+# EXPERIMENTAL. The dispatcher over every signature scheme (sigscheme.h), on the
+# key class and the vendored post-quantum libraries. Only the unit tests link it
+# so far, which is why it is a library of its own and not part of gridcoin_util.
+add_library(gridcoin_sigscheme STATIC sigscheme.cpp)
+target_link_libraries(gridcoin_sigscheme PUBLIC gridcoin_util PRIVATE gridcoin_crypto_pq)
+
 # The Unix socket client for the stake-only autounlock helper (Linux service units).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(gridcoin_util PRIVATE wallet/autounlock_socket.cpp)
