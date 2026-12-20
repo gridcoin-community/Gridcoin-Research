@@ -695,16 +695,27 @@ __bam_vrfy_inp(dbp, vdp, h, pgno, nentriesp, flags)
 		}
 
 		/*
+		 * Mark the end only where pagelayout has an entry for it.
+		 * __db_vrfy_inpitem checks the item's length against the
+		 * page size, which leaves out the item's header and its
+		 * alignment, so the end of an item on a damaged page can
+		 * be past the last of the pgsize entries.  The loop below
+		 * reads no further than that, so it never saw such an
+		 * end.  An onpage duplicate key is the same item, with
+		 * the same end.
+		 *
 		 * If this is an onpage duplicate key we've seen before,
 		 * the end had better coincide too.
 		 */
-		if (isdupitem && pagelayout[endoff] != VRFY_ITEM_END) {
-			EPRINT((env, DB_STR_A("1052",
-			    "Page %lu: duplicated item %lu",
-			    "%lu %lu"), (u_long)pgno, (u_long)i));
-			isbad = 1;
-		} else if (pagelayout[endoff] == VRFY_ITEM_NOTSET)
-			pagelayout[endoff] = VRFY_ITEM_END;
+		if (endoff < dbp->pgsize) {
+			if (isdupitem && pagelayout[endoff] != VRFY_ITEM_END) {
+				EPRINT((env, DB_STR_A("1052",
+				    "Page %lu: duplicated item %lu",
+				    "%lu %lu"), (u_long)pgno, (u_long)i));
+				isbad = 1;
+			} else if (pagelayout[endoff] == VRFY_ITEM_NOTSET)
+				pagelayout[endoff] = VRFY_ITEM_END;
+		}
 		isdupitem = 0;
 
 		/*
