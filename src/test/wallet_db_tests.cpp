@@ -14,6 +14,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -205,6 +208,93 @@ BOOST_AUTO_TEST_CASE(salvage_writes_every_record_of_a_large_wallet)
     BOOST_CHECK_EQUAL(counts["name"], names);
     BOOST_CHECK_EQUAL(counts.size(), 2U);
 
+    env.Close();
+}
+
+// The verify that every start runs on the wallet file marks where each item of a btree page
+// begins and ends, in a table with one entry for each byte of the page. It checks an item's
+// length against the page size, which leaves out the item's header and its alignment, and it
+// marked the end at the item's whole size. So the end of an item whose data runs to the end of
+// the page, which only a damaged file has, was marked a few entries past the table. Here the
+// length of an item is set so, in the file. Such a page passed the verify, and passes it still.
+// With the old mark, a plain run aborted in glibc's free of the table ("free(): invalid next
+// size"), and Valgrind (memcheck), which the CI Valgrind job runs this suite under, reports the
+// write. Production change that would fail this: the end mark in __bam_vrfy_inp
+// (src/bdb53/src/btree/bt_verify.c) without its bound.
+BOOST_AUTO_TEST_CASE(verify_marks_no_item_end_past_its_page_table)
+{
+    ScratchDataDir datadir;
+    const std::string file = "wallet.dat";
+    const std::string marker = "the item whose data is made to run to the end of its page";
+
+    {
+        CDBEnv env;
+        BOOST_REQUIRE(env.Open(GetDataDir()));
+        Db db(&env.dbenv, 0);
+        BOOST_REQUIRE_EQUAL(db.open(nullptr, file.c_str(), "main", DB_BTREE, DB_CREATE | DB_AUTO_COMMIT, 0), 0);
+        std::string key = marker;
+        std::string value = "value";
+        Dbt k(key.data(), key.size());
+        Dbt v(value.data(), value.size());
+        BOOST_REQUIRE_EQUAL(db.put(nullptr, &k, &v, 0), 0);
+        BOOST_REQUIRE_EQUAL(db.close(0), 0);
+        env.Close();
+    }
+
+    const fs::path path = GetDataDir() / file;
+    std::vector<unsigned char> bytes;
+    {
+        fsbridge::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    // Berkeley DB writes its pages in the byte order of the host.
+    const auto u16_at = [&bytes](size_t at) {
+        uint16_t value;
+        std::memcpy(&value, &bytes[at], sizeof(value));
+        return value;
+    };
+    // The page size is at bytes 20-23 of the metadata page, the first page.
+    uint32_t page_size = 0;
+    BOOST_REQUIRE(bytes.size() >= 24);
+    std::memcpy(&page_size, &bytes[20], sizeof(page_size));
+    BOOST_REQUIRE(page_size >= 512 && bytes.size() % page_size == 0);
+
+    // A btree leaf page (type 5 at byte 25) lists its items' offsets from byte 26, and an item is
+    // its length (bytes 0-1), its type (byte 2, 1 for key or data) and its data. The marker's
+    // item is the first on its page, so it sits at the end of the page in its size: the length,
+    // the header and the alignment to four bytes. Its length is set to that size, so its data
+    // runs to the end of the page and its whole size, as the verify reckons it, past it.
+    size_t set = 0;
+    for (size_t page = page_size; page < bytes.size(); page += page_size) {
+        if (bytes[page + 25] != 5) continue;
+        for (uint16_t i = 0; i < u16_at(page + 20); ++i) {
+            const uint16_t offset = u16_at(page + 26 + 2 * i);
+            if (offset + 3 + marker.size() > page_size) continue;
+            const uint16_t length = u16_at(page + offset);
+            if (bytes[page + offset + 2] != 1 || length != marker.size()
+                || std::memcmp(&bytes[page + offset + 3], marker.data(), marker.size()) != 0) {
+                continue;
+            }
+            const uint16_t size = static_cast<uint16_t>((length + 3 + 3) & ~3U);
+            const uint32_t end = uint32_t{offset} + size;
+            BOOST_REQUIRE_EQUAL(end, page_size);
+            std::memcpy(&bytes[page + offset], &size, sizeof(size));
+            ++set;
+        }
+    }
+    BOOST_REQUIRE_EQUAL(set, 1U);
+    {
+        fsbridge::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        BOOST_REQUIRE(out.good());
+    }
+
+    CDBEnv env;
+    BOOST_REQUIRE(env.Open(GetDataDir()));
+    {
+        Db db(&env.dbenv, 0);
+        BOOST_CHECK_EQUAL(db.verify(file.c_str(), nullptr, nullptr, 0), 0);
+    }
     env.Close();
 }
 
