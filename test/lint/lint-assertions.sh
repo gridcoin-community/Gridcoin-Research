@@ -79,6 +79,8 @@ VENDORED_EXCLUDES=(
     ":(exclude)src/secp256k1/*"
     ":(exclude)src/crc32c/*"
     ":(exclude)src/crypto/ctaes/*"
+    ":(exclude)src/crypto/slhdsa-c/*"
+    ":(exclude)src/crypto/mldsa-native/*"
     ":(exclude)src/ipc/libmultiprocess/*"
 )
 
