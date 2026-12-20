@@ -18,7 +18,9 @@ database environment.
     the aggressive salvage behind the plain one.
   - A wallet file that is not a database stops the start with one message. The
     file is left as it is under its own name, and the next start says the same
-    instead of making a new, empty wallet.
+    instead of making a new, empty wallet. In a new data directory, where no
+    block index has been made yet, the node then exits with status 1, not with
+    a crash at shutdown.
   - A wallet file none of whose key records can be read stops the start with
     one message, on that start and the next, instead of being taken for a new
     wallet. A salvage of it says no key could be recovered, and the start
@@ -26,6 +28,9 @@ database environment.
   - So does an encrypted wallet file whose encrypted key records are all
     erased: no passphrase could unlock it, and a key the start made in it
     would be plain, which the next load would pass over.
+  - A copy that stopped part way through a page is filled out with zeros to
+    a whole page before the reset, and a key record in the part of the page
+    that is there is kept.
 """
 
 import os
@@ -36,13 +41,54 @@ import time
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_greater_than, chain_subdir
-from test_framework.wallet_records import record_counts, records_of
+from test_framework.wallet_records import record_counts, record_type, records_of
 
 
 # What the node logs when it resets the sequence numbers of a wallet file and the file then verifies.
 RESET = "carried the log sequence numbers of another database environment"
 
+# The warning of each start of a wallet that has keys from an HD seed and no HD chain record.
+NO_HD_CHAIN = "holds keys made from an HD seed, but its HD chain record is missing or cannot be read"
+
 PASSPHRASE = "salvage test passphrase"
+
+
+def cut_in_a_page(data):
+    """Where to cut a wallet file so that it ends inside a btree leaf page whose part in front of the cut holds a
+    whole key record, with more of the page behind the cut, and no other copy of that record anywhere in the file.
+    Pages are tried from the end of the file. Returns the byte to cut at, and the record's key and value.
+
+    A page starts with a 26-byte header: the item count at byte 20 and the page type at byte 25 (5 is a btree
+    leaf). An array of item offsets follows it, a key and its value at each pair of places. The items themselves
+    are packed from the end of the page down. Each holds its length in two bytes and its type in one (1 is data in
+    the page, not deleted), then the bytes.
+    """
+    page_size = struct.unpack_from("<I", data, 20)[0]
+    for page in range(len(data) // page_size - 1, 0, -1):
+        start = page * page_size
+        entries = struct.unpack_from("<H", data, start + 20)[0]
+        if data[start + 25] != 5 or entries < 2:
+            continue
+        items = []
+        for i in range(entries):
+            offset = struct.unpack_from("<H", data, start + 26 + 2 * i)[0]
+            length, kind = struct.unpack_from("<HB", data, start + offset)
+            items.append((offset, offset + 3 + length, kind))
+        last_start = max(offset for offset, _, _ in items)
+        found = None
+        for k in range(0, entries - 1, 2):
+            (key_at, key_end, key_kind), (value_at, value_end, value_kind) = items[k], items[k + 1]
+            if key_kind != 1 or value_kind != 1:
+                continue
+            key = data[start + key_at + 3:key_end + start]
+            end = max(key_end, value_end)
+            # The only copy of the record in the file, so that no other page can give it back.
+            if (record_type(key) == "key" and end <= last_start and data.count(key) == 1
+                    and (found is None or end < found[0])):
+                found = (end, key, data[start + value_at + 3:value_end + start])
+        if found:
+            return start + found[0], found[1], found[2]
+    raise AssertionError("no leaf page holds a whole key record in front of other items")
 
 
 class WalletSalvageFileTest(GridcoinTestFramework):
@@ -70,13 +116,16 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         node.stdout.close()
         node.stderr.close()
 
-    def start_until_it_stops(self, i):
+    def start_until_it_stops(self, i, expected_status=None):
         """Start node i and wait for it to stop by itself, and return what it wrote to stderr. A start that fails
-        late in init can answer RPC first, so the wait is for the process, not for an RPC connection."""
+        late in init can answer RPC first, so the wait is for the process, not for an RPC connection. With
+        expected_status, the exit status must be that one: a crash ends the process with a signal instead."""
         node = self.nodes[i]
         node.start()
         node.process.wait(timeout=self.rpc_timeout)
         assert node.process.returncode != 0, "the node started"
+        if expected_status is not None:
+            assert_equal(node.process.returncode, expected_status)
         node.stderr.seek(0)
         stderr = node.stderr.read().decode("utf-8").strip()
 
@@ -148,6 +197,19 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         with open(wallet_file, "rb") as f:
             assert f.read() == garbage, "the wallet file was changed or replaced"
 
+        self.log.info("So does a start in a new data directory, and the node exits without a crash")
+        # The start stops before a block index is made, and the shutdown after it must not open one.
+        kept_dir = chain_dir + ".kept"
+        os.rename(chain_dir, kept_dir)
+        os.mkdir(chain_dir)
+        os.chmod(chain_dir, os.stat(kept_dir).st_mode & 0o7777)
+        shutil.copy2(os.path.join(kept_dir, "wallet.dat"), wallet_file)
+        assert_equal(self.start_until_it_stops(0, expected_status=1), message)
+        with open(wallet_file, "rb") as f:
+            assert f.read() == garbage, "the wallet file was changed or replaced"
+        shutil.rmtree(chain_dir)
+        os.rename(kept_dir, chain_dir)
+
         self.log.info("With the wallet file back, the node starts with its coins")
         shutil.copyfile(good_wallet, wallet_file)
         self.start_node(0)
@@ -209,10 +271,12 @@ class WalletSalvageFileTest(GridcoinTestFramework):
             self.start_node(0)
         node = self.nodes[0]
         assert_greater_than(record_counts(node)["key"], 0)
-        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own.
+        # The start warns that the file was salvaged. A seed on the damaged page adds a warning of its own. So does
+        # the HD chain record, and that warning stands: each later start of this wallet gives it again.
         node.stderr.seek(0)
         warnings = node.stderr.read().decode("utf-8").strip()
         assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
+        standing = "\n".join(line for line in warnings.splitlines() if NO_HD_CHAIN in line)
         self.stop_node(0, expected_stderr=warnings)
 
         self.log.info("A wallet file none of whose key records can be read stops the start with one message")
@@ -223,7 +287,7 @@ class WalletSalvageFileTest(GridcoinTestFramework):
         # Each key record gets the data of the next, so that no private key matches its public key.
         for (key, _), (_, value) in zip(keys, keys[1:] + keys[:1]):
             node.walletrecord("put", key.hex(), value.hex())
-        self.stop_node(0)
+        self.stop_node(0, expected_stderr=standing)
         damaged = ("Gridcoin: wallet.dat is damaged and cannot be loaded. Start with -salvagewallet to recover what can "
                    "be read from it, or restore the wallet from a backup. The debug log says what could not be read.")
         with node.assert_debug_log([f"the wallet file has {len(keys)} key records and none of them can be read"]):
@@ -279,6 +343,37 @@ class WalletSalvageFileTest(GridcoinTestFramework):
 
         self.log.info("The next start says the same")
         node.assert_start_raises_init_error(expected_msg=damaged, match=ErrorMatch.FULL_TEXT)
+
+        self.log.info("A copy that ends inside a page is filled out to a whole page, and keeps the records there")
+        shutil.copyfile(good_wallet, wallet_file)
+        self.start_node(0)
+        node = self.nodes[0]
+        with node.assert_debug_log(["Flushed wallet.dat"], timeout=60):
+            node.keypoolrefill(1200)
+        self.crash_node(0)
+        shutil.rmtree(os.path.join(chain_dir, "database"))
+        with open(wallet_file, "rb") as f:
+            data = f.read()
+        cut, key, value = cut_in_a_page(data)
+        with open(wallet_file, "r+b") as f:
+            f.truncate(cut)
+
+        with node.assert_debug_log(["It is filled out with zeros to a whole page", "Salvage recovered"], timeout=60):
+            self.start_node(0)
+        node = self.nodes[0]
+        assert (key, value) in records_of(node, "key"), "the key record in the part of the page was not kept"
+        # The file as it was is kept as it was cut. The zeros went only into the file that was reset.
+        kept = []
+        for name in os.listdir(chain_dir):
+            if name.endswith(".lsn.bak"):
+                path = os.path.join(chain_dir, name)
+                with open(path, "rb") as f:
+                    kept.append(f.read())
+        assert data[:cut] in kept, "the file as it was is not kept as it was cut"
+        node.stderr.seek(0)
+        warnings = node.stderr.read().decode("utf-8").strip()
+        assert "wallet.dat corrupt, data salvaged!" in warnings, warnings
+        self.stop_node(0, expected_stderr=warnings)
 
 
 if __name__ == "__main__":

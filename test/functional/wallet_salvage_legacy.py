@@ -150,6 +150,8 @@ class WalletSalvageLegacyTest(GridcoinTestFramework):
         self.restart_node(0)
         node = self.nodes[0]
         assert_equal(node.getbalance(), balance)
+        # No key data names a seed, so the wallet that has no HD chain gives no warning for it.
+        assert "HD chain record is missing" not in node.getinfo()["errors"]
         assert node.validateaddress(bad)["ismine"]
         # The pool entry for a key that is not in the wallet names no lost key: no key data does.
         assert "keys_lost" not in node.getwalletinfo()
