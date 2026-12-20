@@ -58,6 +58,8 @@ add_executable(test_gridcoin
     #compilerbug_tests.cpp
     connection_scope_tests.cpp
     crypto_tests.cpp
+    # The vendored post-quantum signature libraries and their SHA-256 redirect.
+    pqsig_tests.cpp
     diagnose_tests.cpp
     fees_tests.cpp
     file_transfer_tests.cpp
@@ -364,6 +366,9 @@ target_link_libraries(test_gridcoin PRIVATE
     ${RUNTIME_LIBS}
     Boost::unit_test_framework
     gridcoin_util
+
+    # The post-quantum signature libraries. Only the tests link them so far.
+    gridcoin_crypto_pq slhdsa_c
 
     # Dependencies of gridcoin_util
     ${LIBBDB_CXX} ${LIBLEVELDB} ${LIBSECP256K1} ${LIBUNIVALUE}
