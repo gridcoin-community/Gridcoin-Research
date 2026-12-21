@@ -7,6 +7,7 @@
 
 #include <span.h>
 #include <support/allocators/secure.h>
+#include <support/allocators/zeroafterfree.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -130,6 +131,11 @@ inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
 //! system allows it.
 using SecretBytes = std::vector<unsigned char, secure_allocator<unsigned char>>;
 
+//! What a signing made, until it is released. Bytes that failed a check, or
+//! were never checked, may be the faulty signature a forger needs. So they are
+//! wiped whenever they are freed, on every path out of a signing.
+using UnreleasedBytes = std::vector<unsigned char, zero_after_free_allocator<unsigned char>>;
+
 //! The lengths an algorithm's tag fixes. A length of zero means the algorithm
 //! has no single length there; CheckPublicKeySize and CheckSignatureSize know
 //! what it permits instead.
@@ -186,12 +192,13 @@ public:
     //! in a row of this algorithm.
     [[nodiscard]] virtual Algorithm GetAlgorithm() const noexcept = 0;
 
-    //! random holds the form's random_size bytes.
+    //! random holds the form's random_size bytes. sig counts only when true is
+    //! returned. The handlers of this file leave it empty otherwise.
     [[nodiscard]] virtual bool Sign(SignedKind kind,
                                     Span<const unsigned char> payload,
                                     Span<const unsigned char> secret,
                                     Span<const unsigned char> random,
-                                    std::vector<unsigned char>& sig) const = 0;
+                                    UnreleasedBytes& sig) const = 0;
 
     [[nodiscard]] virtual bool Verify(SignedKind kind,
                                       Span<const unsigned char> payload,

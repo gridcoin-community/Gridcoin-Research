@@ -5,12 +5,14 @@
 #include <crypto/pqsig.h>
 #include <crypto/sha256.h>
 #include <crypto/slhdsa_sha256.h>
+#include <random.h>
+#include <span.h>
 #include <tinyformat.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 
 #include <boost/test/unit_test.hpp>
 
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -21,7 +23,7 @@ const std::string KNOWN_ANSWER_MESSAGE = "Gridcoin post-quantum known answer";
 
 const unsigned char* MessageData()
 {
-    return reinterpret_cast<const unsigned char*>(KNOWN_ANSWER_MESSAGE.data());
+    return UCharCast(KNOWN_ANSWER_MESSAGE.data());
 }
 
 std::string Sha256Hex(const std::vector<unsigned char>& data)
@@ -30,20 +32,6 @@ std::string Sha256Hex(const std::vector<unsigned char>& data)
     CSHA256().Write(data.data(), data.size()).Finalize(hash);
     return HexStr(hash);
 }
-
-//! A small deterministic generator, so that a failure names a reproducible case.
-struct XorShift64
-{
-    uint64_t state = 0x9E3779B97F4A7C15ULL;
-
-    uint64_t Next()
-    {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        return state;
-    }
-};
 
 //! One SHA-256 block buffer of the vendored library: 32 bytes of state, then the 64-byte block.
 struct BlockBuffer
@@ -56,7 +44,8 @@ struct BlockBuffer
 //! call, so that one wrong bit anywhere shows at the end.
 void CheckBlockFunctionsAgree(const int random_cases, const int chain_length)
 {
-    XorShift64 rng;
+    // Deterministic, so that a failure names a reproducible case.
+    FastRandomContext rng{/* fDeterministic */ true};
     BlockBuffer node, reference;
     int mismatches = 0;
 
@@ -67,7 +56,7 @@ void CheckBlockFunctionsAgree(const int random_cases, const int chain_length)
             std::memset(node.bytes, 0xff, sizeof(node.bytes));
         } else {
             for (size_t offset = 0; offset < sizeof(node.bytes); offset += 8) {
-                const uint64_t word = rng.Next();
+                const uint64_t word = rng.rand64();
                 std::memcpy(node.bytes + offset, &word, 8);
             }
         }
@@ -131,11 +120,6 @@ SlhDsaCase MakeSlhDsaCase(const unsigned char seed_byte)
     return out;
 }
 
-double MillisecondsSince(const std::chrono::steady_clock::time_point start)
-{
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-}
-
 struct SlhDsaTimes
 {
     double keygen_ms = 0;
@@ -154,17 +138,17 @@ SlhDsaTimes TimeSlhDsa(const int rounds)
         pqsig::KeyPair key;
         std::vector<unsigned char> sig;
 
-        auto start = std::chrono::steady_clock::now();
+        int64_t start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::SlhDsaKeyGen(seed, seed, seed, key));
-        times.keygen_ms += MillisecondsSince(start);
+        times.keygen_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::SlhDsaSign(key.secret, MessageData(), KNOWN_ANSWER_MESSAGE.size(), seed, sig));
-        times.sign_ms += MillisecondsSince(start);
+        times.sign_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::SlhDsaVerify(key.pub, MessageData(), KNOWN_ANSWER_MESSAGE.size(), sig));
-        times.verify_ms += MillisecondsSince(start);
+        times.verify_ms += (GetTimeMicros() - start) / 1000.0;
     }
 
     times.keygen_ms /= rounds;
@@ -264,7 +248,7 @@ BOOST_AUTO_TEST_CASE(slhdsa_rejects_what_is_not_the_signature)
     // Another message, and another key.
     std::string other_message = KNOWN_ANSWER_MESSAGE;
     other_message[0] ^= 0x01;
-    BOOST_CHECK(!pqsig::SlhDsaVerify(c.key.pub, reinterpret_cast<const unsigned char*>(other_message.data()), size,
+    BOOST_CHECK(!pqsig::SlhDsaVerify(c.key.pub, UCharCast(other_message.data()), size,
                                      c.sig_randomized));
 
     std::vector<unsigned char> other_key = c.key.pub;
@@ -331,7 +315,7 @@ BOOST_AUTO_TEST_CASE(mldsa_rejects_what_is_not_the_signature)
 
     std::string other_message = KNOWN_ANSWER_MESSAGE;
     other_message[0] ^= 0x01;
-    BOOST_CHECK(!pqsig::MlDsaVerify(key.pub, reinterpret_cast<const unsigned char*>(other_message.data()), size, good));
+    BOOST_CHECK(!pqsig::MlDsaVerify(key.pub, UCharCast(other_message.data()), size, good));
 
     std::vector<unsigned char> other_key = key.pub;
     other_key[0] ^= 0x01;
@@ -342,6 +326,68 @@ BOOST_AUTO_TEST_CASE(mldsa_rejects_what_is_not_the_signature)
 
     std::vector<unsigned char> short_key(key.pub.begin(), key.pub.end() - 1);
     BOOST_CHECK(!pqsig::MlDsaVerify(short_key, MessageData(), size, good));
+}
+
+BOOST_AUTO_TEST_CASE(signing_writes_to_a_span_of_the_right_length_only)
+{
+    SHA256AutoDetect();
+
+    const size_t size = KNOWN_ANSWER_MESSAGE.size();
+
+    // The hash-based scheme, with the randomizer of the case's randomized signature.
+    const SlhDsaCase c = MakeSlhDsaCase(0x01);
+    unsigned char slh_randomizer[pqsig::SLH_DSA_RANDOMIZER_SIZE];
+    std::memset(slh_randomizer, 0x04, sizeof(slh_randomizer));
+
+    std::vector<unsigned char> slh_sig(pqsig::SLH_DSA_SIGNATURE_SIZE, 0xEE);
+    BOOST_REQUIRE(pqsig::SlhDsaSign(c.key.secret, MessageData(), size, slh_randomizer, Span<unsigned char>(slh_sig)));
+    BOOST_CHECK(slh_sig == c.sig_randomized);
+
+    for (const size_t wrong : {pqsig::SLH_DSA_SIGNATURE_SIZE - 1, pqsig::SLH_DSA_SIGNATURE_SIZE + 1}) {
+        std::vector<unsigned char> untouched(wrong, 0xEE);
+        BOOST_CHECK(!pqsig::SlhDsaSign(c.key.secret, MessageData(), size, slh_randomizer, Span<unsigned char>(untouched)));
+        BOOST_CHECK(untouched == std::vector<unsigned char>(wrong, 0xEE));
+    }
+
+    // A secret of the wrong length: a span is not written to, and a vector is
+    // left empty.
+    const std::vector<unsigned char> slh_short_secret(c.key.secret.begin(), c.key.secret.end() - 1);
+    std::vector<unsigned char> slh_untouched(pqsig::SLH_DSA_SIGNATURE_SIZE, 0xEE);
+    BOOST_CHECK(!pqsig::SlhDsaSign(slh_short_secret, MessageData(), size, slh_randomizer, Span<unsigned char>(slh_untouched)));
+    BOOST_CHECK(slh_untouched == std::vector<unsigned char>(pqsig::SLH_DSA_SIGNATURE_SIZE, 0xEE));
+
+    std::vector<unsigned char> emptied(3, 0xEE);
+    BOOST_CHECK(!pqsig::SlhDsaSign(slh_short_secret, MessageData(), size, slh_randomizer, emptied));
+    BOOST_CHECK(emptied.empty());
+
+    // The lattice scheme.
+    unsigned char seed[pqsig::ML_DSA_SEED_SIZE], ml_randomizer[pqsig::ML_DSA_RANDOMIZER_SIZE];
+    std::memset(seed, 0x01, sizeof(seed));
+    std::memset(ml_randomizer, 0x00, sizeof(ml_randomizer));
+
+    pqsig::KeyPair key;
+    std::vector<unsigned char> of_vector;
+    BOOST_REQUIRE(pqsig::MlDsaKeyGen(seed, key));
+    BOOST_REQUIRE(pqsig::MlDsaSign(key.secret, MessageData(), size, ml_randomizer, of_vector));
+
+    std::vector<unsigned char> ml_sig(pqsig::ML_DSA_SIGNATURE_SIZE, 0xEE);
+    BOOST_REQUIRE(pqsig::MlDsaSign(key.secret, MessageData(), size, ml_randomizer, Span<unsigned char>(ml_sig)));
+    BOOST_CHECK(ml_sig == of_vector);
+
+    for (const size_t wrong : {pqsig::ML_DSA_SIGNATURE_SIZE - 1, pqsig::ML_DSA_SIGNATURE_SIZE + 1}) {
+        std::vector<unsigned char> untouched(wrong, 0xEE);
+        BOOST_CHECK(!pqsig::MlDsaSign(key.secret, MessageData(), size, ml_randomizer, Span<unsigned char>(untouched)));
+        BOOST_CHECK(untouched == std::vector<unsigned char>(wrong, 0xEE));
+    }
+
+    const std::vector<unsigned char> ml_short_secret(key.secret.begin(), key.secret.end() - 1);
+    std::vector<unsigned char> ml_untouched(pqsig::ML_DSA_SIGNATURE_SIZE, 0xEE);
+    BOOST_CHECK(!pqsig::MlDsaSign(ml_short_secret, MessageData(), size, ml_randomizer, Span<unsigned char>(ml_untouched)));
+    BOOST_CHECK(ml_untouched == std::vector<unsigned char>(pqsig::ML_DSA_SIGNATURE_SIZE, 0xEE));
+
+    emptied.assign(3, 0xEE);
+    BOOST_CHECK(!pqsig::MlDsaSign(ml_short_secret, MessageData(), size, ml_randomizer, emptied));
+    BOOST_CHECK(emptied.empty());
 }
 
 // Timing, not a check. Off by default; run it by name with messages shown:
@@ -378,17 +424,17 @@ BOOST_AUTO_TEST_CASE(timing, *boost::unit_test::disabled())
         pqsig::KeyPair key;
         std::vector<unsigned char> sig;
 
-        auto start = std::chrono::steady_clock::now();
+        int64_t start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::MlDsaKeyGen(seed, key));
-        keygen_ms += MillisecondsSince(start);
+        keygen_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::MlDsaSign(key.secret, MessageData(), KNOWN_ANSWER_MESSAGE.size(), seed, sig));
-        sign_ms += MillisecondsSince(start);
+        sign_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(pqsig::MlDsaVerify(key.pub, MessageData(), KNOWN_ANSWER_MESSAGE.size(), sig));
-        verify_ms += MillisecondsSince(start);
+        verify_ms += (GetTimeMicros() - start) / 1000.0;
     }
 
     BOOST_TEST_MESSAGE("ML-DSA-44, one thread, mean of " << ml_rounds << " rounds (the library's portable C)");

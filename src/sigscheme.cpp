@@ -49,12 +49,6 @@ constexpr bool EveryKindIsListed() noexcept
 
 static_assert(EveryKindIsListed(), "ALL_SIGNED_KINDS names every kind once, in the enum's order");
 
-template <size_t N>
-Span<const unsigned char> WithTerminator(const char (&name)[N]) noexcept
-{
-    return {reinterpret_cast<const unsigned char*>(name), N};
-}
-
 //! The bytes a post-quantum handler signs, or nothing for a kind with no tag.
 std::optional<std::vector<unsigned char>> TaggedMessage(const SignedKind kind, const Span<const unsigned char> payload)
 {
@@ -135,8 +129,10 @@ public:
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
-              std::vector<unsigned char>& sig) const override
+              UnreleasedBytes& sig) const override
     {
+        sig.clear();
+
         if (payload.size() != ECDSA_DIGEST_SIZE || !random.empty()) {
             return false;
         }
@@ -151,7 +147,23 @@ public:
         uint256 digest;
         std::memcpy(digest.begin(), payload.data(), ECDSA_DIGEST_SIZE);
 
-        return key.Sign(digest, sig);
+        // The key class takes a plain vector. This handler wipes its own copy.
+        // Room is made in sig first, so that copying the bytes cannot fail and
+        // leave them unwiped.
+        sig.reserve(CPubKey::SIGNATURE_SIZE);
+
+        std::vector<unsigned char> made;
+        const bool ok = key.Sign(digest, made);
+
+        if (ok) {
+            sig.assign(made.begin(), made.end());
+        }
+
+        if (!made.empty()) {
+            memory_cleanse(made.data(), made.size());
+        }
+
+        return ok;
     }
 
     bool Verify(SignedKind,
@@ -168,7 +180,16 @@ public:
         uint256 digest;
         std::memcpy(digest.begin(), payload.data(), ECDSA_DIGEST_SIZE);
 
-        return pubkey.Verify(digest, std::vector<unsigned char>(sig.begin(), sig.end()));
+        // The key class takes a plain vector. The signature may not be released
+        // yet, so this handler wipes its copy.
+        std::vector<unsigned char> copy(sig.begin(), sig.end());
+        const bool ok = pubkey.Verify(digest, copy);
+
+        if (!copy.empty()) {
+            memory_cleanse(copy.data(), copy.size());
+        }
+
+        return ok;
     }
 };
 
@@ -181,8 +202,10 @@ public:
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
-              std::vector<unsigned char>& sig) const override
+              UnreleasedBytes& sig) const override
     {
+        sig.clear();
+
         if (random.size() != pqsig::SLH_DSA_RANDOMIZER_SIZE) {
             return false;
         }
@@ -193,7 +216,14 @@ public:
             return false;
         }
 
-        return pqsig::SlhDsaSign(secret, message->data(), message->size(), random.data(), sig);
+        sig.assign(pqsig::SLH_DSA_SIGNATURE_SIZE, 0);
+
+        if (!pqsig::SlhDsaSign(secret, message->data(), message->size(), random.data(), Span<unsigned char>(sig))) {
+            sig.clear();
+            return false;
+        }
+
+        return true;
     }
 
     bool Verify(SignedKind kind,
@@ -220,8 +250,10 @@ public:
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
-              std::vector<unsigned char>& sig) const override
+              UnreleasedBytes& sig) const override
     {
+        sig.clear();
+
         if (random.size() != pqsig::ML_DSA_RANDOMIZER_SIZE) {
             return false;
         }
@@ -232,7 +264,14 @@ public:
             return false;
         }
 
-        return pqsig::MlDsaSign(secret, message->data(), message->size(), random.data(), sig);
+        sig.assign(pqsig::ML_DSA_SIGNATURE_SIZE, 0);
+
+        if (!pqsig::MlDsaSign(secret, message->data(), message->size(), random.data(), Span<unsigned char>(sig))) {
+            sig.clear();
+            return false;
+        }
+
+        return true;
     }
 
     bool Verify(SignedKind kind,
@@ -250,25 +289,6 @@ public:
     }
 };
 
-//! What a signing made, until it is released. Bytes that failed a check, or
-//! were never checked, may be the faulty signature a forger needs. So whatever
-//! is still here when this goes is wiped, on every path out of Sign.
-struct Output
-{
-    std::vector<unsigned char> bytes;
-
-    Output() = default;
-    Output(const Output&) = delete;
-    Output& operator=(const Output&) = delete;
-
-    ~Output()
-    {
-        if (!bytes.empty()) {
-            memory_cleanse(bytes.data(), bytes.size());
-        }
-    }
-};
-
 //! One of the guard's two computations, with its own copy of every input and
 //! its own output. The copies are made by the constructor, on the calling
 //! thread, before either worker starts.
@@ -277,7 +297,7 @@ struct Worker
     const std::vector<unsigned char> payload;
     SecretBytes secret;
     SecretBytes random;
-    Output output;
+    UnreleasedBytes output;
     bool ok = false;
 
     Worker(const Span<const unsigned char> payload_in, const SecretBytes& secret_in, const SecretBytes& random_in)
@@ -290,7 +310,7 @@ struct Worker
     void Run(const IHandler& handler, const SignedKind kind) noexcept
     {
         try {
-            ok = handler.Sign(kind, payload, secret, random, output.bytes);
+            ok = handler.Sign(kind, payload, secret, random, output);
         } catch (...) {
             ok = false;
         }
@@ -358,11 +378,11 @@ std::optional<Algorithm> AlgorithmFromTag(const uint8_t tag) noexcept
 Span<const unsigned char> TagBytes(const SignedKind kind) noexcept
 {
     switch (kind) {
-        case SignedKind::TRANSACTION:      return WithTerminator(TAG_TRANSACTION);
-        case SignedKind::BALANCE_CLAIM:    return WithTerminator(TAG_BALANCE_CLAIM);
-        case SignedKind::SIGNED_MESSAGE:   return WithTerminator(TAG_SIGNED_MESSAGE);
-        case SignedKind::SCRAPER_MANIFEST: return WithTerminator(TAG_SCRAPER_MANIFEST);
-        case SignedKind::BLOCK:            return WithTerminator(TAG_BLOCK);
+        case SignedKind::TRANSACTION:      return MakeUCharSpan(TAG_TRANSACTION);
+        case SignedKind::BALANCE_CLAIM:    return MakeUCharSpan(TAG_BALANCE_CLAIM);
+        case SignedKind::SIGNED_MESSAGE:   return MakeUCharSpan(TAG_SIGNED_MESSAGE);
+        case SignedKind::SCRAPER_MANIFEST: return MakeUCharSpan(TAG_SCRAPER_MANIFEST);
+        case SignedKind::BLOCK:            return MakeUCharSpan(TAG_BLOCK);
     }
 
     return {};
@@ -582,7 +602,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
         GetStrongRandBytes(random);
     }
 
-    Output result;
+    UnreleasedBytes result;
 
     if (form.guarded_signing) {
         Worker first(payload, secret, random);
@@ -600,12 +620,12 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
         }
 
         // Different bytes mean a fault in one computation.
-        if (first.output.bytes != second.output.bytes) {
+        if (first.output != second.output) {
             return SignResult::WORKERS_DISAGREE;
         }
 
-        result.bytes.swap(first.output.bytes);
-    } else if (!row->handler->Sign(kind, payload, secret, random, result.bytes)) {
+        result.swap(first.output);
+    } else if (!row->handler->Sign(kind, payload, secret, random, result)) {
         return SignResult::SIGN_FAILED;
     }
 
@@ -613,13 +633,13 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
     // neither of which a worker touched. The design asks this of the
     // hash-based scheme. Doing it for the other two as well is this code's own
     // choice.
-    if (!CheckSignatureSize(algorithm, result.bytes.size())
-        || !row->handler->Verify(kind, payload, held_public_key, result.bytes)) {
+    if (!CheckSignatureSize(algorithm, result.size())
+        || !row->handler->Verify(kind, payload, held_public_key, result)) {
         return SignResult::DOES_NOT_VERIFY;
     }
 
-    // sig is empty, so the swap leaves nothing behind to wipe.
-    sig.swap(result.bytes);
+    // Released: the caller's copy is plain bytes. This one is wiped when it goes.
+    sig.assign(result.begin(), result.end());
 
     return SignResult::OK;
 }

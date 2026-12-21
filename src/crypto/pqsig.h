@@ -47,7 +47,10 @@ bool SlhDsaKeyGen(const unsigned char* sk_seed, const unsigned char* sk_prf, con
 //! Sign as the standard's external function does, with an empty context
 //! string, but with the random value given by the caller: randomizer is
 //! SLH_DSA_RANDOMIZER_SIZE bytes, or nullptr for the standard's deterministic
-//! variant.
+//! variant. A span for sig that is not SLH_DSA_SIGNATURE_SIZE bytes is refused
+//! and not written to. A vector is left empty unless a signature was made.
+bool SlhDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
+                const unsigned char* randomizer, Span<unsigned char> sig);
 bool SlhDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
                 const unsigned char* randomizer, std::vector<unsigned char>& sig);
 
@@ -62,7 +65,11 @@ bool MlDsaKeyGen(const unsigned char* seed, KeyPair& out);
 
 //! Sign as the standard's external function does with an empty context string.
 //! randomizer is ML_DSA_RANDOMIZER_SIZE bytes; all zero is the standard's
-//! deterministic variant.
+//! deterministic variant. A span for sig that is not ML_DSA_SIGNATURE_SIZE
+//! bytes is refused and not written to. A vector is left empty unless a
+//! signature was made.
+bool MlDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
+               const unsigned char* randomizer, Span<unsigned char> sig);
 bool MlDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
                const unsigned char* randomizer, std::vector<unsigned char>& sig);
 

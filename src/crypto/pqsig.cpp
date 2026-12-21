@@ -50,17 +50,29 @@ bool SlhDsaKeyGen(const unsigned char* sk_seed, const unsigned char* sk_prf, con
 }
 
 bool SlhDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
-                const unsigned char* randomizer, std::vector<unsigned char>& sig)
+                const unsigned char* randomizer, Span<unsigned char> sig)
 {
     const slh_param_t* const prm = &slh_dsa_sha2_128s;
 
-    if (secret.size() != SLH_DSA_SECRET_KEY_SIZE || slh_sig_sz(prm) != SLH_DSA_SIGNATURE_SIZE) {
+    if (secret.size() != SLH_DSA_SECRET_KEY_SIZE || sig.size() != SLH_DSA_SIGNATURE_SIZE
+        || slh_sig_sz(prm) != SLH_DSA_SIGNATURE_SIZE) {
         return false;
     }
 
+    return slh_sign(sig.data(), msg, msg_size, nullptr, 0, secret.data(), randomizer, prm) == SLH_DSA_SIGNATURE_SIZE;
+}
+
+bool SlhDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
+                const unsigned char* randomizer, std::vector<unsigned char>& sig)
+{
     sig.assign(SLH_DSA_SIGNATURE_SIZE, 0);
 
-    return slh_sign(sig.data(), msg, msg_size, nullptr, 0, secret.data(), randomizer, prm) == SLH_DSA_SIGNATURE_SIZE;
+    if (!SlhDsaSign(secret, msg, msg_size, randomizer, Span<unsigned char>(sig))) {
+        sig.clear();
+        return false;
+    }
+
+    return true;
 }
 
 bool SlhDsaVerify(Span<const unsigned char> pub, const unsigned char* msg, size_t msg_size,
@@ -92,16 +104,27 @@ bool MlDsaKeyGen(const unsigned char* seed, KeyPair& out)
 }
 
 bool MlDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
-               const unsigned char* randomizer, std::vector<unsigned char>& sig)
+               const unsigned char* randomizer, Span<unsigned char> sig)
 {
-    if (secret.size() != ML_DSA_SECRET_KEY_SIZE) {
+    if (secret.size() != ML_DSA_SECRET_KEY_SIZE || sig.size() != ML_DSA_SIGNATURE_SIZE) {
         return false;
     }
 
-    sig.assign(ML_DSA_SIGNATURE_SIZE, 0);
-
     return mldsa_signature_internal(sig.data(), msg, msg_size, ML_DSA_EMPTY_CONTEXT_PREFIX,
                                     sizeof(ML_DSA_EMPTY_CONTEXT_PREFIX), randomizer, secret.data(), 0) == 0;
+}
+
+bool MlDsaSign(Span<const unsigned char> secret, const unsigned char* msg, size_t msg_size,
+               const unsigned char* randomizer, std::vector<unsigned char>& sig)
+{
+    sig.assign(ML_DSA_SIGNATURE_SIZE, 0);
+
+    if (!MlDsaSign(secret, msg, msg_size, randomizer, Span<unsigned char>(sig))) {
+        sig.clear();
+        return false;
+    }
+
+    return true;
 }
 
 bool MlDsaVerify(Span<const unsigned char> pub, const unsigned char* msg, size_t msg_size,

@@ -8,9 +8,11 @@
 #include <crypto/sha256.h>
 #include <key.h>
 #include <pubkey.h>
+#include <sync.h>
 #include <tinyformat.h>
 #include <uint256.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -22,7 +24,6 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <set>
@@ -39,6 +40,7 @@ using sigscheme::RoleSet;
 using sigscheme::SecretBytes;
 using sigscheme::SignedKind;
 using sigscheme::SignResult;
+using sigscheme::UnreleasedBytes;
 
 namespace {
 std::vector<unsigned char> Bytes(const std::string& text)
@@ -51,9 +53,11 @@ std::vector<unsigned char> Filled(const size_t size, const unsigned char value)
     return std::vector<unsigned char>(size, value);
 }
 
-std::vector<unsigned char> Plain(const SecretBytes& secret)
+//! The same bytes in a plain vector, to compare with one.
+template <typename Allocator>
+std::vector<unsigned char> Plain(const std::vector<unsigned char, Allocator>& bytes)
 {
-    return std::vector<unsigned char>(secret.begin(), secret.end());
+    return std::vector<unsigned char>(bytes.begin(), bytes.end());
 }
 
 //! The seed 0x01.., 0x02.., 0x03.. of the known answer in pqsig_tests.
@@ -138,7 +142,7 @@ struct VerifyCall
 //! Called by a fake handler's Sign after it has filled sig, with the number of
 //! the call, from 1. It may change sig, return false or throw, as a faulty or
 //! failing computation would.
-using SignHook = std::function<bool(size_t call_number, std::vector<unsigned char>& sig)>;
+using SignHook = std::function<bool(size_t call_number, UnreleasedBytes& sig)>;
 
 //! A handler that does no arithmetic. Its signature is a run of one byte, and
 //! it accepts a signature that ends in that byte.
@@ -161,11 +165,11 @@ public:
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
-              std::vector<unsigned char>& sig) const override
+              UnreleasedBytes& sig) const override
     {
         size_t call_number;
         {
-            std::lock_guard<std::mutex> lock(m_mutex);
+            LOCK(m_mutex);
             m_sign_calls.push_back({std::this_thread::get_id(),
                                     kind,
                                     reinterpret_cast<uintptr_t>(payload.data()),
@@ -187,7 +191,7 @@ public:
                 Span<const unsigned char> pub,
                 Span<const unsigned char> sig) const override
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        LOCK(m_mutex);
         m_verify_calls.push_back({kind, {payload.begin(), payload.end()}, {pub.begin(), pub.end()}, {sig.begin(), sig.end()}});
 
         return m_verifies && !sig.empty() && sig[sig.size() - 1] == m_id;
@@ -195,13 +199,13 @@ public:
 
     std::vector<SignCall> SignCalls() const
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        LOCK(m_mutex);
         return m_sign_calls;
     }
 
     std::vector<VerifyCall> VerifyCalls() const
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        LOCK(m_mutex);
         return m_verify_calls;
     }
 
@@ -211,15 +215,10 @@ private:
     const size_t m_signature_size;
     const SignHook m_hook;
     const bool m_verifies;
-    mutable std::mutex m_mutex;
-    mutable std::vector<SignCall> m_sign_calls;
-    mutable std::vector<VerifyCall> m_verify_calls;
+    mutable Mutex m_mutex;
+    mutable std::vector<SignCall> m_sign_calls GUARDED_BY(m_mutex);
+    mutable std::vector<VerifyCall> m_verify_calls GUARDED_BY(m_mutex);
 };
-
-double MillisecondsSince(const std::chrono::steady_clock::time_point start)
-{
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-}
 
 const std::vector<unsigned char> PAYLOAD = Bytes("Gridcoin signature scheme dispatcher");
 
@@ -288,7 +287,7 @@ BOOST_AUTO_TEST_CASE(a_kind_that_names_nothing_is_refused)
     for (const SignedKind kind : {NO_KIND, NO_KIND_FAR}) {
         BOOST_CHECK(!handler.Verify(kind, PAYLOAD, pub, bare));
 
-        std::vector<unsigned char> unused;
+        UnreleasedBytes unused(3, 0xEE);
         BOOST_CHECK(!handler.Sign(kind, PAYLOAD, secret, random, unused));
         BOOST_CHECK(unused.empty());
     }
@@ -779,6 +778,26 @@ BOOST_AUTO_TEST_CASE(ecdsa_is_the_key_class_unchanged)
     BOOST_CHECK(sign(payload, SecretBytes(32, 0x00), pub, unused) == SignResult::SIGN_FAILED);
     BOOST_CHECK(sign(payload, SecretBytes(32, 0xFF), pub, unused) == SignResult::SIGN_FAILED);
     BOOST_CHECK(unused.empty());
+
+    // The handler asked directly: what its output held before is gone
+    // whenever nothing is signed.
+    const sigscheme::IHandler& handler = sigscheme::EcdsaSecp256k1Handler();
+
+    UnreleasedBytes of_handler(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, longer, secret, {}, of_handler));
+    BOOST_CHECK(of_handler.empty());
+
+    of_handler.assign(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, payload, secret, Filled(1, 0x04), of_handler));
+    BOOST_CHECK(of_handler.empty());
+
+    of_handler.assign(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, payload, SecretBytes(32, 0x00), {}, of_handler));
+    BOOST_CHECK(of_handler.empty());
+
+    of_handler.assign(3, 0xEE);
+    BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, payload, secret, {}, of_handler));
+    BOOST_CHECK(Plain(of_handler) == sig);
 }
 
 BOOST_AUTO_TEST_CASE(slhdsa_signs_the_tag_then_the_payload)
@@ -801,12 +820,13 @@ BOOST_AUTO_TEST_CASE(slhdsa_signs_the_tag_then_the_payload)
 
     // The handler's signature is the standard's own signature, with an empty
     // context string, over the tag followed by the payload.
-    std::vector<unsigned char> sig, of_library_sig;
+    UnreleasedBytes sig;
+    std::vector<unsigned char> of_library_sig;
     BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, random, sig));
 
     const std::vector<unsigned char> message = Tagged(SignedKind::TRANSACTION, PAYLOAD);
     BOOST_REQUIRE(pqsig::SlhDsaSign(of_library.secret, message.data(), message.size(), random.data(), of_library_sig));
-    BOOST_CHECK(sig == of_library_sig);
+    BOOST_CHECK(Plain(sig) == of_library_sig);
     BOOST_CHECK(pqsig::SlhDsaVerify(pub, message.data(), message.size(), sig));
 
     BOOST_CHECK(handler.Verify(SignedKind::TRANSACTION, PAYLOAD, pub, sig));
@@ -821,14 +841,27 @@ BOOST_AUTO_TEST_CASE(slhdsa_signs_the_tag_then_the_payload)
 
     BOOST_CHECK(!handler.Verify(NO_KIND, message, pub, sig));
 
-    // A random value of the wrong length is refused.
-    std::vector<unsigned char> unused;
+    // A random value of the wrong length is refused. What the output held
+    // before is gone whenever nothing is signed.
+    UnreleasedBytes unused(3, 0xEE);
     BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, Filled(15, 0x04), unused));
+    BOOST_CHECK(unused.empty());
+
+    unused.assign(3, 0xEE);
     BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, {}, unused));
+    BOOST_CHECK(unused.empty());
+
+    unused.assign(3, 0xEE);
     BOOST_CHECK(!handler.Sign(NO_KIND, PAYLOAD, secret, random, unused));
+    BOOST_CHECK(unused.empty());
+
+    // A secret of the wrong length signs nothing.
+    unused.assign(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
+    BOOST_CHECK(unused.empty());
 
     // A payload of no bytes is a payload: the tag alone is signed.
-    std::vector<unsigned char> of_nothing;
+    UnreleasedBytes of_nothing;
     BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, {}, secret, random, of_nothing));
     BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, {}, pub, of_nothing));
     BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, {}, pub, of_nothing));
@@ -855,12 +888,13 @@ BOOST_AUTO_TEST_CASE(mldsa_signs_the_tag_then_the_payload)
     BOOST_CHECK(pub == of_library.pub);
     BOOST_CHECK(Plain(secret) == of_library.secret);
 
-    std::vector<unsigned char> sig, of_library_sig;
+    UnreleasedBytes sig;
+    std::vector<unsigned char> of_library_sig;
     BOOST_REQUIRE(handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, random, sig));
 
     const std::vector<unsigned char> message = Tagged(SignedKind::BLOCK, PAYLOAD);
     BOOST_REQUIRE(pqsig::MlDsaSign(of_library.secret, message.data(), message.size(), random.data(), of_library_sig));
-    BOOST_CHECK(sig == of_library_sig);
+    BOOST_CHECK(Plain(sig) == of_library_sig);
     BOOST_CHECK(pqsig::MlDsaVerify(pub, message.data(), message.size(), sig));
 
     BOOST_CHECK(handler.Verify(SignedKind::BLOCK, PAYLOAD, pub, sig));
@@ -873,11 +907,19 @@ BOOST_AUTO_TEST_CASE(mldsa_signs_the_tag_then_the_payload)
 
     BOOST_CHECK(!handler.Verify(NO_KIND, message, pub, sig));
 
-    std::vector<unsigned char> unused;
+    UnreleasedBytes unused(3, 0xEE);
     BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, Filled(31, 0x04), unused));
-    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, Filled(33, 0x04), unused));
+    BOOST_CHECK(unused.empty());
 
-    std::vector<unsigned char> of_nothing;
+    unused.assign(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, Filled(33, 0x04), unused));
+    BOOST_CHECK(unused.empty());
+
+    unused.assign(3, 0xEE);
+    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
+    BOOST_CHECK(unused.empty());
+
+    UnreleasedBytes of_nothing;
     BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, {}, secret, random, of_nothing));
     BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, {}, pub, of_nothing));
     BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, {}, pub, of_nothing));
@@ -1011,13 +1053,13 @@ BOOST_AUTO_TEST_CASE(the_guard_runs_its_workers_at_the_same_time)
     // all, where the two do run one after the other.)
     std::atomic<int> inside{0};
 
-    const SignHook wait_for_the_other = [&inside](size_t, std::vector<unsigned char>&) {
+    const SignHook wait_for_the_other = [&inside](size_t, UnreleasedBytes&) {
         ++inside;
 
-        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const int64_t give_up = GetTimeMillis() + 20 * 1000;
 
-        while (inside.load() < 2 && std::chrono::steady_clock::now() < give_up) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (inside.load() < 2 && GetTimeMillis() < give_up) {
+            UninterruptibleSleep(std::chrono::milliseconds{1});
         }
 
         return inside.load() >= 2;
@@ -1041,11 +1083,11 @@ BOOST_AUTO_TEST_CASE(the_guard_releases_nothing_when_the_workers_disagree)
     // middle, at the end, or one byte fewer or more. Which worker makes the
     // first call does not matter.
     const std::vector<SignHook> faults = {
-        [](size_t call, std::vector<unsigned char>& sig) { if (call == 1) { sig[0] ^= 1; } return true; },
-        [size](size_t call, std::vector<unsigned char>& sig) { if (call == 2) { sig[size / 2] ^= 0x80; } return true; },
-        [size](size_t call, std::vector<unsigned char>& sig) { if (call == 1) { sig[size - 1] ^= 1; } return true; },
-        [](size_t call, std::vector<unsigned char>& sig) { if (call == 2) { sig.pop_back(); } return true; },
-        [](size_t call, std::vector<unsigned char>& sig) { if (call == 1) { sig.push_back(0xA1); } return true; },
+        [](size_t call, UnreleasedBytes& sig) { if (call == 1) { sig[0] ^= 1; } return true; },
+        [size](size_t call, UnreleasedBytes& sig) { if (call == 2) { sig[size / 2] ^= 0x80; } return true; },
+        [size](size_t call, UnreleasedBytes& sig) { if (call == 1) { sig[size - 1] ^= 1; } return true; },
+        [](size_t call, UnreleasedBytes& sig) { if (call == 2) { sig.pop_back(); } return true; },
+        [](size_t call, UnreleasedBytes& sig) { if (call == 1) { sig.push_back(0xA1); } return true; },
     };
 
     for (size_t i = 0; i < faults.size(); ++i) {
@@ -1072,16 +1114,16 @@ BOOST_AUTO_TEST_CASE(the_guard_releases_nothing_when_a_worker_fails)
     // Both computations fail, only one fails, or one throws. The other's
     // output, good or not, is not released and not verified.
     const std::vector<SignHook> failures = {
-        [](size_t, std::vector<unsigned char>&) { return false; },
-        [](size_t call, std::vector<unsigned char>&) { return call != 1; },
-        [](size_t call, std::vector<unsigned char>&) { return call != 2; },
-        [](size_t call, std::vector<unsigned char>&) -> bool {
+        [](size_t, UnreleasedBytes&) { return false; },
+        [](size_t call, UnreleasedBytes&) { return call != 1; },
+        [](size_t call, UnreleasedBytes&) { return call != 2; },
+        [](size_t call, UnreleasedBytes&) -> bool {
             if (call == 1) {
                 throw std::runtime_error("a worker's computation threw");
             }
             return true;
         },
-        [](size_t, std::vector<unsigned char>&) -> bool { throw std::bad_alloc(); },
+        [](size_t, UnreleasedBytes&) -> bool { throw std::bad_alloc(); },
     };
 
     for (size_t i = 0; i < failures.size(); ++i) {
@@ -1170,7 +1212,7 @@ BOOST_AUTO_TEST_CASE(a_scheme_without_the_guard_signs_once)
 
     // A handler that fails, and a signature that does not verify.
     const FakeHandler failing(Algorithm::ML_DSA_44, 0xA1, ML_FORM.signature_size,
-                              [](size_t, std::vector<unsigned char>&) { return false; });
+                              [](size_t, UnreleasedBytes&) { return false; });
     const Dispatcher failing_dispatcher = MakeDispatcher({{Algorithm::ML_DSA_44, 0, Role::STAKE, &failing}});
 
     sig = Filled(3, 0xEE);
@@ -1234,21 +1276,22 @@ BOOST_AUTO_TEST_CASE(timing, *boost::unit_test::disabled())
     double one_ms = 0, guarded_ms = 0, verify_ms = 0;
 
     for (int i = 0; i < rounds; ++i) {
+        UnreleasedBytes one;
         std::vector<unsigned char> sig;
 
-        auto start = std::chrono::steady_clock::now();
-        BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, random, sig));
-        one_ms += MillisecondsSince(start);
+        int64_t start = GetTimeMicros();
+        BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, random, one));
+        one_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(dispatcher.Sign(Algorithm::SLH_DSA_SHA2_128S, Role::OWN, 0, SignedKind::TRANSACTION, PAYLOAD, secret,
                                       pub, sig)
                       == SignResult::OK);
-        guarded_ms += MillisecondsSince(start);
+        guarded_ms += (GetTimeMicros() - start) / 1000.0;
 
-        start = std::chrono::steady_clock::now();
+        start = GetTimeMicros();
         BOOST_REQUIRE(dispatcher.Verify(Algorithm::SLH_DSA_SHA2_128S, Role::OWN, 0, SignedKind::TRANSACTION, PAYLOAD, pub, sig));
-        verify_ms += MillisecondsSince(start);
+        verify_ms += (GetTimeMicros() - start) / 1000.0;
     }
 
     BOOST_TEST_MESSAGE("SLH-DSA-SHA2-128s through the dispatcher, mean of " << rounds << " rounds");
