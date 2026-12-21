@@ -736,8 +736,8 @@ BOOST_AUTO_TEST_CASE(ecdsa_is_the_key_class_unchanged)
 
     // What is signed is a 32-byte digest and nothing else. The signed digest
     // with a byte after it, or with its last byte gone, is not the digest.
-    std::vector<unsigned char> longer = payload;
-    longer.push_back(0);
+    std::vector<unsigned char> longer(payload.size() + 1, 0);
+    std::copy(payload.begin(), payload.end(), longer.begin());
     const std::vector<unsigned char> shorter(payload.begin(), payload.end() - 1);
 
     BOOST_CHECK(!verify(longer, pub, sig));
