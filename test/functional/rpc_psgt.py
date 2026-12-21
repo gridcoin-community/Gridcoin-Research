@@ -15,11 +15,20 @@ coverage. Exercises the surface against a staked coinstake output (tx-indexed):
     walletprocesspsgt signs with wallet keys and finalizepsgt extracts the
     completed transaction.
 
+walletcreatefundedpsgt, against wallet coins: spends exactly the inputs it is
+given, in order (and refuses an unavailable, duplicated, too-new or too-small
+one), and keeps the change key it reserves, so two PSGTs that draw their
+change key from the pool do not share it.
+
 Amounts are floats (AmountFromValue rejects strings).
 """
 
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
+
+# What each walletcreatefundedpsgt case sends, in GRC: far below every
+# confirmed coin (the regtest premine pays 100,000 GRC per output).
+SMALL = 1
 
 
 class RpcPsgtTest(GridcoinTestFramework):
@@ -79,6 +88,133 @@ class RpcPsgtTest(GridcoinTestFramework):
         assert_equal(
             node.decoderawtransaction(final["hex"])["vin"][0]["txid"], utxo["txid"])
         self.log.info("walletprocesspsgt/finalizepsgt completed and extracted OK")
+
+        # walletcreatefundedpsgt. setup_inputs() always runs; each case after it
+        # is one call here, so any one case can run with the others commented out.
+        self.setup_inputs()
+        self.exact_input()
+        self.unavailable_input()
+        self.duplicated_input()
+        self.too_small_input()
+        self.change_key_kept()
+        self.two_inputs_in_order()
+        # Last, so that no other case sees the mock time it sets.
+        self.too_new_input()
+
+    def setup_inputs(self):
+        """Mint every address the cases use, before any case draws a change key,
+        then B: 150,000 GRC this wallet sends itself, left at depth 0. An own
+        depth-0 output whose parents are confirmed is trusted. No block is made,
+        since a block could stake B."""
+        node = self.nodes[0]
+        self.dest = node.getnewaddress()
+        addr_b = node.getnewaddress()
+        self.addr_c = node.getnewaddress()
+        self.addr_e = node.getnewaddress()
+        self.B = self.own_output(node.sendtoaddress(addr_b, 150000), addr_b)
+        self.log.info("walletcreatefundedpsgt inputs set up")
+
+    def own_output(self, txid, address):
+        """The output of txid that pays address, as listunspent(0) lists it."""
+        found = [u for u in self.nodes[0].listunspent(0) if u["txid"] == txid and u["address"] == address]
+        assert_equal(len(found), 1)
+        return found[0]
+
+    def funded_tx(self, inputs):
+        """The decoded transaction of walletcreatefundedpsgt(inputs, {dest: SMALL})."""
+        node = self.nodes[0]
+        return node.decodepsgt(node.walletcreatefundedpsgt(inputs, {self.dest: SMALL})["psgt"])["tx"]
+
+    @staticmethod
+    def outpoint(coin):
+        return {"txid": coin["txid"], "vout": coin["vout"]}
+
+    @staticmethod
+    def name(coin):
+        return "{}:{}".format(coin["txid"], coin["vout"])
+
+    def spent(self, tx):
+        """The outputs a decoded transaction spends, in order."""
+        return [self.name(txin) for txin in tx["vin"]]
+
+    def exact_input(self):
+        node = self.nodes[0]
+        auto = self.funded_tx([])
+        assert_equal(len(auto["vin"]), 1)
+        a = [u for u in node.listunspent(0) if self.name(u) == self.spent(auto)[0]]
+        assert_equal(len(a), 1)
+        # Without the fix the inputs are ignored, and SelectCoinsMinConf returns
+        # the lowest coin of at least target+CENT: A is still a candidate, so a
+        # coin worth more than A is never that pick.
+        assert self.B["amount"] > a[0]["amount"], (self.B, a[0])
+        assert_equal(self.spent(self.funded_tx([self.outpoint(self.B)])), [self.name(self.B)])
+        self.log.info("walletcreatefundedpsgt spends the one input it is given")
+
+    def unavailable_input(self):
+        node = self.nodes[0]
+        missing = {"txid": "00" * 31 + "01", "vout": 0}
+        assert_raises_rpc_error(-8, "input not available to spend",
+                                node.walletcreatefundedpsgt, [missing], {self.dest: SMALL})
+        # An output this wallet owned until the transaction that made B spent it.
+        used = self.outpoint(node.getrawtransaction(self.B["txid"], 1)["vin"][0])
+        assert_raises_rpc_error(-8, "input not available to spend",
+                                node.walletcreatefundedpsgt, [used], {self.dest: SMALL})
+        self.log.info("walletcreatefundedpsgt refuses an input the wallet cannot spend")
+
+    def duplicated_input(self):
+        node = self.nodes[0]
+        assert_raises_rpc_error(-8, "duplicated input",
+                                node.walletcreatefundedpsgt, [self.outpoint(self.B), self.outpoint(self.B)],
+                                {self.dest: SMALL})
+        self.log.info("walletcreatefundedpsgt refuses a duplicated input")
+
+    def too_small_input(self):
+        node = self.nodes[0]
+        # C is worth less than the amount sent, at depth 0 (no block).
+        c = self.own_output(node.sendtoaddress(self.addr_c, 0.5), self.addr_c)
+        # A selection is never topped up with other coins.
+        assert_raises_rpc_error(-4, "CreateTransaction failed",
+                                node.walletcreatefundedpsgt, [self.outpoint(c)], {self.dest: SMALL})
+        self.log.info("walletcreatefundedpsgt refuses inputs that do not cover the outputs")
+
+    def change_key_kept(self):
+        node = self.nodes[0]
+        # Back to back: no call that draws a key from the pool runs between them.
+        first = self.funded_tx([])
+        second = self.funded_tx([])
+        changes = []
+        for tx in (first, second):
+            assert_equal(len(tx["vout"]), 2)
+            changes += [o["scriptPubKey"]["addresses"][0] for o in tx["vout"]
+                        if o["scriptPubKey"]["addresses"][0] != self.dest]
+        assert_equal(len(changes), 2)
+        assert changes[0] != changes[1], "both PSGTs pay their change to one address"
+        # GetKeyFromPool takes the oldest key in the pool and keeps it: without the
+        # fix, that is the change key the last call returned to the pool.
+        assert node.getnewaddress() not in changes, "getnewaddress gave out a PSGT's change address"
+        self.log.info("walletcreatefundedpsgt keeps the change key it reserves")
+
+    def two_inputs_in_order(self):
+        node = self.nodes[0]
+        d = next(u for u in node.listunspent() if self.name(u) != self.name(self.B))
+        for coins in ([self.B, d], [d, self.B]):
+            tx = self.funded_tx([self.outpoint(coin) for coin in coins])
+            assert_equal(self.spent(tx), [self.name(coin) for coin in coins])
+        self.log.info("walletcreatefundedpsgt spends two inputs in the order given")
+
+    def too_new_input(self):
+        node = self.nodes[0]
+        now = node.mock_now()
+        node.setmocktime(now + 3600)
+        e_txid = node.sendtoaddress(self.addr_e, 150000)
+        # The transaction's own time, the one the input timestamp rule compares
+        # (gettransaction's "time" is the wallet's receive time).
+        assert node.getrawtransaction(e_txid, 1)["time"] > now
+        node.setmocktime(0)
+        e = self.own_output(e_txid, self.addr_e)
+        assert_raises_rpc_error(-8, "input is newer than this transaction's time",
+                                node.walletcreatefundedpsgt, [self.outpoint(e)], {self.dest: SMALL})
+        self.log.info("walletcreatefundedpsgt refuses an input newer than the transaction")
 
 
 if __name__ == "__main__":
