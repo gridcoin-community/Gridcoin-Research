@@ -351,6 +351,11 @@ set_property(SOURCE test_gridcoin.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS "BOOST_TEST_MODULE=Gridcoin Test Suite"
 )
 
+# wallet_db_tests.cpp leaves out the cases that test fixes in the bundled Berkeley DB.
+if(SYSTEM_BDB)
+    set_property(SOURCE wallet_db_tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS SYSTEM_BDB)
+endif()
+
 target_link_libraries(test_gridcoin PRIVATE
     ${RUNTIME_LIBS}
     Boost::unit_test_framework
