@@ -226,6 +226,14 @@ public:
     //! call is refused with an invalid context and no prompt.
     UnlockContext requestUnlock(CapabilityKind kind);
 
+    //! Whether requestUnlock() can ask for the passphrase: a receiver is
+    //! connected to requireUnlock(). Without one, requestUnlock() can only fail
+    //! for a wallet that is locked or unlocked for staking only. A receiver
+    //! counts as able to ask, so it must answer every CapabilityKind, Settings
+    //! included, and must run its prompt and call setElevationBegun() before it
+    //! returns.
+    bool canAskForPassphrase() const;
+
     bool getPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const;
     bool getKeyFromPool(CPubKey& out_public_key, const std::string& label);
     //! Reserve a fresh receive key labeled \p label and return its encoded

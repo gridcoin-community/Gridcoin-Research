@@ -88,8 +88,15 @@ public:
     //! selected -- never from the constructor, which runs before those.
     void migrateCoreSettings();
 
-    //! Runs apply() while holding a Settings elevation; false when the user gave none.
-    using WithElevation = std::function<bool(const std::function<void()>& apply)>;
+    //! What came of asking for the Settings elevation.
+    enum class ElevationOutcome {
+        Given,     //!< apply() ran under it.
+        Declined,  //!< The user was asked and gave none.
+        CannotAsk, //!< The wallet needs the passphrase and nothing can ask for it.
+    };
+
+    //! Runs apply() while holding a Settings elevation, and says what came of it.
+    using WithElevation = std::function<ElevationOutcome(const std::function<void()>& apply)>;
 
     //! One-time migration of the proxy and UPnP settings kept in
     //! Gridcoin-Qt.conf by an earlier version. Changing them needs the wallet
@@ -98,9 +105,11 @@ public:
     //! the node's; an old value the node already uses is removed without
     //! asking. Without the passphrase, the old values are discarded, except
     //! those the monolith applied for this run (legacyNetworkSettingsForThisRun),
-    //! which are kept and asked for again at the next start. Marks it done with
-    //! the QSettings key "coreElevatedSettingsMigrated", except when the node
-    //! could not store them or they were kept: the next start then tries again.
+    //! which are kept and asked for again at the next start. When nothing can ask
+    //! for the passphrase, nobody declined, and all of them are kept. Marks it
+    //! done with the QSettings key "coreElevatedSettingsMigrated", except when the
+    //! node could not store them or they were kept: the next start then tries
+    //! again.
     void migrateElevatedCoreSettings(const WithElevation& with_elevation);
 
     //! The proxy and UPnP values an earlier version kept in Gridcoin-Qt.conf

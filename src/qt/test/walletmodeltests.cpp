@@ -9,6 +9,7 @@
 #include "qt/coinselectionmodel.h"
 #include "qt/guiipcworker.h"
 #include "qt/optionsmodel.h"
+#include "qt/settingsmigration.h"
 #include "qt/test/interfacefakes.h"
 #include "qt/walletmodel.h"
 #include "util.h"
@@ -42,6 +43,66 @@ struct ModelOverFakeCoins
         coin_source.m_release = true;
     }
 };
+
+//! A wallet that can lock itself after the next read of its lock state.
+class SelfLockingWallet : public qt_test::FakeLockStateWallet
+{
+public:
+    bool m_lock_after_next_read{false};
+
+    interfaces::WalletLockState getLockState() override
+    {
+        const interfaces::WalletLockState state = m_lock_state;
+        if (m_lock_after_next_read) {
+            m_lock_after_next_read = false;
+            m_lock_state.locked = true;
+        }
+        return state;
+    }
+};
+
+//! ElevateForSettingsMigration over a WalletModel on fakes, with what it did.
+struct SettingsMigrationRun
+{
+    SelfLockingWallet wallet;
+    qt_test::FakeNode node;
+    qt_test::FakeSideStakeManager sidestakes;
+    OptionsModel options{node, sidestakes};
+    qt_test::FakeWalletTxSource tx_source;
+    qt_test::FakeCoinSource coin_source;
+    WalletModel model{wallet, tx_source, coin_source, &options};
+    int messages{0};
+    int applied{0};
+    //! The capabilities begun and ended when apply ran.
+    int begun_at_apply{0};
+    int ended_at_apply{0};
+
+    SettingsMigrationRun(bool crypted, bool locked, bool staking_only)
+    {
+        wallet.m_lock_state.crypted = crypted;
+        wallet.m_lock_state.locked = locked;
+        wallet.m_lock_state.unlocked_for_staking_only = staking_only;
+    }
+
+    OptionsModel::ElevationOutcome Run()
+    {
+        return ElevateForSettingsMigration(model, [this] { ++messages; }, [this] {
+            ++applied;
+            begun_at_apply = wallet.m_begin_elevation_calls;
+            ended_at_apply = wallet.m_end_elevation_calls;
+        });
+    }
+};
+
+//! The data rows of a test over both wallet states that need the passphrase.
+void AddWalletsThatNeedThePassphrase()
+{
+    QTest::addColumn<bool>("locked");
+    QTest::addColumn<bool>("stakingOnly");
+
+    QTest::newRow("locked") << true << false;
+    QTest::newRow("unlocked for staking only") << false << true;
+}
 
 //! The thread \p worker runs its jobs on.
 std::thread::id ThreadOf(GuiIpcWorker& worker)
@@ -270,4 +331,91 @@ void WalletModelTests::anOlderContextDoesNotEndALaterOperationsCapability()
 
     // The second ends its own.
     QCOMPARE(wallet.m_end_elevation_calls, 1);
+}
+
+void WalletModelTests::canAskForPassphraseFollowsTheReceiver()
+{
+    SettingsMigrationRun run(true, true, false);
+    QVERIFY(!run.model.canAskForPassphrase());
+
+    const QMetaObject::Connection receiver =
+        QObject::connect(&run.model, &WalletModel::requireUnlock, &run.model, [](CapabilityKind) {});
+    QVERIFY(run.model.canAskForPassphrase());
+
+    QVERIFY(QObject::disconnect(receiver));
+    QVERIFY(!run.model.canAskForPassphrase());
+}
+
+void WalletModelTests::settingsMigrationWithNobodyToAskShowsNothing_data()
+{
+    AddWalletsThatNeedThePassphrase();
+}
+
+// A message that asks for the passphrase, with no prompt after it, would leave
+// the user nothing to do.
+void WalletModelTests::settingsMigrationWithNobodyToAskShowsNothing()
+{
+    QFETCH(bool, locked);
+    QFETCH(bool, stakingOnly);
+
+    SettingsMigrationRun run(true, locked, stakingOnly);
+    QVERIFY(run.Run() == OptionsModel::ElevationOutcome::CannotAsk);
+    QCOMPARE(run.messages, 0);
+    QCOMPARE(run.applied, 0);
+}
+
+void WalletModelTests::settingsMigrationDeclinedPromptAppliesNothing_data()
+{
+    AddWalletsThatNeedThePassphrase();
+}
+
+void WalletModelTests::settingsMigrationDeclinedPromptAppliesNothing()
+{
+    QFETCH(bool, locked);
+    QFETCH(bool, stakingOnly);
+
+    SettingsMigrationRun run(true, locked, stakingOnly);
+    QObject::connect(&run.model, &WalletModel::requireUnlock, &run.model, [](CapabilityKind) {});
+
+    QVERIFY(run.Run() == OptionsModel::ElevationOutcome::Declined);
+    QCOMPARE(run.messages, 1);
+    QCOMPARE(run.applied, 0);
+}
+
+void WalletModelTests::settingsMigrationGrantedPromptAppliesUnderTheCapability()
+{
+    SettingsMigrationRun run(true, true, false);
+    QObject::connect(&run.model, &WalletModel::requireUnlock, &run.model, [&run](CapabilityKind kind) {
+        if (run.wallet.beginElevation(SecureString(), kind)) run.model.setElevationBegun();
+    });
+
+    QVERIFY(run.Run() == OptionsModel::ElevationOutcome::Given);
+    QCOMPARE(run.messages, 1);
+    QCOMPARE(run.applied, 1);
+    QVERIFY(run.wallet.m_last_elevation_kind == CapabilityKind::Settings);
+    QCOMPARE(run.begun_at_apply, 1);
+    QCOMPARE(run.ended_at_apply, 0);
+    QCOMPARE(run.wallet.m_end_elevation_calls, 1);
+}
+
+void WalletModelTests::settingsMigrationAsksNothingOfAWalletThatNeedsNoPassphrase()
+{
+    SettingsMigrationRun run(false, false, false);
+
+    QVERIFY(run.Run() == OptionsModel::ElevationOutcome::Given);
+    QCOMPARE(run.messages, 0);
+    QCOMPARE(run.applied, 1);
+}
+
+// Unlocked when the message is decided on, locked when the passphrase is asked
+// for: with no receiver nobody was asked, so it is not a decline.
+void WalletModelTests::settingsMigrationWalletLockedBetweenTheReadsIsNotADecline()
+{
+    SettingsMigrationRun run(true, false, false);
+    run.wallet.m_lock_after_next_read = true;
+
+    QVERIFY(run.Run() == OptionsModel::ElevationOutcome::CannotAsk);
+    QVERIFY(!run.wallet.m_lock_after_next_read);
+    QCOMPARE(run.messages, 0);
+    QCOMPARE(run.applied, 0);
 }

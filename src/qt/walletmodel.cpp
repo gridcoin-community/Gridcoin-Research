@@ -10,6 +10,7 @@
 #include <key_io.h>
 #include "util.h" /* for LogPrint / LogPrintf */
 
+#include <QMetaMethod>
 #include <QSet>
 #include <QTimer>
 
@@ -677,6 +678,11 @@ WalletModel::UnlockContext WalletModel::requestUnlock(CapabilityKind kind)
     if (began) ++m_elevation_generation;
 
     return UnlockContext(this, began, began, m_elevation_generation);
+}
+
+bool WalletModel::canAskForPassphrase() const
+{
+    return isSignalConnected(QMetaMethod::fromSignal(&WalletModel::requireUnlock));
 }
 
 WalletModel::UnlockContext::UnlockContext(WalletModel *wallet, bool valid, bool end_elevation, uint64_t generation):

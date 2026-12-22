@@ -96,6 +96,10 @@ private slots:
     void tableSideStakeEditDeclinedShowsTheMessage();
     void tableSideStakeEditRefusedTwiceShowsTheMessageOnce();
 
+    // The migration under a front end that cannot ask for the passphrase.
+    void elevatedMigrationKeepsLegacyValuesWhenNobodyCanBeAsked();
+    void legacyNetworkSettingsAppliedForTheRunAreKeptWhenNobodyCanBeAsked();
+
 private:
     // Suite-wide QSettings redirect (see initTestCase) and what it replaced.
     std::unique_ptr<QTemporaryDir> m_settings_root;
