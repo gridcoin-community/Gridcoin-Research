@@ -19,6 +19,10 @@ block subsidy plus the whole research subsidy (payout plus the fee split between
 staker and foundation). Before the request the same node's block carried no
 such output, which is what the comparison is against.
 
+The lifetime and network RPCs count the request's research subsidy, before its
+fee: lifetime lists the block for node1's CPID and for no other, and network's
+two-week research total rises by the subsidy.
+
 With --v15 both nodes run the block version 15 rules from block 1. From block
 version 15 block validation also requires that a block's MRCs not include its
 claim's CPID; node0's investor claim names no CPID, so both nodes accept the
@@ -36,9 +40,11 @@ run.
 from decimal import Decimal
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error, satoshi_round
 
 CPID = "00010203040506070809101112131415"
+# A CPID that earns nothing here.
+OTHER_CPID = "15141312111009080706050403020100"
 
 # See feature_beacon_activation.py for both constants.
 STAKE_TIMESTAMP_MASK = 15
@@ -150,6 +156,10 @@ class MrcTest(GridcoinTestFramework):
         v15_payment = self.options.v15 or self.options.v15_at_payment
         assert_equal(control["version"], 15 if self.options.v15 else 14)
 
+        # No block has paid the CPID a research reward yet.
+        assert_equal([node.lifetime(CPID) for node in self.nodes], [{}, {}])
+        two_weeks_before = node0.network()["research_paid_two_weeks"]
+
         self.log.info("node1 requests an MRC for its accrued reward")
         self.advance_to_slot()
         # A dry run on the empty queue: nothing pending, the request would be
@@ -211,6 +221,17 @@ class MrcTest(GridcoinTestFramework):
         assert_equal(len(claim["mrcs"]), 1)
         assert_equal(claim["mrcs"][0]["cpid"], CPID)
         assert_equal(node0.getrawmempool(), [])
+
+        self.log.info("lifetime and network count the request's research subsidy")
+        paid_blocks = {str(PAYMENT_HEIGHT): research_subsidy}
+        assert_equal([node.lifetime(CPID) for node in self.nodes], [paid_blocks, paid_blocks])
+        assert_equal(node0.lifetime(OTHER_CPID), {})
+        # The daily average is a fourteenth of the total, with what is below a
+        # satoshi dropped.
+        network = node0.network()
+        two_weeks = two_weeks_before + research_subsidy
+        assert_equal([network["research_paid_two_weeks"], network["research_paid_daily_average"]],
+                     [two_weeks, satoshi_round(two_weeks / 14)])
 
         # getblock's verbose "tx" entries are objects here, not txid strings.
         coinstake_entry = paid["tx"][1]
