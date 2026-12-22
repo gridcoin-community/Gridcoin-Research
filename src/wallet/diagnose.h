@@ -530,12 +530,12 @@ public:
 };
 
 /**
- * Diagnose class to check if the CPID has RAC. Only run if the wallet is in research mode.
+ * Diagnose class to Check that CPID is active. Only run if the wallet is in research mode.
  */
-class VerifyCPIDHasRAC : public Diagnose
+class VerifyCPIDIsActive : public Diagnose
 {
 public:
-    VerifyCPIDHasRAC() : Diagnose {Diagnose::VerifyCPIDHasRAC}
+    VerifyCPIDIsActive() : Diagnose {Diagnose::VerifyCPIDIsActive}
     {
     }
 
@@ -599,12 +599,12 @@ public:
 };
 
 /**
- * Diagnose class to Check that CPID is active. Only run if the wallet is in research mode.
+ * Diagnose class to check if the CPID has RAC. Only run if the wallet is in research mode.
  */
-class VerifyCPIDIsActive : public Diagnose
+class VerifyCPIDHasRAC : public Diagnose
 {
 public:
-    VerifyCPIDIsActive() : Diagnose {Diagnose::VerifyCPIDIsActive}
+    VerifyCPIDHasRAC() : Diagnose {Diagnose::VerifyCPIDHasRAC}
     {
     }
     void runCheck()
