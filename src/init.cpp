@@ -2702,12 +2702,20 @@ bool AppInit2(ThreadHandlerPtr threads)
     uiInterface.InitMessage(_("Loading block index..."));
     LogPrintf("Loading block index...");
     bool block_index_loaded = false;
+    std::string load_error = _("see debug.log for the cause");
     {
         sdnotify::ScopedStartupHeartbeat heartbeat("Loading block index");
-        block_index_loaded = LoadBlockIndex();
+        try {
+            block_index_loaded = LoadBlockIndex();
+        } catch (const std::exception& e) {
+            load_error = AsciiWhat(e);
+            LogPrintf("ERROR: %s: loading the block index failed: %s", __func__, load_error);
+        }
     }
     if (!block_index_loaded && !ShutdownRequested())
-        return InitError(_("Error loading blkindex.dat"));
+        return InitError(strprintf(_("The block index database could not be loaded: %s. Start Gridcoin again. If the "
+                                     "error comes back, restart with -reindex to rebuild the database from the block "
+                                     "files."), load_error));
 
     // as LoadBlockIndex can take several minutes, it's possible the user
     // requested to kill bitcoin-qt during the last operation. If so, exit.
