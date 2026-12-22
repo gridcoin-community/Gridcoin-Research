@@ -103,12 +103,6 @@ std::optional<CWalletTx> MinerStatus::GetLastStake(CWallet& wallet)
         cached_stake_tx_hash = m_last_pos_tx_hash;
     }
 
-    if (!cached_stake_tx_hash.IsNull()) {
-        if (wallet.GetTransaction(cached_stake_tx_hash, stake_tx)) {
-            return stake_tx;
-        }
-    }
-
     const auto is_my_confirmed_stake = [](const CWalletTx& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
         return tx.IsCoinStake() && tx.IsFromMe() && tx.GetDepthInMainChain() > 0;
     };
@@ -116,33 +110,43 @@ std::optional<CWalletTx> MinerStatus::GetLastStake(CWallet& wallet)
     {
         LOCK2(cs_main, wallet.cs_wallet);
 
-        if (wallet.mapWallet.empty()) {
-            return std::nullopt;
-        }
+        // The cached stake's block may have been disconnected since. The wallet
+        // keeps the transaction, so look for an earlier stake that still stands.
+        if (!cached_stake_tx_hash.IsNull()) {
+            const auto cached_iter = wallet.mapWallet.find(cached_stake_tx_hash);
 
-        auto latest_iter = wallet.mapWallet.cbegin();
-
-        for (auto iter = latest_iter; iter != wallet.mapWallet.cend(); ++iter) {
-            if (iter->second.nTime > latest_iter->second.nTime
-                && is_my_confirmed_stake(iter->second))
-            {
-                latest_iter = iter;
+            if (cached_iter != wallet.mapWallet.end() && is_my_confirmed_stake(cached_iter->second)) {
+                return cached_iter->second;
             }
         }
 
-        if (latest_iter == wallet.mapWallet.cbegin()
-            && !is_my_confirmed_stake(latest_iter->second))
-        {
+        // mapWallet is ordered by hash, so its first entry is an arbitrary
+        // transaction: start from no stake at all rather than from that entry.
+        const CWalletTx* latest = nullptr;
+
+        for (const auto& entry : wallet.mapWallet) {
+            const CWalletTx& tx = entry.second;
+
+            if ((!latest || tx.nTime > latest->nTime) && is_my_confirmed_stake(tx)) {
+                latest = &tx;
+            }
+        }
+
+        if (!latest) {
             return std::nullopt;
         }
 
-        cached_stake_tx_hash = latest_iter->first;
-        stake_tx = latest_iter->second;
+        stake_tx = *latest;
     }
 
     {
         LOCK(m_cs);
-        m_last_pos_tx_hash = cached_stake_tx_hash;
+
+        // Never replace a cached hash: a stake whose block is connected again is
+        // the last one again, and the miner may have recorded a new one since.
+        if (m_last_pos_tx_hash.IsNull()) {
+            m_last_pos_tx_hash = stake_tx.GetHash();
+        }
     }
 
     return stake_tx;
