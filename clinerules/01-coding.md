@@ -103,8 +103,6 @@ ThreadAppInit2: Initializes Gridcoin.                       (grc-appinit2)
     RPC threads (StartRPCThreads): Remote procedure call handler, listens on port 15715 (testnet 25715)
                                    and services connections on a pool of -rpcthreads workers (default 4).
 
-        ThreadTopUpKeyPool          : Replenishes the keystore's keypool.     (grc-key-top)
-
     CScheduler         : Schedules tasks.                                 (grc-scheduler)
 
 ipcThread     : Scans to check if a URI (gridcoin:) is used. (grc-gui-ipc)

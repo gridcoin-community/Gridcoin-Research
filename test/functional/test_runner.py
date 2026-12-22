@@ -148,7 +148,7 @@ BASE_SCRIPTS = [
     #   - rpc_htlc.py: createhtlc + decodescript of the redeem script; claim and refund into a block
     #   - rpc_htlc_two_party.py: a contract between two wallets; each side claims or refunds its own branch
     #   - rpc_txoutproof.py: gettxoutproof/verifytxoutproof Merkle inclusion proofs
-    #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey
+    #   - wallet_keypool.py: keypoolrefill/getnewaddress/dumpprivkey; a stop right after an unlock waits for the key pool top-up
     #   - wallet_rescan_no_bookmark.py: a wallet with no best block record scans the chain without -rescan
     #   - wallet_salvage_file.py: a wallet file with foreign log sequence numbers loads; one that is no database stops the start cleanly
     #   - wallet_salvage_legacy.py: a wallet of independent keys with one encrypted key that does not open unlocks with that key set aside

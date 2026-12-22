@@ -52,9 +52,9 @@ std::vector<std::unique_ptr<CWalletTx>> wtxn;
 
 typedef set<pair<const CWalletTx*,unsigned int> > CoinSet;
 
-// The key pool's top-up thread, which walletpassphrase starts. Defined in
+// The key pool's top-up job, which walletpassphrase schedules. Defined in
 // wallet/rpcwallet.cpp, which declares it for itself; no header carries it.
-extern void ThreadTopUpKeyPool(void* parg);
+extern void TopUpKeyPoolAfterUnlock();
 
 using grc_test::MockWalletDbScope;
 
@@ -1961,16 +1961,16 @@ struct EncryptedHdKeyPoolWallet
     }
 };
 
-//! Runs the top-up thread's body on a thread of its own, as walletpassphrase
-//! starts it, and reports whether an exception left it. In production that
-//! thread is detached, and an exception leaving it ends the process.
-static bool TopUpThreadLetsAnExceptionOut()
+//! Runs the top-up job on a thread of its own, as the scheduler runs the job
+//! walletpassphrase schedules, and reports whether an exception left it. In
+//! production an exception leaving a job ends the scheduler's thread.
+static bool TopUpJobLetsAnExceptionOut()
 {
     bool escaped{false};
 
     std::thread top_up([&escaped] {
         try {
-            ThreadTopUpKeyPool(nullptr);
+            TopUpKeyPoolAfterUnlock();
         } catch (...) {
             escaped = true;
         }
@@ -2325,12 +2325,12 @@ BOOST_AUTO_TEST_CASE(new_key_pool_refused_keeps_the_pool)
     BOOST_CHECK_EQUAL(fx.Derived(), derived_before + EncryptedHdKeyPoolWallet::TARGET);
 }
 
-//! The thread walletpassphrase starts to top the pool up lets no exception
+//! The job walletpassphrase schedules to top the pool up lets no exception
 //! out. After a staking-only unlock it makes nothing and ends cleanly. Fully
 //! unlocked, a wallet whose HD seed is missing gets a new seed and makes its
 //! keys (#3643). One whose seed is there and does not open cannot make a key,
-//! and the top-up throws; the thread catches and logs that.
-BOOST_AUTO_TEST_CASE(the_top_up_thread_lets_no_exception_out)
+//! and the top-up throws; the job catches and logs that.
+BOOST_AUTO_TEST_CASE(the_top_up_job_lets_no_exception_out)
 {
     const std::string saved_warning = strMiscWarning;
 
@@ -2339,7 +2339,7 @@ BOOST_AUTO_TEST_CASE(the_top_up_thread_lets_no_exception_out)
         fx.DrainPool();
 
         fx.UnlockFor(UnlockScope::StakingOnly);
-        BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
+        BOOST_CHECK(!TopUpJobLetsAnExceptionOut());
         BOOST_CHECK_EQUAL(fx.PoolSize(), 0U);
 
         fx.UnlockFor(UnlockScope::Full);
@@ -2376,7 +2376,7 @@ BOOST_AUTO_TEST_CASE(the_top_up_thread_lets_no_exception_out)
         }
         BOOST_CHECK_THROW(fx.wallet.TopUpKeyPool(), std::runtime_error);
 
-        BOOST_CHECK(!TopUpThreadLetsAnExceptionOut());
+        BOOST_CHECK(!TopUpJobLetsAnExceptionOut());
     }
 
     strMiscWarning = saved_warning;
