@@ -468,6 +468,29 @@ BOOST_AUTO_TEST_CASE(aggressive_salvage_keeps_pairs_past_a_slot_with_no_duplicat
         }
     }
 }
+
+// Berkeley DB deletes a record in two steps: it flags the record's value as deleted, and takes
+// the key and the value off the page when the cursor closes. A salvage that is not aggressive
+// passes over a flagged item. In a file left between the two steps it printed the key and not
+// the value, so every pair behind it was out of step, as above, and it reported no error.
+// Here the value of the first record of a leaf page is flagged. The salvage returns every other
+// record with its value.
+// Production change that would fail this: __bam_salvage (src/bdb53/src/btree/bt_verify.c)
+// printing nothing for a flagged value whose key it has printed.
+BOOST_AUTO_TEST_CASE(salvage_keeps_pairs_past_a_value_flagged_as_deleted)
+{
+    ScratchDataDir datadir;
+    const std::string file = "wallet.dat";
+    WritePairingRecords(file);
+
+    PairingFile pages(file);
+    unsigned char& type = pages.bytes[pages.at + pages.U16(pages.Slot(1)) + 2];
+    BOOST_REQUIRE_EQUAL(int{type}, 1);
+    type |= 0x80;
+    pages.Write();
+
+    BOOST_CHECK_EQUAL(MissingAfterSalvage(file, /*aggressive=*/false, pages.Item(0), "UNKNOWN_DATA"), 0U);
+}
 #endif // SYSTEM_BDB
 
 BOOST_AUTO_TEST_SUITE_END()

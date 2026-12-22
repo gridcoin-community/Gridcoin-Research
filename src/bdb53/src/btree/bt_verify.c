@@ -2308,8 +2308,22 @@ __bam_salvage(dbp, vdp, pgno, pgtype, h, handle, callback, key, flags)
 		 * We only print deleted items if DB_AGGRESSIVE is set.
 		 */
 		bk = GET_BKEYDATA(dbp, h, i);
-		if (!LF_ISSET(DB_AGGRESSIVE) && B_DISSET(bk->type))
+		if (!LF_ISSET(DB_AGGRESSIVE) && B_DISSET(bk->type)) {
+			/*
+			 * A delete marks only the data item of a btree leaf's
+			 * pair, so we have printed the key.  Fix this
+			 * imbalance by printing an "UNKNOWN_DATA".
+			 */
+			if (pgtype == P_LBTREE && i % P_INDX == 1 &&
+			    last == i - 1 && (t_ret = __db_vrfy_prdbt(
+			    &unknown_data,
+			    0, " ", handle, callback, 0, 0, vdp)) != 0) {
+				if (ret == 0)
+					ret = t_ret;
+				goto err;
+			}
 			continue;
+		}
 
 		/*
 		 * If this is a btree leaf and we're about to print out a data
