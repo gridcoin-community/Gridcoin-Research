@@ -604,7 +604,10 @@ asks after the refusal, then sends the same change once more. Either way it asks
 at most once per pass of the event loop, so one submit of the Options dialog asks
 once. At the first start of this version, proxy and UPnP values an earlier
 version kept in `Gridcoin-Qt.conf` move to the node once, under a `Settings`
-capability; declined, they are discarded and the discard is logged.
+capability; declined, they are discarded and the discard is logged. When the
+front end has no way to ask for the passphrase and the wallet needs it, they stay
+in `Gridcoin-Qt.conf`, the node does not use them, this is logged, and the next
+start tries again.
 
 Coin control / send: `getOutputs`, `computeCoinControlSummary(...)
 -> CoinControlSummary` (all fee math runs node-side), `getMaxConsolidationInputs`,

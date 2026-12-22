@@ -176,10 +176,10 @@ OptionsModel::WithElevation CountingElevation(int& calls, bool grant, bool& elev
 {
     return [&calls, grant, &elevated](const std::function<void()>& apply) {
         ++calls;
-        if (!grant) return false;
+        if (!grant) return OptionsModel::ElevationOutcome::Declined;
         FakeElevation elevation(elevated);
         apply();
-        return true;
+        return OptionsModel::ElevationOutcome::Given;
     };
 }
 
@@ -1708,4 +1708,104 @@ void OptionsModelTests::tableSideStakeEditRefusedTwiceShowsTheMessageOnce()
     QTest::qWait(100);
     QCOMPARE(boxes.m_texts, QStringList{SIDE_STAKE_PASSPHRASE_MESSAGE});
     QVERIFY(dialog.isVisible());
+}
+
+//! What ElevateForSettingsMigration returns when the wallet needs the passphrase
+//! and nothing can ask for it.
+static OptionsModel::WithElevation NobodyToAsk(int& calls)
+{
+    return [&calls](const std::function<void()>&) {
+        ++calls;
+        return OptionsModel::ElevationOutcome::CannotAsk;
+    };
+}
+
+static std::string LeftForALaterStart()
+{
+    return "Left the proxy and UPnP settings kept by an earlier version (proxy=1.2.3.4:9050, upnp=" + MovedUpnp() +
+           ") for a later start: this front end cannot ask for the wallet passphrase";
+}
+
+static const std::string NOT_USED_UNTIL_THEN = "; the core does not use them until then";
+
+// The split build under a front end with no passphrase prompt: nobody declined,
+// so the old values are not discarded, and a later start moves them.
+void OptionsModelTests::elevatedMigrationKeepsLegacyValuesWhenNobodyCanBeAsked()
+{
+    qt_test::FakeNode node;
+    qt_test::FakeSideStakeManager sidestakes;
+    node.m_needs_elevation = ELEVATE_SETTINGS;
+    SeedLegacySettings(true);
+    OptionsModel model(node, sidestakes);
+    model.migrateCoreSettings();
+    node.m_change_calls.clear();
+
+    int calls = 0;
+    {
+        LogCapture log;
+        model.migrateElevatedCoreSettings(NobodyToAsk(calls));
+        QCOMPARE(log.Count(LeftForALaterStart()), 1);
+        QCOMPARE(log.Count(NOT_USED_UNTIL_THEN), 1);
+    }
+
+    QCOMPARE(calls, 1);
+    QVERIFY(node.m_change_calls.empty());
+    QSettings settings;
+    QVERIFY(settings.value("fUseProxy", false).toBool());
+    QCOMPARE(settings.value("addrProxy").toString(), QString("1.2.3.4:9050"));
+    QVERIFY(settings.contains("fUseUPnP"));
+    QVERIFY(!settings.value("coreElevatedSettingsMigrated", false).toBool());
+
+    qt_test::FakeNode next_node;
+    next_node.m_needs_elevation = ELEVATE_SETTINGS;
+    OptionsModel next(next_node, sidestakes);
+    next.migrateCoreSettings();
+    next.migrateElevatedCoreSettings(CountingElevation(calls, true, next_node.m_elevated));
+    QCOMPARE(calls, 2);
+    QCOMPARE(next_node.getSettingStr("proxy", ""), std::string("1.2.3.4:9050"));
+    QCOMPARE(next_node.getSettingStr("upnp", ""), MovedUpnp());
+    QVERIFY(QSettings().value("coreElevatedSettingsMigrated", false).toBool());
+}
+
+// The monolith applied the old values for the run, so the log does not say that
+// the core runs without them.
+void OptionsModelTests::legacyNetworkSettingsAppliedForTheRunAreKeptWhenNobodyCanBeAsked()
+{
+    qt_test::FakeNode node;
+    qt_test::FakeSideStakeManager sidestakes;
+    node.m_needs_elevation = ELEVATE_SETTINGS;
+    SeedLegacySettings(true);
+    OptionsModel model(node, sidestakes);
+    model.migrateCoreSettings();
+    ApplyForTheRun(node, model.legacyNetworkSettingsForThisRun());
+    node.m_change_calls.clear();
+
+    int calls = 0;
+    {
+        LogCapture log;
+        model.migrateElevatedCoreSettings(NobodyToAsk(calls));
+        QCOMPARE(log.Count(LeftForALaterStart()), 1);
+        QCOMPARE(log.Count(NOT_USED_UNTIL_THEN), 0);
+    }
+
+    QCOMPARE(calls, 1);
+    QVERIFY(node.m_change_calls.empty());
+    QSettings settings;
+    QVERIFY(settings.value("fUseProxy", false).toBool());
+    QCOMPARE(settings.value("addrProxy").toString(), QString("1.2.3.4:9050"));
+    QVERIFY(settings.contains("fUseUPnP"));
+    QVERIFY(!settings.value("coreElevatedSettingsMigrated", false).toBool());
+
+    qt_test::FakeNode next_node;
+    next_node.m_needs_elevation = ELEVATE_SETTINGS;
+    OptionsModel next(next_node, sidestakes);
+    next.migrateCoreSettings();
+    ApplyForTheRun(next_node, next.legacyNetworkSettingsForThisRun());
+    next_node.m_change_calls.clear();
+    next.migrateElevatedCoreSettings(CountingElevation(calls, true, next_node.m_elevated));
+    QCOMPARE(calls, 2);
+    QCOMPARE(next_node.m_change_calls.size(), size_t{1});
+    const std::vector<std::pair<std::string, std::string>> moved{{"proxy", "1.2.3.4:9050"}, {"upnp", MovedUpnp()}};
+    QCOMPARE(next_node.m_change_calls.front(), moved);
+    QVERIFY(QSettings().value("coreElevatedSettingsMigrated", false).toBool());
 }

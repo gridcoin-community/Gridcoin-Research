@@ -269,7 +269,23 @@ void OptionsModel::migrateElevatedCoreSettings(const WithElevation& with_elevati
     }
 
     bool stored = false;
-    const bool elevated = with_elevation([&] { stored = m_node.changeSettings(migrate).ok; });
+    const ElevationOutcome outcome = with_elevation([&] { stored = m_node.changeSettings(migrate).ok; });
+    const bool elevated = outcome == ElevationOutcome::Given;
+
+    if (outcome == ElevationOutcome::CannotAsk) {
+        // Nobody was asked, so nobody chose to drop them: they stay for a start
+        // that can ask, or whose wallet needs no passphrase. The monolith applied
+        // them for this run; the split build's core runs without them.
+        std::string left;
+        for (const auto& [name, value] : migrate) {
+            if (!left.empty()) left += ", ";
+            left += name + "=" + value;
+        }
+        GUILogPrintf("Left the proxy and UPnP settings kept by an earlier version (%s) for a later start: "
+                     "this front end cannot ask for the wallet passphrase%s", left,
+                     m_legacy_network_settings.empty() ? "; the core does not use them until then" : "");
+        return;
+    }
 
     if (!elevated && !m_legacy_network_settings.empty()) {
         // The monolith applied them for this run. Discarding them would make
@@ -286,9 +302,10 @@ void OptionsModel::migrateElevatedCoreSettings(const WithElevation& with_elevati
     }
 
     if (!elevated) {
-        // Without the passphrase the core cannot take them, and keeping them
-        // here would show the proxy as set in the Options dialog while the node
-        // uses none. Discarded once, and logged so the values can be set again.
+        // Asked and refused: without the passphrase the core cannot take them,
+        // and keeping them here would show the proxy as set in the Options
+        // dialog while the node uses none. Discarded once, and logged so the
+        // values can be set again.
         std::string discarded;
         for (const auto& [name, value] : migrate) {
             if (!discarded.empty()) discarded += ", ";

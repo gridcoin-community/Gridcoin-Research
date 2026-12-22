@@ -22,6 +22,7 @@
 #include "guiutil.h"
 #include "qt/guiipcworker.h"
 #include "qt/intro.h"
+#include "qt/settingsmigration.h"
 #include "guiconstants.h"
 #include "interfaces/init.h"
 #include "interfaces/mrc.h"
@@ -1919,14 +1920,15 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // Gridcoin-Qt.conf into the core, once. Changing them needs the
                 // wallet passphrase, so this waits until the main window can ask
                 // for it. A wallet that needs no passphrase is not asked, and
-                // nothing is asked when there is nothing to move.
+                // nothing is asked when there is nothing to move. When the
+                // wallet needs the passphrase and the front end cannot ask for
+                // it, nothing is shown and the settings are kept.
                 const bool kept_for_the_run = optionsModel.legacyNetworkSettingsApplied();
                 // The message's parent: the main window when the front end's is a
                 // widget (BitcoinGUI), none otherwise.
                 QWidget* const main_widget = qobject_cast<QWidget*>(guiref);
                 optionsModel.migrateElevatedCoreSettings([main_widget, &walletModel, kept_for_the_run](const std::function<void()>& apply) {
-                    const WalletModel::EncryptionStatus status = walletModel.getEncryptionStatus();
-                    if (status == WalletModel::Locked || status == WalletModel::UnlockedForStakingOnly) {
+                    return ElevateForSettingsMigration(walletModel, [main_widget, kept_for_the_run] {
                         QMessageBox::information(main_widget, PACKAGE_NAME, kept_for_the_run
                             ? QObject::tr("This version keeps the proxy and UPnP settings in the core. To keep "
                                           "the ones you set in an earlier version, enter your wallet passphrase. "
@@ -1935,13 +1937,7 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                             : QObject::tr("This version keeps the proxy and UPnP settings in the core. To keep "
                                           "the ones you set in an earlier version, enter your wallet passphrase. "
                                           "If you cancel, they are discarded."));
-                    }
-
-                    WalletModel::UnlockContext ctx(walletModel.requestUnlock(CapabilityKind::Settings));
-                    if (!ctx.isValid()) return false;
-
-                    apply();
-                    return true;
+                    }, apply);
                 });
 
 #ifndef WIN32
