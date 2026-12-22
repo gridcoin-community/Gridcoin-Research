@@ -120,13 +120,13 @@ class VoteResultsTest(GridcoinTestFramework):
         first = self.add_poll("first")
         second = self.add_poll("second")
         self.fund(node1, [Decimal("50000"), Decimal("20000"), Decimal("10000")])
-        self.fund(node3, [Decimal("50000"), Decimal("60000")])
+        self.fund(node3, [Decimal("50000"), Decimal("10000")])
         self.confirm()
         self.bury()
 
         self.vote(node1, first, 0)
         self.vote(node1, first, 1)
-        self.check(first, Decimal("30000"))
+        self.check(first, Decimal("70000"))
 
         self.vote(node3, second, 0)
         utxos = node3.listunspent(0)
@@ -142,7 +142,7 @@ class VoteResultsTest(GridcoinTestFramework):
         assert_equal(len(staked), 1)
         assert_equal(staked[0]["address"], coin[0]["address"])
         assert_greater_than(staked[0]["amount"], Decimal("50000"))
-        self.fund(node3, [Decimal("60000")])
+        self.fund(node3, [Decimal("10000")])
         self.confirm()
         self.bury()
         self.vote(node3, second, 1)
@@ -159,7 +159,7 @@ class VoteResultsTest(GridcoinTestFramework):
         assert_equal(node1.listunspent(0), [])
         assert_equal(node3.listunspent(0), [])
 
-        assert_equal(self.check(first, Decimal("30000")), results[first])
+        assert_equal(self.check(first, Decimal("70000")), results[first])
         assert_equal(self.check(second, staked[0]["amount"]), results[second])
 
 
