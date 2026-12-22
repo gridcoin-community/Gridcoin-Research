@@ -42,7 +42,7 @@
 using namespace std;
 
 
-extern void ThreadTopUpKeyPool(void* parg);
+extern void TopUpKeyPoolAfterUnlock();
 extern void TxToJSON(const CTransaction& tx, const uint256 hashBlock, UniValue& entry) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 static void accountingDeprecationCheck()
@@ -3584,16 +3584,15 @@ UniValue keypoolrefill(const UniValue& params)
 }
 
 
-void ThreadTopUpKeyPool(void* parg)
+//! Tops the key pool up after a full unlock. walletpassphrase schedules it as a
+//! job, so it runs on the scheduler's thread.
+void TopUpKeyPoolAfterUnlock()
 {
-    // Make this thread recognisable as the key-topping-up thread
-    RenameThread("grc-key-top");
-
-    // The thread is detached, and an exception leaving it would end the
-    // process. After an unlock for staking only the top-up makes no key and
-    // returns false, which is not an error. This catch is for a wallet that may
-    // make keys and fails to, such as one whose HD seed is missing, or one its
-    // relock locks part way through the top-up.
+    // An exception leaving a job ends the scheduler's thread, and every later
+    // job, the relock among them, would go unrun. After an unlock for staking
+    // only the top-up makes no key and returns false, which is not an error.
+    // This catch is for a wallet that may make keys and fails to, such as one
+    // whose HD seed is missing, or one locked part way through the top-up.
     try {
         pwalletMain->TopUpKeyPool();
     } catch (const std::exception& e) {
@@ -3737,9 +3736,21 @@ static UniValue WalletPassphraseBody(const SecureString& strWalletPass, const Un
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Passphrase cannot be empty.");
     }
 
-    // A staking-only unlock makes no keys, so there is nothing for the thread to do.
+    // A staking-only unlock makes no keys, so there is nothing to top up.
+    //
+    // The top-up runs on the scheduler, as the relock does. Shutdown stops the
+    // scheduler, which lets a job in progress finish, before it flushes and
+    // deletes the wallet and calls ECC_Stop(), so no key is made after those.
+    // A null handle or a refusal means shutdown has begun, and the next unlock,
+    // or the next key taken while unlocked, tops the pool up.
+    //
+    // The scheduler runs one job at a time, so a timed unlock that ends while
+    // the top-up runs stays open until the top-up finishes and the relock job
+    // runs.
     if (scope == UnlockScope::Full) {
-        NewThread(ThreadTopUpKeyPool, nullptr);
+        if (CScheduler* scheduler = g_scheduler_handle.load(std::memory_order_acquire)) {
+            (void)scheduler->scheduleFromNowIfRunning(TopUpKeyPoolAfterUnlock, std::chrono::milliseconds{0});
+        }
     }
 
     return NullUniValue;
