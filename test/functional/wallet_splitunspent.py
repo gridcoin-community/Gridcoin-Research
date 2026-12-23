@@ -178,6 +178,23 @@ class WalletSplitUnspentTest(GridcoinTestFramework):
         assert_equal(r["pieces_created"], 5)
         assert_equal(Decimal(r["fee"]), Decimal("0.005"))
 
+        # ---- the size-based fee, where it beats the per-piece floor ----
+        # Seven compressed-key inputs and one piece: the estimate is
+        # 148 * 7 + 34 * 2 + 25 = 1129 bytes, whose size-based fee of 0.002
+        # beats the floor of 0.001, so the piece is the balance less 0.002 and
+        # the 0.001 slack. The reported fee is the one CreateTransaction
+        # settles on, not this estimate, so it is not asserted. fund() pays an
+        # address once per transaction, so it takes seven; each source leaves
+        # out every split target and the new address, as fund() requires.
+        pin = node.getnewaddress()
+        assert_equal(node.validateaddress(pin)["iscompressed"], True)
+        for _ in range(7):
+            src = [u for u in node.listunspent(0) if u["address"] not in set(addr.values()) | {pin}]
+            self.fund(node, {"PIN": Decimal("200")}, source=src, addresses={"PIN": pin})
+        r = node.splitunspent(pin, 0, 1)
+        assert_equal(r["utxos_swept"], 7)
+        assert_equal(Decimal(r["piece_value"]), Decimal("1400") - Decimal("0.002") - Decimal("0.001"))
+
         # ---- the sweep collects every UTXO on the address ----
         r = node.splitunspent(addr["MULTI"], 0, 5)
         assert_equal(r["utxos_swept"], 2)

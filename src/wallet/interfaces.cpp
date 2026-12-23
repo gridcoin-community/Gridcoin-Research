@@ -340,8 +340,9 @@ public:
     CAmount getTransactionFeeRate() override
     {
         // The rate per kB CreateTransaction pays: the configured rate, or the
-        // minimum fee of a send when that is higher.
-        return std::max<CAmount>(nTransactionFee, GetBaseFee(CTransaction(), GMF_SEND));
+        // minimum fee of a send when that is higher (the send fee of the first
+        // 1000 bytes, which is the rate per kB).
+        return GetSendFee(nTransactionFee, 0);
     }
 
     bool tryGetBalances(WalletBalances& balances) override
@@ -1003,19 +1004,14 @@ public:
     {
         CoinControlSummary summary;
 
-        // Recipient side: pay amount, low-output flag, and the dummy outputs
-        // GetMinFee's dust check inspects. Mirrors the pre-migration
-        // updateLabels() exactly (the dummy script content is irrelevant to
-        // the fee; only the count and nValue matter).
+        // Recipient side: the pay amount and the low-output flag.
         CAmount pay_amount = 0;
-        CMutableTransaction tx_dummy;
         for (const int64_t amount : recipient_amounts) {
             pay_amount += amount;
             if (amount > 0) {
                 if (amount < CENT) {
                     summary.low_output = true;
                 }
-                tx_dummy.vout.push_back(CTxOut(amount, (CScript)std::vector<unsigned char>(24, 0)));
             }
         }
 
@@ -1059,9 +1055,7 @@ public:
             summary.bytes = bytes_inputs
                 + ((recipient_amounts.size() > 0 ? recipient_amounts.size() + 1 : 2) * 34) + 10;
 
-            const CAmount fee = nTransactionFee * (1 + (int64_t)summary.bytes / 1000);
-            const CAmount min_fee = GetMinFee(CTransaction(tx_dummy), 1000, GMF_SEND, summary.bytes);
-            summary.fee = std::max(fee, min_fee);
+            summary.fee = GetSendFee(nTransactionFee, summary.bytes);
 
             if (pay_amount > 0) {
                 // When subtracting fee from amount, the fee is absorbed by the

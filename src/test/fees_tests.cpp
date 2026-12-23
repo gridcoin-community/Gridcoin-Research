@@ -6,7 +6,11 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <limits>
+#include <string>
+#include <utility>
+#include <vector>
 
 BOOST_AUTO_TEST_SUITE(fees_tests)
 
@@ -93,6 +97,68 @@ BOOST_AUTO_TEST_CASE(max_tx_fee_rate_is_the_absurd_multiple_of_the_send_base_fee
     BOOST_CHECK_EQUAL(ABSURD_FEE_MULTIPLIER, 100);
     BOOST_CHECK_EQUAL(MaxTxFeeRate(), 100 * GetBaseFee(CTransaction(), GMF_SEND));
     BOOST_CHECK_EQUAL(MaxTxFeeRate(), CAmount{10000000});
+}
+
+// GetPayFee and GetSendFee hold the fee rule a wallet send pays: the larger
+// of GetMinFee's send-mode minimum and the configured fee per kB times
+// (1 + nBytes / 1000), the formula the wallet and RPC call sites wrote out.
+
+BOOST_AUTO_TEST_CASE(wallet_send_fee_matches_the_inline_formula)
+{
+    const CTransaction current;
+
+    CMutableTransaction v1_mtx;
+    v1_mtx.nVersion = 1;
+    const CTransaction v1(v1_mtx);
+
+    CMutableTransaction outputs_mtx;
+    outputs_mtx.vout.emplace_back(CENT - 1, CScript());
+    outputs_mtx.vout.emplace_back(COIN, CScript());
+    const CTransaction outputs(outputs_mtx);
+
+    BOOST_REQUIRE_EQUAL(current.nVersion, 2);
+    BOOST_REQUIRE_EQUAL(v1.nVersion, 1);
+    BOOST_REQUIRE_EQUAL(outputs.nVersion, 2);
+
+    // Either side of the 1000-byte steps, of the block-size surcharge (from
+    // 249000 bytes at a block size of 1000) and of MAX_MONEY (from 499000).
+    const std::vector<int64_t> sizes{0, 1, 999, 1000, 1001, 99999, 248999, 249000, 498999, 499000};
+    const std::vector<CAmount> rates{0, MIN_TX_FEE * 10, 5 * CENT};
+    const std::vector<std::pair<std::string, const CTransaction*>> txs{
+        {"current version", &current},
+        {"version 1", &v1},
+        {"a sub-CENT and a one-coin output", &outputs}};
+
+    for (const CAmount fee_per_kb : rates) {
+        for (const int64_t nBytes : sizes) {
+            const CAmount pay = fee_per_kb * (1 + nBytes / 1000);
+
+            for (const auto& [name, tx] : txs) {
+                BOOST_TEST_CONTEXT("fee_per_kb " << fee_per_kb << ", nBytes " << nBytes << ", " << name) {
+                    BOOST_CHECK_EQUAL(GetPayFee(fee_per_kb, nBytes), pay);
+                    BOOST_CHECK_EQUAL(GetSendFee(fee_per_kb, nBytes, *tx),
+                                      std::max(GetMinFee(*tx, 1000, GMF_SEND, nBytes), pay));
+                }
+            }
+
+            // The default is a current-version transaction, and the outputs
+            // of a current-version transaction do not change its fee.
+            BOOST_TEST_CONTEXT("fee_per_kb " << fee_per_kb << ", nBytes " << nBytes << ", defaults") {
+                BOOST_CHECK_EQUAL(GetSendFee(fee_per_kb, nBytes), GetSendFee(fee_per_kb, nBytes, CTransaction()));
+                BOOST_CHECK_EQUAL(GetSendFee(fee_per_kb, nBytes, outputs), GetSendFee(fee_per_kb, nBytes, current));
+            }
+        }
+    }
+
+    // The same rule in numbers: a current-version send pays at least 0.001
+    // times (1 + nBytes / 1000) and a version-1 send a tenth of that; a
+    // configured 0.05 per kB over 1001 bytes pays it twice; at 249000 bytes
+    // the surcharge doubles the minimum, and from 499000 the fee is MAX_MONEY.
+    BOOST_CHECK_EQUAL(GetSendFee(0, 0), CAmount{100000});
+    BOOST_CHECK_EQUAL(GetSendFee(0, 1000, v1), CAmount{20000});
+    BOOST_CHECK_EQUAL(GetSendFee(5 * CENT, 1001), 10 * CENT);
+    BOOST_CHECK_EQUAL(GetSendFee(0, 249000), CAmount{2 * 250 * 100000});
+    BOOST_CHECK_EQUAL(GetSendFee(0, 499000), MAX_MONEY);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
