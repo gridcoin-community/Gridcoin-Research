@@ -20,6 +20,10 @@ private slots:
     void futureIsReadyOnceTheJobIsGone();
     void runsQueuedJobsBeforeItGoes();
     void postWhileGoingIsRefused();
+    void drainWaitsForTheJobsPosted();
+    void drainStartsNoThread();
+    void drainGuardWaitsOnReturnAndOnThrow();
+    void unarmedDrainGuardDoesNotWait();
 };
 
 #endif // BITCOIN_QT_TEST_GUIIPCWORKERTESTS_H

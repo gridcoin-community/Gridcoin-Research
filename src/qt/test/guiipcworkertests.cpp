@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -55,6 +56,40 @@ public:
 
 private:
     std::atomic<bool>& m_destroyed;
+};
+
+//! Holds the jobs that wait on it until it is opened, or for ten seconds. Its destructor opens it,
+//! so declare it after the worker whose job it holds: the worker's join then cannot wait on it.
+class Gate
+{
+public:
+    Gate() : m_opened(m_promise.get_future().share()) {}
+    ~Gate() { Open(); }
+
+    Gate(const Gate&) = delete;
+    Gate& operator=(const Gate&) = delete;
+
+    void Open()
+    {
+        if (!m_done) {
+            m_done = true;
+            m_promise.set_value();
+        }
+    }
+
+    //! A job that sets \p ended once the gate has opened.
+    std::function<void()> Job(std::atomic<bool>& ended) const
+    {
+        return [opened = m_opened, &ended] {
+            opened.wait_for(10s);
+            ended = true;
+        };
+    }
+
+private:
+    std::promise<void> m_promise;
+    std::shared_future<void> m_opened;
+    bool m_done{false};
 };
 } // namespace
 
@@ -246,4 +281,86 @@ void GuiIpcWorkerTests::postWhileGoingIsRefused()
     QVERIFY(first.wait_for(0s) == std::future_status::ready);
     QCOMPARE(second_valid.load(), 0);
     QVERIFY(!second_ran.load());
+}
+
+// Drain() returns only once a job posted before it has ended.
+void GuiIpcWorkerTests::drainWaitsForTheJobsPosted()
+{
+    std::atomic<bool> ended{false};
+    GuiIpcWorker worker(Role::Modal);
+    Gate gate;
+
+    QVERIFY(worker.Post(gate.Job(ended)).valid());
+
+    // What it finds when it returns.
+    std::future<bool> drained = std::async(std::launch::async, [&worker, &ended] {
+        worker.Drain();
+        return ended.load();
+    });
+
+    const bool returned_early = drained.wait_for(200ms) == std::future_status::ready;
+    gate.Open();
+
+    QVERIFY(!returned_early);
+    QVERIFY(drained.wait_for(10s) == std::future_status::ready);
+    QVERIFY(drained.get());
+}
+
+// A worker that was given no job has no thread, and Drain() does not start one.
+void GuiIpcWorkerTests::drainStartsNoThread()
+{
+    GuiIpcWorker worker(Role::Modal);
+
+    worker.Drain();
+    QVERIFY(!worker.Started());
+
+    QVERIFY(ReadySoon(worker.Post([] {})));
+    QVERIFY(worker.Started());
+}
+
+// The guard waits for the job however its scope ends.
+void GuiIpcWorkerTests::drainGuardWaitsOnReturnAndOnThrow()
+{
+    for (const bool by_throw : {false, true}) {
+        std::atomic<bool> ended{false};
+        GuiIpcWorker worker(Role::Modal);
+        Gate gate;
+
+        QVERIFY(worker.Post(gate.Job(ended)).valid());
+
+        std::future<bool> left = std::async(std::launch::async, [&worker, &ended, by_throw] {
+            try {
+                const ModalWorkerDrainGuard guard{&worker, /*armed=*/true};
+                if (by_throw) throw std::runtime_error("left by an exception");
+            } catch (const std::runtime_error&) {
+            }
+            return ended.load();
+        });
+
+        const bool left_early = left.wait_for(200ms) == std::future_status::ready;
+        gate.Open();
+
+        QVERIFY2(!left_early, by_throw ? "left by a throw" : "left by a return");
+        QVERIFY(left.wait_for(10s) == std::future_status::ready);
+        QVERIFY(left.get());
+    }
+}
+
+// The split build does not arm it. Nor does a missing worker matter.
+void GuiIpcWorkerTests::unarmedDrainGuardDoesNotWait()
+{
+    std::atomic<bool> ended{false};
+    GuiIpcWorker worker(Role::Modal);
+    Gate gate;
+
+    const std::future<void> done = worker.Post(gate.Job(ended));
+
+    {
+        const ModalWorkerDrainGuard unarmed{&worker, /*armed=*/false};
+        const ModalWorkerDrainGuard no_worker{nullptr, /*armed=*/true};
+    }
+
+    QVERIFY(!ended.load());
+    gate.Open();
+    QVERIFY(ReadySoon(done));
 }

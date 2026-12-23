@@ -26,11 +26,13 @@ class QObject;
 namespace interfaces {
 class PSGTPoolContext;
 class VotingManager;
+class Wallet;
 } // namespace interfaces
 
 //! The models StartGridcoinQt builds for one GUI session, handed to the front
 //! end in a single attach. Every model is owned by StartGridcoinQt and outlives
-//! the front end's use of it; the front end only borrows them.
+//! the front end's use of it; the front end only borrows them. The wallet
+//! interface is the one exception: it is shared.
 struct ModelBundle
 {
     ClientModel& client;
@@ -43,6 +45,12 @@ struct ModelBundle
     //! call runner.
     interfaces::VotingManager& voting_manager;
     interfaces::PSGTPoolContext* psgt;
+    //! The wallet interface WalletModel reads. Shared, so that a passphrase
+    //! check still running on the modal GuiIpcWorker when the front end detaches
+    //! keeps the wallet it uses. Once the models are detached nothing else in
+    //! the front end may own it: in the split build a proxy that is still alive
+    //! when the connection is destroyed would hang the quit.
+    std::shared_ptr<interfaces::Wallet> wallet_interface;
 };
 
 //! What DeliverCoreMessage did with one core message.

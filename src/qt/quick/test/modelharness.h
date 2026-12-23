@@ -283,13 +283,16 @@ public:
     qt_test::QmlFakeWallet& wallet() { return *wallet_fake; }
 
     //! The models as QmlFrontEnd::attachModels takes them.
-    ModelBundle bundle() { return ModelBundle{client, wallet_model, mrc, researcher, voting, voting_manager, nullptr}; }
+    ModelBundle bundle()
+    {
+        return ModelBundle{client, wallet_model, mrc, researcher, voting, voting_manager, nullptr, wallet_fake};
+    }
 
     ModelHarnessIsolation isolation;
     StatusFakeNode node;
     qt_test::FakeSideStakeManager side_stakes;
     OptionsModel options{node, side_stakes};
-    std::unique_ptr<qt_test::QmlFakeWallet> wallet_fake;
+    std::shared_ptr<qt_test::QmlFakeWallet> wallet_fake;
     qt_test::QmlFakeWalletTxSource tx_source;
     std::shared_ptr<interfaces::WalletCoinSource> coin_source{interfaces::MakeSyntheticCoinSource(0, 1)};
     qt_test::FakeResearcherContext researcher_context;
