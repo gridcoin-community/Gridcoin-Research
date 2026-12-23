@@ -2514,6 +2514,11 @@ __db_vrfy_duptype(dbp, vdp, pgno, flags)
  *	done, so each page gets printed exactly once and we don't get caught
  *	in any cycles.
  *
+ *	A caller that sets DB_SA_SKIPFIRSTKEY has printed the key and leaves its
+ *	data item to us.  If we find nothing here to print, print an
+ *	"UNKNOWN_DATA", as __bam_salvage does for a data item it can't print, or
+ *	every key and data item printed from here on would trade places.
+ *
  * PUBLIC: int __db_salvage_duptree __P((DB *, VRFY_DBINFO *, db_pgno_t,
  * PUBLIC:     DBT *, void *, int (*)(void *, const void *), u_int32_t));
  */
@@ -2528,17 +2533,27 @@ __db_salvage_duptree(dbp, vdp, pgno, key, handle, callback, flags)
 	u_int32_t flags;
 {
 	DB_MPOOLFILE *mpf;
+	DBT unknown_data;
 	PAGE *h;
-	int ret, t_ret;
+	int ret, salvaged, t_ret;
 
 	mpf = dbp->mpf;
+	h = NULL;
+	salvaged = 0;
 
-	if (pgno == PGNO_INVALID || !IS_VALID_PGNO(pgno))
-		return (DB_VERIFY_BAD);
+	DB_INIT_DBT(unknown_data, "UNKNOWN_DATA", sizeof("UNKNOWN_DATA") - 1);
+
+	if (pgno == PGNO_INVALID || !IS_VALID_PGNO(pgno)) {
+		ret = DB_VERIFY_BAD;
+		goto err;
+	}
 
 	/* We have a plausible page.  Try it. */
-	if ((ret = __memp_fget(mpf, &pgno, vdp->thread_info, NULL, 0, &h)) != 0)
-		return (ret);
+	if ((ret =
+	    __memp_fget(mpf, &pgno, vdp->thread_info, NULL, 0, &h)) != 0) {
+		h = NULL;
+		goto err;
+	}
 
 	switch (TYPE(h)) {
 	case P_IBTREE:
@@ -2552,12 +2567,14 @@ __db_salvage_duptree(dbp, vdp, pgno, key, handle, callback, flags)
 		/*
 		 * We have a known-healthy internal page.  Walk it.
 		 */
+		salvaged = 1;
 		if ((ret = __bam_salvage_walkdupint(dbp, vdp, h, key,
 		    handle, callback, flags)) != 0)
 			goto err;
 		break;
 	case P_LRECNO:
 	case P_LDUP:
+		salvaged = 1;
 		if ((ret = __bam_salvage(dbp,
 		    vdp, pgno, TYPE(h), h, handle, callback, key, flags)) != 0)
 			goto err;
@@ -2567,8 +2584,12 @@ __db_salvage_duptree(dbp, vdp, pgno, key, handle, callback, flags)
 		goto err;
 	}
 
-err:	if ((t_ret = __memp_fput(mpf,
+err:	if (h != NULL && (t_ret = __memp_fput(mpf,
 	     vdp->thread_info, h, dbp->priority)) != 0 && ret == 0)
+		ret = t_ret;
+	if (!salvaged && LF_ISSET(DB_SA_SKIPFIRSTKEY) &&
+	    (t_ret = __db_vrfy_prdbt(&unknown_data,
+	    0, " ", handle, callback, 0, 0, vdp)) != 0 && ret == 0)
 		ret = t_ret;
 	return (ret);
 }

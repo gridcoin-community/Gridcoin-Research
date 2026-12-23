@@ -18,7 +18,9 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef WIN32
@@ -211,6 +213,10 @@ BOOST_AUTO_TEST_CASE(salvage_writes_every_record_of_a_large_wallet)
     env.Close();
 }
 
+// The fixes that the cases from here on test are in the bundled Berkeley DB. A build with
+// SYSTEM_BDB=ON links the system's, which does not have them.
+#ifndef SYSTEM_BDB
+
 // The verify that every start runs on the wallet file marks where each item of a btree page
 // begins and ends, in a table with one entry for each byte of the page. It checks an item's
 // length against the page size, which leaves out the item's header and its alignment, and it
@@ -297,5 +303,194 @@ BOOST_AUTO_TEST_CASE(verify_marks_no_item_end_past_its_page_table)
     }
     env.Close();
 }
+
+namespace {
+//! What the pairing cases below salvage: a file of records over several leaf pages, at any page
+//! size from 4096 bytes to the largest, 64 KiB.
+constexpr size_t PAIRING_RECORDS = 400;
+
+std::string PairingKey(size_t i) { return strprintf("record %04u", i); }
+
+//! The value starts with bytes that read as a tree of duplicates, for a slot to point at. An item
+//! is its length (bytes 0-1), its type (byte 2) and its data, and starts at a multiple of four,
+//! so the second byte of the value is at one as well. From there, an item that is a tree of
+//! duplicates has its type (2) at byte 2 and its page number, 0 here, at bytes 4-7.
+std::string PairingValue(size_t i)
+{
+    return std::string("\0\0\0\x02\0\0\0\0\0", 9) + strprintf("%0700u", i);
+}
+
+void WritePairingRecords(const std::string& file)
+{
+    CDBEnv env;
+    BOOST_REQUIRE(env.Open(GetDataDir()));
+    Db db(&env.dbenv, 0);
+    BOOST_REQUIRE_EQUAL(db.open(nullptr, file.c_str(), "main", DB_BTREE, DB_CREATE | DB_AUTO_COMMIT, 0), 0);
+    size_t failed = 0;
+    for (size_t i = 0; i < PAIRING_RECORDS; ++i) {
+        std::string key = PairingKey(i);
+        std::string value = PairingValue(i);
+        Dbt k(key.data(), key.size());
+        Dbt v(value.data(), value.size());
+        if (db.put(nullptr, &k, &v, 0) != 0) ++failed;
+    }
+    BOOST_REQUIRE_EQUAL(failed, 0U);
+    BOOST_REQUIRE_EQUAL(db.close(0), 0);
+    env.Close();
+}
+
+//! The bytes of the file, and where the first leaf page of its records starts that has room for
+//! two slots behind its entries and has leaf pages behind it.
+struct PairingFile
+{
+    fs::path path;
+    std::vector<unsigned char> bytes;
+    uint32_t page{0}; //!< The number of the leaf page.
+    size_t at{0};     //!< Where the leaf page starts.
+
+    explicit PairingFile(const std::string& file) : path(GetDataDir() / file)
+    {
+        fsbridge::ifstream in(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+
+        // The page size is at bytes 20-23 of the metadata page, the first page.
+        uint32_t page_size = 0;
+        BOOST_REQUIRE(bytes.size() >= 24);
+        std::memcpy(&page_size, &bytes[20], sizeof(page_size));
+        BOOST_REQUIRE(page_size >= 4096 && bytes.size() % page_size == 0);
+
+        // A btree leaf page (type 5 at byte 25) has the count of its entries at bytes 20-21, the
+        // offset of its lowest item at bytes 22-23, and its entries' offsets from byte 26: a
+        // key, its value, the next key. The first two pages list the file's databases.
+        size_t leaves_behind = 0;
+        for (uint32_t i = 2; i < bytes.size() / page_size; ++i) {
+            const size_t start = size_t{i} * page_size;
+            if (bytes[start + 25] != 5) continue;
+            if (page != 0) {
+                ++leaves_behind;
+            } else if (U16(start + 20) >= 2 && U16(start + 20) % 2 == 0
+                       && 26 + 2 * (size_t{U16(start + 20)} + 2) <= U16(start + 22)) {
+                page = i;
+                at = start;
+            }
+        }
+        BOOST_REQUIRE(page != 0);
+        BOOST_REQUIRE(leaves_behind > 0);
+    }
+
+    //! Berkeley DB writes its pages in the byte order of the host.
+    uint16_t U16(size_t pos) const
+    {
+        uint16_t value;
+        std::memcpy(&value, &bytes[pos], sizeof(value));
+        return value;
+    }
+
+    uint16_t Entries() const { return U16(at + 20); }
+    size_t Slot(size_t i) const { return at + 26 + 2 * i; }
+
+    //! The data of the item that a slot of the leaf page points at.
+    std::string Item(size_t slot) const
+    {
+        const size_t item = at + U16(Slot(slot));
+        return std::string(reinterpret_cast<const char*>(&bytes[item + 3]), U16(item));
+    }
+
+    void Write() const
+    {
+        fsbridge::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        BOOST_REQUIRE(out.good());
+    }
+};
+
+//! Salvages the file and returns how many of its records did not come back with their own value.
+//! The record odd_key is looked for with odd_value instead.
+size_t MissingAfterSalvage(const std::string& file, bool aggressive, const std::string& odd_key,
+                           const std::string& odd_value)
+{
+    CDBEnv env;
+    BOOST_REQUIRE(env.Open(GetDataDir()));
+    std::vector<CDBEnv::KeyValPair> rows;
+    env.Salvage(file, aggressive, rows);
+    env.Close();
+
+    std::set<std::pair<std::string, std::string>> found;
+    for (const CDBEnv::KeyValPair& row : rows) {
+        found.emplace(std::string(row.first.begin(), row.first.end()),
+                      std::string(row.second.begin(), row.second.end()));
+    }
+    // The key whose value the salvage could not read is there, so it got to what the case made.
+    BOOST_CHECK(found.count({odd_key, "UNKNOWN_DATA"}));
+
+    size_t missing = 0;
+    for (size_t i = 0; i < PAIRING_RECORDS; ++i) {
+        const std::string key = PairingKey(i);
+        if (!found.count({key, key == odd_key ? odd_value : PairingValue(i)})) ++missing;
+    }
+    return missing;
+}
+} // namespace
+
+// An aggressive salvage reads the slots of a btree leaf page past its entries too, and prints a
+// key or a value for each, which CDBEnv::Salvage reads back in pairs. Such a slot is left from
+// an earlier use of the page and can point into the middle of an item. Where the bytes there
+// read as a tree of duplicates (type 2) and the page number in them is in the file,
+// __db_salvage_duptree finds no such tree. It printed nothing then, so the key before it had no
+// value, every pair behind it was made of one record's value and the next one's key, and the
+// wallet's salvage dropped those as records of no type, private keys among them.
+// Here such a slot is written behind the entries of a leaf page, once with page number 0 and
+// once with the number of that page. The salvage returns every record with its value.
+// Production change that would fail this: __db_salvage_duptree (src/bdb53/src/db/db_vrfy.c)
+// printing nothing where it finds no tree of duplicates and its caller has printed the key.
+BOOST_AUTO_TEST_CASE(aggressive_salvage_keeps_pairs_past_a_slot_with_no_duplicate_tree)
+{
+    for (const bool leaf_number : {false, true}) {
+        BOOST_TEST_CONTEXT("page number " << (leaf_number ? "of a leaf page" : "0")) {
+            ScratchDataDir datadir;
+            const std::string file = "wallet.dat";
+            WritePairingRecords(file);
+
+            PairingFile pages(file);
+            const uint16_t key_offset = pages.U16(pages.Slot(0));
+            const uint16_t value_offset = pages.U16(pages.Slot(1));
+            const uint16_t tree_offset = value_offset + 4;
+            BOOST_REQUIRE_EQUAL(value_offset % 4, 0);
+            BOOST_REQUIRE_EQUAL(int{pages.bytes[pages.at + tree_offset + 2]}, 2);
+            if (leaf_number) {
+                std::memcpy(&pages.bytes[pages.at + tree_offset + 4], &pages.page, sizeof(pages.page));
+            }
+            std::memcpy(&pages.bytes[pages.Slot(pages.Entries())], &key_offset, sizeof(key_offset));
+            std::memcpy(&pages.bytes[pages.Slot(pages.Entries() + 1)], &tree_offset, sizeof(tree_offset));
+            pages.Write();
+
+            BOOST_CHECK_EQUAL(MissingAfterSalvage(file, /*aggressive=*/true, pages.Item(0), pages.Item(1)), 0U);
+        }
+    }
+}
+
+// Berkeley DB deletes a record in two steps: it flags the record's value as deleted, and takes
+// the key and the value off the page when the cursor closes. A salvage that is not aggressive
+// passes over a flagged item. In a file left between the two steps it printed the key and not
+// the value, so every pair behind it was out of step, as above, and it reported no error.
+// Here the value of the first record of a leaf page is flagged. The salvage returns every other
+// record with its value.
+// Production change that would fail this: __bam_salvage (src/bdb53/src/btree/bt_verify.c)
+// printing nothing for a flagged value whose key it has printed.
+BOOST_AUTO_TEST_CASE(salvage_keeps_pairs_past_a_value_flagged_as_deleted)
+{
+    ScratchDataDir datadir;
+    const std::string file = "wallet.dat";
+    WritePairingRecords(file);
+
+    PairingFile pages(file);
+    unsigned char& type = pages.bytes[pages.at + pages.U16(pages.Slot(1)) + 2];
+    BOOST_REQUIRE_EQUAL(int{type}, 1);
+    type |= 0x80;
+    pages.Write();
+
+    BOOST_CHECK_EQUAL(MissingAfterSalvage(file, /*aggressive=*/false, pages.Item(0), "UNKNOWN_DATA"), 0U);
+}
+#endif // SYSTEM_BDB
 
 BOOST_AUTO_TEST_SUITE_END()
