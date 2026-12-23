@@ -160,13 +160,17 @@ public:
     EfficiencyReport GetEfficiencyReport() const;
 
     //!
-    //! \brief Get the coinstake transaction of the last block mined by this
-    //! node.
+    //! \brief Get the last known coinstake of this wallet that is in the main
+    //! chain: the cached one while it is still confirmed, otherwise the newest
+    //! one found by scanning the wallet.
     //!
-    //! \param wallet Used to search for the transaction if not cached.
+    //! A newer stake that this node's miner did not record is not seen while
+    //! the cached one is confirmed.
     //!
-    //! \return The most recent coinstake transaction or none if the node never
-    //! mined a block before.
+    //! \param wallet The wallet to look the transaction up in.
+    //!
+    //! \return That transaction, or none if the wallet has no coinstake in the
+    //! main chain.
     //!
     std::optional<CWalletTx> GetLastStake(CWallet& wallet);
 
