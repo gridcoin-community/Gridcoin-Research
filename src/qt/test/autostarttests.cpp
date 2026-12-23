@@ -33,7 +33,8 @@
 //! The Qt test main selects no chain, so each case selects its own with
 //! SelectParams(). A selection cannot be undone; that is harmless because every
 //! other class in this binary that reads Params() selects its chain first
-//! (RPCConsoleTests, whose file commands take the data directory).
+//! (RPCConsoleTests, whose file commands take the data directory, and
+//! SendFeeNegotiatorTests, which sends to addresses of the chain).
 //!
 
 #ifdef Q_OS_LINUX

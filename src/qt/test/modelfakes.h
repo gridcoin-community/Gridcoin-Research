@@ -16,12 +16,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 //! Fakes of the interfaces the GUI models read, so a test can build the real
@@ -411,6 +414,442 @@ public:
     }
 
     interfaces::MRCSubmitResult submitConfirmed(CAmount, bool, CAmount, CAmount) override { return {}; }
+};
+
+//! A QmlFakeWallet whose lock state, passphrase, capability and send results
+//! are scripted, and which logs every call of the methods the passphrase and
+//! send paths make (with the calling thread), so a test can check which calls
+//! were made, in which order and on which thread. Every member can be used from
+//! a test thread while another thread calls the fake. A call can be held on a
+//! FakeLatch, and each logged method can be scripted to throw.
+//!
+//! It answers as the real wallet does where the callers depend on it: there is
+//! one capability slot, which beginElevation replaces and endElevation empties
+//! whichever capability is in it; a locked wallet is unlocked for staking only
+//! until its capability ends; and an encrypted wallet that is not fully
+//! unlocked sends only under a Send capability, and never while it is locked.
+class ScriptedWallet : public QmlFakeWallet
+{
+public:
+    enum class Method {
+        GetLockState,
+        UnlockWallet,
+        ElevateWallet,
+        LockWallet,
+        RestrictToStakingOnly,
+        BeginElevation,
+        EndElevation,
+        FeeRate,
+        SendCoins,
+        Op,
+    };
+
+    //! One logged call. The passphrase and its capacity are set for
+    //! unlockWallet, elevateWallet and beginElevation, the staking flag for the
+    //! first and the kind for the last; the recipients, the coin control and
+    //! the accepted fee for sendCoins.
+    struct Call {
+        Method method;
+        std::thread::id thread;
+        bool staking_only{false};
+        std::size_t capacity{0};
+        std::string passphrase;
+        std::optional<CapabilityKind> kind;
+        std::vector<interfaces::WalletSendRecipient> recipients;
+        std::optional<interfaces::WalletCoinControl> coin_control;
+        int64_t accepted_fee{0};
+    };
+
+    //! What a method with a throw switch set throws, after logging.
+    enum class ThrowKind { None, Runtime, NonStd };
+
+    // Optional latches, waited on when set: getLockState at its start,
+    // beginElevation, endElevation and getTransactionFeeRate after logging,
+    // sendCoins from the call m_send_latch_from on (zero-based).
+    std::atomic<FakeLatch*> m_read_latch{nullptr};
+    std::atomic<FakeLatch*> m_begin_latch{nullptr};
+    std::atomic<FakeLatch*> m_end_latch{nullptr};
+    std::atomic<FakeLatch*> m_fee_rate_latch{nullptr};
+    std::atomic<FakeLatch*> m_send_latch{nullptr};
+    std::atomic<int> m_send_latch_from{0};
+
+    //! beginElevation waits on its latch to the end, as a check already under
+    //! way does. Otherwise the caller's cancel ends the wait, and the
+    //! passphrase is not checked.
+    std::atomic<bool> m_ignore_cancel{false};
+    //! Set when beginElevation found its caller's cancel requested while it
+    //! waited on its latch.
+    std::atomic<bool> m_saw_cancel{false};
+
+    //! What getTransactionFeeRate returns.
+    std::atomic<CAmount> m_fee_rate{100000};
+
+    //! Logs an Op entry with the calling thread: a test's posted operation
+    //! calls it, so the log shows where the operation ran among the wallet
+    //! calls.
+    void recordOp()
+    {
+        Call call{};
+        call.method = Method::Op;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+    }
+
+    //! Every call so far, in order.
+    std::vector<Call> log() const
+    {
+        std::lock_guard<std::mutex> lock(m_log_mutex);
+        return m_log;
+    }
+    int lockStateCalls() const { return Count(Method::GetLockState); }
+    int unlockCalls() const { return Count(Method::UnlockWallet); }
+    int elevateCalls() const { return Count(Method::ElevateWallet); }
+    int lockCalls() const { return Count(Method::LockWallet); }
+    int restrictCalls() const { return Count(Method::RestrictToStakingOnly); }
+    int beginCalls() const { return Count(Method::BeginElevation); }
+    int endCalls() const { return Count(Method::EndElevation); }
+    int feeRateCalls() const { return Count(Method::FeeRate); }
+    int sendCalls() const { return Count(Method::SendCoins); }
+    int opCalls() const { return Count(Method::Op); }
+
+    //! Sets the lock state (crypted, locked, unlocked for staking only).
+    void setLockState(bool crypted, bool locked, bool staking_only)
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_lock_state = interfaces::WalletLockState{};
+        m_lock_state.crypted = crypted;
+        m_lock_state.locked = locked;
+        m_lock_state.unlocked_for_staking_only = staking_only;
+    }
+    interfaces::WalletLockState lockState() const
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        return m_lock_state;
+    }
+    //! After the next getLockState, the state becomes `next`; that read
+    //! itself returns the state before the change.
+    void flipAfterNextRead(interfaces::WalletLockState next)
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_flip = next;
+    }
+
+    void setPassphrase(std::string passphrase)
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_passphrase = std::move(passphrase);
+    }
+    std::string passphrase() const
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        return m_passphrase;
+    }
+
+    //! The kind of the capability in the slot, if there is one.
+    std::optional<CapabilityKind> capability() const
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        return m_capability;
+    }
+    //! The capability passes its deadline. The unlock it made for itself, if it
+    //! made one, ends with it.
+    void expireCapability()
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        EndCapabilityLocked();
+    }
+
+    //! The results the next sendCoins calls return, in order.
+    void scriptSend(std::vector<interfaces::SendCoinsResult> results)
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_send_results.assign(results.begin(), results.end());
+    }
+    //! The next sendCoins that is let through commits, and the wallet locks
+    //! during the commit, whatever its scripted result says.
+    void commitAndLockOnNextSend()
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_commit_and_lock = true;
+    }
+    //! The sendCoins calls that committed: those that returned OK, and the one
+    //! commitAndLockOnNextSend() asked for.
+    int commits() const
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        return m_commits;
+    }
+
+    //! Makes `method` throw after logging: a std::runtime_error carrying
+    //! `text`, or a non-standard exception. ThrowKind::None clears it.
+    void setThrow(Method method, ThrowKind kind, std::string text = {})
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_throws[method] = std::make_pair(kind, std::move(text));
+    }
+
+    //! Logs, waits on the read latch, reads the state, then applies a
+    //! one-shot change set by flipAfterNextRead. It does not call
+    //! QmlFakeWallet::getLockState.
+    interfaces::WalletLockState getLockState() override
+    {
+        Call call{};
+        call.method = Method::GetLockState;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+        if (FakeLatch* latch = m_read_latch.load()) latch->wait();
+        MaybeThrow(Method::GetLockState);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        const interfaces::WalletLockState state = m_lock_state;
+        if (m_flip) {
+            m_lock_state = *m_flip;
+            m_flip.reset();
+        }
+        return state;
+    }
+
+    //! The right passphrase without staking_only unlocks fully; with
+    //! staking_only it leaves the state alone and returns whether the
+    //! passphrase is right; a wrong one returns false.
+    bool unlockWallet(const SecureString& passphrase, bool staking_only) override
+    {
+        Call call = PassphraseCall(Method::UnlockWallet, passphrase);
+        call.staking_only = staking_only;
+        const std::string given = call.passphrase;
+        Log(std::move(call));
+        MaybeThrow(Method::UnlockWallet);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        const bool right = given == m_passphrase;
+        if (!right) return false;
+        if (staking_only) return true;
+        m_lock_state.crypted = true;
+        m_lock_state.locked = false;
+        m_lock_state.unlocked_for_staking_only = false;
+        return true;
+    }
+
+    //! Always refused, as the real wallet refuses it.
+    bool elevateWallet(const SecureString& passphrase) override
+    {
+        Log(PassphraseCall(Method::ElevateWallet, passphrase));
+        MaybeThrow(Method::ElevateWallet);
+        return false;
+    }
+
+    //! Locks a crypted wallet (true); an unencrypted one is left alone
+    //! (false). A capability in the slot stays. It does not call the
+    //! QmlFakeWallet base.
+    bool lockWallet() override
+    {
+        Call call{};
+        call.method = Method::LockWallet;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+        MaybeThrow(Method::LockWallet);
+        return LockNow();
+    }
+
+    //! As lockWallet(), for a test to lock the wallet by something other than
+    //! the code under test; it is not logged.
+    bool LockNow()
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        return LockLocked();
+    }
+
+    //! A fully unlocked wallet is narrowed to staking only (true), and anything
+    //! else is false.
+    bool restrictToStakingOnly() override
+    {
+        Call call{};
+        call.method = Method::RestrictToStakingOnly;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+        MaybeThrow(Method::RestrictToStakingOnly);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        const bool full = m_lock_state.crypted && !m_lock_state.locked && !m_lock_state.unlocked_for_staking_only;
+        if (!full) return false;
+        m_lock_state.unlocked_for_staking_only = true;
+        return true;
+    }
+
+    //! The right passphrase puts a capability of `kind` in the slot, unlocking a
+    //! locked wallet for staking only first. Any capability already there ends,
+    //! also when the passphrase is refused.
+    bool beginElevation(const SecureString& passphrase, CapabilityKind kind) override
+    {
+        Call call = PassphraseCall(Method::BeginElevation, passphrase);
+        call.kind = kind;
+        const std::string given = call.passphrase;
+        Log(std::move(call));
+        if (FakeLatch* latch = m_begin_latch.load()) {
+            for (int i = 0; i < 30000 && !latch->open; ++i) {
+                if (PassphraseAttemptCancel::Requested()) {
+                    m_saw_cancel = true;
+                    if (!m_ignore_cancel) break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        MaybeThrow(Method::BeginElevation);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        EndCapabilityLocked();
+        if (m_saw_cancel && !m_ignore_cancel) return false;
+        if (!m_lock_state.crypted) return true;
+        if (given != m_passphrase) return false;
+        m_relock_with_capability = m_lock_state.locked;
+        if (m_lock_state.locked) {
+            m_lock_state.locked = false;
+            m_lock_state.unlocked_for_staking_only = true;
+        }
+        m_capability = kind;
+        return true;
+    }
+
+    void endElevation() override
+    {
+        Call call{};
+        call.method = Method::EndElevation;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+        if (FakeLatch* latch = m_end_latch.load()) latch->wait();
+        MaybeThrow(Method::EndElevation);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        EndCapabilityLocked();
+    }
+
+    CAmount getTransactionFeeRate() override
+    {
+        Call call{};
+        call.method = Method::FeeRate;
+        call.thread = std::this_thread::get_id();
+        Log(std::move(call));
+        if (FakeLatch* latch = m_fee_rate_latch.load()) latch->wait();
+        MaybeThrow(Method::FeeRate);
+        return m_fee_rate;
+    }
+
+    //! An encrypted wallet that is locked, or that is unlocked for staking only
+    //! with no Send capability, returns WalletUnlockedForStakingOnly and leaves
+    //! the script alone. Otherwise the next scripted result is returned; past
+    //! the end of the script, a default SendCoinsResult
+    //! (TransactionCreationFailed).
+    interfaces::SendCoinsResult sendCoins(const std::vector<interfaces::WalletSendRecipient>& recipients,
+                                          const std::optional<interfaces::WalletCoinControl>& coin_control,
+                                          int64_t accepted_fee) override
+    {
+        Call call{};
+        call.method = Method::SendCoins;
+        call.thread = std::this_thread::get_id();
+        call.recipients = recipients;
+        call.coin_control = coin_control;
+        call.accepted_fee = accepted_fee;
+        const int index = Log(std::move(call));
+        FakeLatch* latch = m_send_latch.load();
+        if (latch && index >= m_send_latch_from.load()) latch->wait();
+        MaybeThrow(Method::SendCoins);
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        interfaces::SendCoinsResult result;
+        const bool authorised =
+            !m_lock_state.crypted ||
+            (!m_lock_state.locked &&
+             (!m_lock_state.unlocked_for_staking_only || m_capability == CapabilityKind::Send));
+        if (!authorised) {
+            result.status = interfaces::SendCoinsStatus::WalletUnlockedForStakingOnly;
+            return result;
+        }
+        if (!m_send_results.empty()) {
+            result = m_send_results.front();
+            m_send_results.pop_front();
+        }
+        if (result.status == interfaces::SendCoinsStatus::OK || m_commit_and_lock) ++m_commits;
+        if (m_commit_and_lock) {
+            m_commit_and_lock = false;
+            LockLocked();
+        }
+        return result;
+    }
+
+private:
+    static Call PassphraseCall(Method method, const SecureString& passphrase)
+    {
+        Call call{};
+        call.method = method;
+        call.thread = std::this_thread::get_id();
+        call.capacity = passphrase.capacity();
+        call.passphrase.assign(passphrase.begin(), passphrase.end());
+        return call;
+    }
+
+    // The two below are called with m_state_mutex held.
+    bool LockLocked()
+    {
+        if (!m_lock_state.crypted) return false;
+        m_lock_state.locked = true;
+        m_lock_state.unlocked_for_staking_only = false;
+        return true;
+    }
+    void EndCapabilityLocked()
+    {
+        if (!m_capability) return;
+        m_capability.reset();
+        if (m_relock_with_capability) LockLocked();
+        m_relock_with_capability = false;
+    }
+
+    //! Appends `call` to the log and returns how many calls of its method came
+    //! before it. The log lock is released before the caller waits on a latch.
+    int Log(Call call)
+    {
+        std::lock_guard<std::mutex> lock(m_log_mutex);
+        int before = 0;
+        for (const Call& logged : m_log) {
+            if (logged.method == call.method) ++before;
+        }
+        m_log.push_back(std::move(call));
+        return before;
+    }
+
+    int Count(Method method) const
+    {
+        std::lock_guard<std::mutex> lock(m_log_mutex);
+        int count = 0;
+        for (const Call& logged : m_log) {
+            if (logged.method == method) ++count;
+        }
+        return count;
+    }
+
+    void MaybeThrow(Method method)
+    {
+        ThrowKind kind = ThrowKind::None;
+        std::string text;
+        {
+            std::lock_guard<std::mutex> lock(m_state_mutex);
+            const auto it = m_throws.find(method);
+            if (it == m_throws.end()) return;
+            kind = it->second.first;
+            text = it->second.second;
+        }
+        if (kind == ThrowKind::Runtime) throw std::runtime_error(text);
+        if (kind == ThrowKind::NonStd) throw 1;
+    }
+
+    mutable std::mutex m_log_mutex;
+    std::vector<Call> m_log;
+
+    //! Guards QmlFakeWallet::m_lock_state and every scripted value below.
+    mutable std::mutex m_state_mutex;
+    std::optional<interfaces::WalletLockState> m_flip;
+    std::string m_passphrase;
+    std::optional<CapabilityKind> m_capability;
+    //! The capability in the slot unlocked the wallet, which locks again when
+    //! it ends.
+    bool m_relock_with_capability{false};
+    std::deque<interfaces::SendCoinsResult> m_send_results;
+    bool m_commit_and_lock{false};
+    int m_commits{0};
+    std::map<Method, std::pair<ThrowKind, std::string>> m_throws;
 };
 
 } // namespace qt_test
