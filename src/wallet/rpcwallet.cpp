@@ -4129,9 +4129,34 @@ static const RPCHelpMan walletdiagnose_help{
 };
 const RPCHelpMan& walletdiagnose_helpman() { return walletdiagnose_help; }
 
+using DiagnoseTestSet = std::set<std::pair<std::string, std::unique_ptr<DiagnoseLib::Diagnose>>>;
+
+//! walletdiagnose's state phase: the researcher mode and the checks that read
+//! chain or researcher state, all under the caller's one cs_main hold, so that
+//! no block connection or researcher reload lands between or inside them.
+static void RunDiagnoseStatePhase(const DiagnoseTestSet& testSet) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    // Resolve the researcher mode the tests branch on (reads core researcher
+    // state, not the GUI model).
+    DiagnoseLib::Diagnose::setResearcherModel();
+
+    for (const auto& i : testSet) {
+        if (DiagnoseLib::Diagnose::RunsUnderCsMain(i.second->getTestName())) {
+            i.second->runCheck();
+        }
+    }
+}
+
 UniValue walletdiagnose(const UniValue& params)
 {
-    std::set<std::pair<std::string , unique_ptr<DiagnoseLib::Diagnose>>> testSet;
+    // One diagnostic run at a time, this RPC's or the Diagnostics dialog's. The
+    // lock covers the run from the tests' construction through the destruction
+    // of testSet, which is declared after it. cs_main is taken only for the
+    // state phase below; cs_wallet is never taken here.
+    AssertLockNotHeld(DiagnoseLib::Diagnose::cs_diagnose_run);
+    LOCK(DiagnoseLib::Diagnose::cs_diagnose_run);
+
+    DiagnoseTestSet testSet;
     //Construct the tests needed.
     //If need to add a test m just add it to the below set.
     //Check Diagnose.h for the base class to create tests.
@@ -4160,14 +4185,27 @@ UniValue walletdiagnose(const UniValue& params)
     testSet.insert(make_pair(std::string("check_etts"),
                              std::make_unique<DiagnoseLib::CheckETTS>()));
 
+    // Network phase: the checks that read no chain or researcher state, with no
+    // cs_main held, since they can wait on the network. In label order
+    // check_connection_count runs before verify_clock and verify_tcp_port, which
+    // read its result.
+    for (auto& i : testSet) {
+        if (!DiagnoseLib::Diagnose::RunsUnderCsMain(i.second->getTestName())) {
+            i.second->runCheck();
+        }
+    }
+
+    {
+        LOCK(cs_main);
+        RunDiagnoseStatePhase(testSet);
+    }
+
     UniValue obj(UniValue::VOBJ);
-    LOCK2(cs_main, pwalletMain->cs_wallet);
 
     for (auto& i : testSet) {
         auto& diagnosetest = i.second;
         auto diagnoselabel = i.first;
         UniValue diff(UniValue::VOBJ);
-        diagnosetest->runCheck();
         const std::string tooltip = DiagnoseLib::ArgSubstitute(diagnosetest->getResultsTip(),
                                                                diagnosetest->getTipArgs());
         const std::string result = DiagnoseLib::ArgSubstitute(diagnosetest->getResultsString(),

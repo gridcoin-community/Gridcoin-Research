@@ -707,6 +707,13 @@ taken under it, and nothing is called but lock-free reads of the shutdown flag
 and the attempt's cancel token. A passphrase attempt waits for its turn on it,
 so it is never taken under `cs_main` or `cs_wallet`.
 
+`DiagnoseLib::Diagnose::cs_diagnose_run`, which keeps two diagnostic runs
+(`walletdiagnose` and `Node::runDiagnostics()`) from overlapping, comes before
+all of the above: `walletdiagnose` holds it while it takes `cs_main` for its
+state checks, and either run holds it while its checks take `cs_main`,
+`cs_wallet` and the diagnostics' own `cs_diagnostictests`, so it is never taken
+under any of them.
+
 This ordering applies regardless of whether you use `LOCK2` or separate `LOCK`
 statements. The `DEBUG_LOCKORDER` build flag will detect violations at runtime
 and report them in `debug.log`.
