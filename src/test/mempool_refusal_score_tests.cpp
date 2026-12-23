@@ -7,6 +7,7 @@
 //! carries no score.
 
 #include "amount.h"
+#include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "gridcoin/beacon.h"
 #include "gridcoin/claim.h"
@@ -179,6 +180,45 @@ BOOST_AUTO_TEST_CASE(a_beacon_payload_of_the_other_side_s_version_is_refused_wit
         BOOST_CHECK(!offered.m_accepted);
         BOOST_CHECK_EQUAL(offered.m_reason, "bad-beacon-version");
         BOOST_CHECK_EQUAL(offered.m_score, 0);
+    }
+}
+
+// An input without a relative lock has no part in whether the sequence locks of a transaction are satisfied.
+BOOST_AUTO_TEST_CASE(an_input_without_a_relative_lock_does_not_count_for_the_sequence_locks)
+{
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE_GE(coins.size(), 2U);
+
+    LOCK(cs_main);
+
+    const auto satisfied = [](const std::vector<CTxIn>& inputs) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin = inputs;
+
+        return CheckSequenceLocks(CTransaction(mtx), 0, pindexBest);
+    };
+
+    const COutPoint unknown_coin(uint256S("0x01"), 0);
+
+    // Locks of one block and of none. A coin of the genesis block counts as one of the next block, so one block is not
+    // satisfied.
+    const CTxIn one_block(coins[0], CScript(), 1);
+    const CTxIn no_wait(coins[0], CScript(), 0);
+
+    BOOST_CHECK(!satisfied({one_block}));
+    BOOST_CHECK(satisfied({no_wait}));
+
+    for (const COutPoint& other : {coins[1], unknown_coin}) {
+        for (const uint32_t sequence : {SEQUENCE_FINAL, SEQUENCE_LOCKTIME_DISABLE_FLAG | 1000}) {
+            const CTxIn no_lock(other, CScript(), sequence);
+
+            BOOST_CHECK(satisfied({no_lock}));
+            BOOST_CHECK(satisfied({no_lock, no_wait}));
+            BOOST_CHECK(satisfied({no_wait, no_lock}));
+            BOOST_CHECK(!satisfied({no_lock, one_block}));
+            BOOST_CHECK(!satisfied({one_block, no_lock}));
+        }
     }
 }
 

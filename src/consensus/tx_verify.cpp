@@ -160,11 +160,14 @@ bool CheckSequenceLocks(const CTransaction& tx, int flags,
         return true;
     }
 
-    // Build prevHeights: for each input, find the height at which it was confirmed.
+    // Build prevHeights: for each input with a relative lock, find the height at which it was confirmed.
     std::vector<int> prevHeights(tx.vin.size());
     CTxDB txdb("r");
 
     for (size_t i = 0; i < tx.vin.size(); i++) {
+        // The height of an input without a relative lock is not used.
+        if (tx.vin[i].nSequence & SEQUENCE_LOCKTIME_DISABLE_FLAG) continue;
+
         const COutPoint& prevout = tx.vin[i].prevout;
 
         CTransaction txPrev;
