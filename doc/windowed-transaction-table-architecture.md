@@ -70,7 +70,7 @@ Canonical order: **`cs_main` → `cs_wallet` → `cs_store` (leaf)**. `cs_store`
 |------|----------------|
 | `cs_store` is NEVER held while acquiring `cs_main`/`cs_wallet` | `getRowDetail` resolves the part under `cs_store`, RELEASES it, then takes `LOCK2(cs_main, cs_wallet)` — `wallettxstore.cpp:844-864`; the inline warning at `:862-863` forbids hoisting the format under `cs_store` |
 | `applyChainTipRefresh` takes the wallet locks *outside-in* | `EXCLUSIVE_LOCKS_REQUIRED(cs_main)` (`wallettxstore.h:165`); body takes `cs_wallet` then `cs_store` last (`wallettxstore.cpp:599-600`) |
-| `cs_intake` and `cs_store` are never co-held | `workerLoop` drops `cs_intake` via `REVERSE_LOCK(lock)` before `applyIntake` runs (`wallettxstore.cpp:186-188`); `enqueue*` take only `cs_intake` (`:114-152`) |
+| `cs_intake` and `cs_store` are never co-held | `workerLoop` drops `cs_intake` via `REVERSE_LOCK(lock, cs_intake)` before `applyIntake` runs, and `applyIntake` is declared `EXCLUSIVE_LOCKS_REQUIRED(!cs_intake)`, so Clang's thread-safety analysis flags a call with `cs_intake` held (a build error under `WERROR_THREAD_SAFETY`); the `enqueue*` methods take only `cs_intake` |
 | The store-worker NEVER takes `cs_main`/`cs_wallet` | `insert/remove/updateTransaction` take only `cs_store`; this is what makes `prime`'s park-while-holding-both-wallet-locks deadlock-free |
 
 Thread placement:

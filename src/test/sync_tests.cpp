@@ -12,6 +12,7 @@
 #include <functional>
 #include <list>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -322,6 +323,288 @@ BOOST_AUTO_TEST_CASE(the_gui_thread_report_is_one_line)
     BOOST_CHECK_EQUAL(report->back(), '\n');
 }
 
+// A double lock: the thread locks a non-recursive mutex it already holds. The
+// second acquisition runs in a lambda, which Clang's thread-safety analysis
+// reads with nothing held: it rejects a re-acquire in the same body, of a
+// RecursiveMutex too, because AnnotatedMixin is not a reentrant capability.
+//
+// Without the check, a try-lock of a std::mutex the thread holds is undefined
+// behaviour (glibc's returns false), and a blocking lock deadlocks.
+BOOST_AUTO_TEST_CASE(double_lock_try_lock_of_a_mutex_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK(!LockStackEmpty());
+        BOOST_CHECK_EQUAL(ReportFrom([&] { TRY_LOCK(m, l2); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+BOOST_AUTO_TEST_CASE(double_lock_blocking_lock_of_a_mutex_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK(m); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// The check runs before an order-exempt try-lock leaves the order checks.
+BOOST_AUTO_TEST_CASE(double_lock_order_exempt_try_lock_throws)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { TRY_LOCK_ORDER_EXEMPT(m, l2); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// A recursive mutex may be locked again by the thread that holds it.
+BOOST_AUTO_TEST_CASE(relocking_a_recursive_mutex_does_not_throw)
+{
+    ThrowOnReport guard;
+
+    RecursiveMutex rm;
+    {
+        LOCK(rm);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK(rm); }), "");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+namespace {
+//! Lock m through a guard built in guard_buf and never destroyed, as when Boost
+//! catches an abort: the mutex stays locked and its lock-stack entry stays. The
+//! lock outlives this function on purpose, so the thread-safety analysis is off
+//! here.
+void LeakLock(Mutex& m, const char* name, unsigned char* guard_buf) NO_THREAD_SAFETY_ANALYSIS
+{
+    new (guard_buf) DebugLock<Mutex>(m, name, __FILE__, __LINE__);
+}
+} // anonymous namespace
+
+// A mutex whose guard is never destroyed and whose storage is then reused, as
+// after an abort Boost catches: the new mutex at that address is not taken for
+// the dead one.
+BOOST_AUTO_TEST_CASE(a_new_mutex_at_a_dead_mutexs_address_is_not_a_double_lock)
+{
+    ThrowOnReport guard;
+
+    alignas(Mutex) unsigned char mutex_buf[sizeof(Mutex)];
+    alignas(DebugLock<Mutex>) unsigned char guard_buf[sizeof(DebugLock<Mutex>)];
+    LeakLock(*new (mutex_buf) Mutex, "dead", guard_buf);
+    BOOST_CHECK(!LockStackEmpty());
+
+    // The storage is reused; the dead mutex's destructor never ran.
+    Mutex* reborn = new (mutex_buf) Mutex;
+    BOOST_CHECK(LockStackEmpty());
+    BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK(*reborn); }), "");
+    BOOST_CHECK(LockStackEmpty());
+    reborn->~Mutex();
+    // If the dead entry is still there, drop it, so the cases after this one
+    // start with an empty lock stack.
+    if (!LockStackEmpty()) LeaveCritical();
+}
+
+// Only the dead entry goes: the live entries above it keep their order, so each
+// guard still pops its own entry.
+BOOST_AUTO_TEST_CASE(a_new_mutex_keeps_the_live_entries_in_order)
+{
+    ThrowOnReport guard;
+
+    Mutex a;
+    Mutex b;
+    alignas(Mutex) unsigned char mutex_buf[sizeof(Mutex)];
+    alignas(DebugLock<Mutex>) unsigned char guard_buf[sizeof(DebugLock<Mutex>)];
+    LeakLock(*new (mutex_buf) Mutex, "dead", guard_buf);
+    {
+        LOCK(a);
+        LOCK(b);
+        Mutex* reborn = new (mutex_buf) Mutex;
+        const std::string held = LocksHeld();
+        BOOST_CHECK(held.find("'dead'") == std::string::npos);
+        BOOST_CHECK(held.find("'a'") != std::string::npos);
+        BOOST_CHECK(held.find("'b'") != std::string::npos);
+        BOOST_CHECK(held.find("'a'") < held.find("'b'"));
+        reborn->~Mutex();
+    }
+    BOOST_CHECK(LockStackEmpty());
+    if (!LockStackEmpty()) LeaveCritical();
+}
+
+// The lock order recorded for a dead mutex goes too: the new mutex at its
+// address may be locked after a mutex the dead one was locked before.
+BOOST_AUTO_TEST_CASE(a_new_mutex_at_a_dead_mutexs_address_has_no_lock_order)
+{
+    ThrowOnReport guard;
+
+    Mutex mutex1;
+    alignas(Mutex) unsigned char mutex_buf[sizeof(Mutex)];
+    alignas(DebugLock<Mutex>) unsigned char guard_buf[sizeof(DebugLock<Mutex>)];
+    LeakLock(*new (mutex_buf) Mutex, "mutex2", guard_buf);
+    {
+        LOCK(mutex1);
+    }
+
+    // The storage is reused; the dead mutex's destructor never ran.
+    Mutex* mutex2 = new (mutex_buf) Mutex;
+    BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK2(mutex1, *mutex2); }), "");
+    BOOST_CHECK(LockStackEmpty());
+    mutex2->~Mutex();
+    if (!LockStackEmpty()) LeaveCritical();
+}
+
+// Building a mutex forgets only its own address: a mutex the thread holds keeps
+// its entry, and locking it again is still a double lock.
+BOOST_AUTO_TEST_CASE(a_new_mutex_leaves_a_held_mutex_on_the_lock_stack)
+{
+    ThrowOnReport guard;
+
+    Mutex m;
+    {
+        LOCK(m);
+        Mutex unrelated;
+        BOOST_CHECK(!LockStackEmpty());
+        BOOST_CHECK(LocksHeld().find("'m'") != std::string::npos);
+        BOOST_CHECK_EQUAL(ReportFrom([&] { TRY_LOCK(m, l2); }), "double lock detected");
+    }
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// The dead entry is on this thread's lock stack and the new mutex is built on
+// another thread: the entry goes all the same.
+BOOST_AUTO_TEST_CASE(a_new_mutex_forgets_a_dead_mutex_on_every_thread)
+{
+    ThrowOnReport guard;
+
+    alignas(Mutex) unsigned char mutex_buf[sizeof(Mutex)];
+    alignas(DebugLock<Mutex>) unsigned char guard_buf[sizeof(DebugLock<Mutex>)];
+    LeakLock(*new (mutex_buf) Mutex, "dead", guard_buf);
+    BOOST_CHECK(!LockStackEmpty());
+
+    Mutex* reborn = nullptr;
+    std::thread builder([&] { reborn = new (mutex_buf) Mutex; });
+    builder.join();
+    BOOST_CHECK(LockStackEmpty());
+    reborn->~Mutex();
+    if (!LockStackEmpty()) LeaveCritical();
+}
+
+// Building a mutex forgets only the lock order at its own address: an order
+// recorded between two other mutexes is still checked.
+BOOST_AUTO_TEST_CASE(a_new_mutex_keeps_other_lock_orders)
+{
+    ThrowOnReport guard;
+
+    Mutex mutex1;
+    Mutex mutex2;
+    {
+        LOCK2(mutex1, mutex2);
+    }
+    Mutex unrelated;
+    BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK2(mutex2, mutex1); }),
+                      "potential deadlock detected: mutex1 -> mutex2 -> mutex1");
+    BOOST_CHECK(LockStackEmpty());
+}
+
+// The dead mutex was locked after another one, so its pair names it second:
+// that pair goes too, and the new mutex at its address may be locked before
+// the other one.
+BOOST_AUTO_TEST_CASE(a_new_mutex_forgets_a_dead_mutex_locked_after_another)
+{
+    ThrowOnReport guard;
+
+    Mutex mutex1;
+    alignas(Mutex) unsigned char mutex_buf[sizeof(Mutex)];
+    Mutex* dead = new (mutex_buf) Mutex;
+    {
+        LOCK2(mutex1, *dead);
+    }
+
+    // The storage is reused; the dead mutex's destructor never ran.
+    Mutex* mutex2 = new (mutex_buf) Mutex;
+    BOOST_CHECK_EQUAL(ReportFrom([&] { LOCK2(*mutex2, mutex1); }), "");
+    BOOST_CHECK(LockStackEmpty());
+    mutex2->~Mutex();
+}
+
 #endif // DEBUG_LOCKORDER
 
 BOOST_AUTO_TEST_SUITE_END()
+
+#ifdef DEBUG_LOCKORDER
+// Disabled, so a run with no filter and the per-suite isolation script skip
+// it: its cases call abort(), which Boost catches and reports as a failure.
+// Run each case alone, by name, in its own process
+// (--run_test=sync_abort_tests/<case>). When Boost catches a case's abort,
+// that case's destructors do not run, so the lock-order flags it set stay
+// behind for any later case in the same process, and so do the lock-stack
+// entries of its guards until a mutex is built at their address.
+BOOST_AUTO_TEST_SUITE(sync_abort_tests, *boost::unit_test::disabled())
+
+// With neither flag set, the checker's default, a double lock aborts.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_by_default)
+{
+    BOOST_REQUIRE(!GetLockOrderDebugAbort());
+    BOOST_REQUIRE(!GetLockOrderDebugThrowException());
+
+    Mutex outer;
+    LOCK(outer);
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+// Sets the two lock-order flags for one case. Its destructor puts back the
+// values it found, as sync_tests' ThrowOnReport does, but only when the case
+// returns or throws: when Boost catches the abort a case here expects, the
+// destructor does not run.
+struct LockOrderFlagsForCase
+{
+    const bool m_abort;
+    const bool m_throw;
+    LockOrderFlagsForCase(bool abort, bool throw_exception)
+        : m_abort(GetLockOrderDebugAbort()), m_throw(GetLockOrderDebugThrowException())
+    {
+        SetLockOrderDebugAbort(abort);
+        SetLockOrderDebugThrowException(throw_exception);
+    }
+    ~LockOrderFlagsForCase()
+    {
+        SetLockOrderDebugAbort(m_abort);
+        SetLockOrderDebugThrowException(m_throw);
+    }
+};
+
+// With both flags set, the abort flag wins: a double lock aborts and does
+// not throw.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_when_both_flags_are_set)
+{
+    LockOrderFlagsForCase guard(/*abort=*/true, /*throw_exception=*/true);
+
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+// With only the abort flag set, a double lock aborts and does not throw.
+BOOST_AUTO_TEST_CASE(double_lock_aborts_when_only_the_abort_flag_is_set)
+{
+    LockOrderFlagsForCase guard(/*abort=*/true, /*throw_exception=*/false);
+
+    Mutex m;
+    LOCK(m);
+    [&] { TRY_LOCK(m, l2); }();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+#endif // DEBUG_LOCKORDER

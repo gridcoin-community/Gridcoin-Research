@@ -295,7 +295,7 @@ private:
     void workerLoop();
     //! Worker: apply one intake item (the O(N) store maintenance). Must be called
     //! with NO lock held; insert/removeTransaction take cs_store internally.
-    void applyIntake(IntakeItem item);
+    void applyIntake(IntakeItem item) EXCLUSIVE_LOCKS_REQUIRED(!cs_intake);
 
     //! The O(N) ordering maintenance, now worker-private (was the public PR2 API;
     //! producers call enqueue* instead). Each takes cs_store and pushes the native

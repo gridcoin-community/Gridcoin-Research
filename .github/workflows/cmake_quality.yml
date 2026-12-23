@@ -140,18 +140,17 @@ jobs:
           # The Debug build type defines DEBUG_LOCKORDER (and
           # ABORT_ON_FAILED_ASSUME); ENABLE_DEBUG_LOCKORDER is spelled out
           # because this is the only job whose tests run with it. It turns on
-          # two runtime lock checks that every other job compiles away:
+          # the runtime lock checks in src/sync.cpp, which no other job's tests
+          # run; among them:
           #
-          #   * AssertLockHeld / AssertLockNotHeld. Without it
-          #     AssertLockHeldInternal is an empty inline (src/sync.h), so a
-          #     function annotated EXCLUSIVE_LOCKS_REQUIRED can be called with
-          #     no lock held and nothing notices. These abort, so they fail the
-          #     ctest step on their own.
+          #   * Double-lock detection: a thread locking a non-recursive Mutex
+          #     it already holds. This one aborts, so it fails the ctest step
+          #     on its own.
           #   * Lock-order tracking, which reports a pair of locks taken in two
           #     different orders. This one reports and continues by design, so
           #     it is gated by the step after the tests rather than by ctest.
           #
-          # Both are runtime checks, which is why they live here and not on the
+          # They are runtime checks, which is why they live here and not on the
           # Thread Safety job: that one is compile-only and would gain nothing.
           # They stay out of the ThreadSanitizer job: the checker serialises
           # every lock acquisition through one mutex, which orders them and
@@ -210,7 +209,7 @@ jobs:
 
       - name: Check for lock-order inversions
         run: |
-          # The checker reports and continues rather than aborting, on purpose:
+          # The lock-order checker reports an inversion and continues rather than aborting, on purpose:
           # a single run surfaces every inversion instead of stopping at the
           # first, so one pass shows the whole picture instead of forcing a
           # fix-and-rerun cycle per inversion. That also means the suite can

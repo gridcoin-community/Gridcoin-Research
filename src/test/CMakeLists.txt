@@ -212,6 +212,7 @@ add_executable(test_gridcoin
     dbwrapper_tests.cpp
     proc_hardening_tests.cpp
     random_tests.cpp
+    reverselock_tests.cpp
     rpc_elevation_tests.cpp
     rpc_tests.cpp
     rpchelpman_tests.cpp
