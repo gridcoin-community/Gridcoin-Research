@@ -495,6 +495,32 @@ BOOST_AUTO_TEST_CASE(getdata_entries_wait_for_room_in_the_send_queue_in_the_orde
     WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
 }
 
+// The receive version of a peer applies to the messages that wait in its queue.
+// Setting the version the peer has already leaves the queue alone.
+BOOST_AUTO_TEST_CASE(the_receive_version_goes_to_the_queue_only_when_it_changes)
+{
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+
+    LOCK(node.cs_vRecvMsg);
+
+    node.vRecvMsg.emplace_back(SER_NETWORK, INIT_PROTO_VERSION);
+    node.vRecvMsg.emplace_back(SER_NETWORK, INIT_PROTO_VERSION);
+    node.SetRecvVersion(PROTOCOL_VERSION);
+
+    for (const CNetMessage& message : node.vRecvMsg) {
+        BOOST_CHECK_EQUAL(message.vRecv.GetVersion(), PROTOCOL_VERSION);
+    }
+
+    node.vRecvMsg.back().SetVersion(INIT_PROTO_VERSION);
+    node.SetRecvVersion(PROTOCOL_VERSION);
+
+    BOOST_CHECK_EQUAL(node.vRecvMsg.front().vRecv.GetVersion(), PROTOCOL_VERSION);
+    BOOST_CHECK_EQUAL(node.vRecvMsg.back().vRecv.GetVersion(), INIT_PROTO_VERSION);
+}
+
 // A transaction from a peer is dropped before validation while the memory pool
 // holds it, and validated when the pool does not.
 BOOST_AUTO_TEST_CASE(a_transaction_the_pool_holds_is_dropped_before_it_is_validated)
