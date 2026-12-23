@@ -162,6 +162,47 @@ check.
 | `setText(text)` | invokable | Writes `text` without its thin spaces (U+2009), the digit-group separators of a formatted amount. |
 | `text()` | invokable | The clipboard's text. |
 
+`WalletOps` (singleton): the wallet-operation gate. One wallet operation at a time across the module, through the
+prompt latch the gate takes; its `Security` owner is for the wallet's other passphrase prompts, which take it in a
+later change. Lane: the modal `GuiIpcWorker` for the passphrase check and the lock-state read after a
+refusal; serial for the other wallet calls, except some ends of a capability (section 6).
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `busy` | property, bool | A request of the gate holds the shared prompt latch. |
+| `Failure` | enum | `WrongPassphrase`, `WrongPassphraseNul` (the passphrase holds a zero byte) or `ExpiredDuringPrompt` (a wrong passphrase, and a wallet that was unlocked for staking when the prompt opened has locked itself since). |
+| `Result` | enum | `Completed` or `Cancelled`. |
+| `unlockRequested(id, title, text)` | signal | The request `id` needs the passphrase. It can come more than once for an id: an operation asks again when the wallet no longer authorises it, with a text that says so. |
+| `answerUnlock(id, passphrase)` | invokable | Answers the request with a passphrase. Returns false, and makes no call, unless `id` is waiting for that answer. The passphrase becomes a `SecureString` at once and is kept nowhere else. A wrong one is held back for up to thirty seconds. |
+| `cancelUnlock(id)` | invokable | Cancels the request, whether it is waiting or its answer is running; the latter ends with `finished` once the check has returned. Returns false in any other state, and for any other id. |
+| `unlockFailed(id, reason, text)` | signal | The answer failed; the request waits for another answer. |
+| `unlockAccepted(id)` | signal | The passphrase authorised the request's operation, and nothing else. A wallet that was locked is unlocked for staking only until that authorisation ends. |
+| `finished(id, result)` | signal | The request ended. |
+
+`SendCoins` (singleton): the send page. An amount is halfords plus a text in the display unit; the confirmation, the
+fee question and the text of a failure are those of the Widgets send dialog, and the text of `Busy` is the module's own.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `recipients` | property, list model | The rows, always at least one. Roles: `recipient`, `label`, `amount` (halfords), `amountText`, `message`, `subtractFee`, `addressValid`, `amountValid`. |
+| `busy` | property, bool | True from a non-zero `send()` until its `finished` (or, when a disconnect ended the send, until detach). Meanwhile `send()` returns 0, every row edit is refused, and a URI waits in the core bridge. |
+| `messageAllowed` | property, bool | Whether a transaction message can be sent at the next block (`-messagecontractdisableheight`); evaluated at attach and at each new block. Only the first row's message is sent. Lane: none (the state the core pushes). |
+| `unitName` | property, string | The display unit's name. |
+| `Outcome` | enum | `Sent`, `Aborted`, `Failed`, or `Busy` (the gate refused to begin: the prompt latch is held, or the runner, closed at quit, refused the read). |
+| `addRecipient()`, `removeRecipient(row)`, `clearRecipients()` | invokables | Row edits; false when refused (a send in progress, unattached, an invalid row, or the last row). |
+| `updateRecipient(row, map)` | invokable | Sets any of `recipient`, `label`, `amount` (text in the display unit), `message` and `subtractFee`; false when refused. |
+| `send()` | invokable | Validates every row and marks the invalid ones; returns 0 if any is invalid, a send is in progress, the adapter is unattached or the runner, closed at quit, refuses the read, else copies the rows, posts the read of the wallet's fee rate and returns the request id. |
+| `sendConfirmationRequested(id, title, text)` | signal | The send confirmation, once the fee rate it shows has been read; the text is `SendCoinsDialog::FormatSendConfirmation`'s, rich text with each label and address escaped. |
+| `confirmSend(id, yes)` | invokable | Answers the confirmation. Yes asks `WalletOps` for the wallet, which may ask for the passphrase. |
+| `feeConfirmationRequested(id, fee, title, text)` | signal | The wallet needs a fee (halfords) above the one accepted so far. The authorisation is held while the question is open. |
+| `confirmFee(id, yes)` | invokable | Answers the fee question; yes sends again with that fee accepted. At most ten fees are asked per send. |
+| `finished(id, outcome, title, message, txid)` | signal | The request ended. The message is empty for `Sent` and `Aborted`; `txid` is set for `Sent`. |
+| `acceptUri(url)` | invokable | Hands a dropped URL to the core bridge, the path a received URI takes. |
+| `claimPendingUri()` | invokable | Takes the bridge's pending URI unless a send is in progress: a valid one fills the page and emits `uriAccepted()`, an invalid one emits `uriRejected(title, text)`. A finished send claims a URI that waited for it. |
+| `outOfSyncTitle()`, `outOfSyncText()` | invokables | The Widgets warning shown before the send page while the wallet is out of sync. |
+
 ### `Shell` (singleton)
 
 | Name | Kind | Meaning |
@@ -260,25 +301,25 @@ there.
 | `_walletModel` | `transactionTableModel` | `RecentTransactions`, for the overview | The overview list is `OverviewTxModel`'s cursor, not the history table; the history model is planned. |
 | `_walletModel` | `addressTableModel` | planned address-book models | |
 | `_walletModel` | `receiveAddressTableModel` | planned address-book models | |
-| `_walletModel` | `unlockWallet(QString)` | planned wallet-operation gate: `answerUnlock(passphrase)` | |
-| `_walletModel` | `cancelUnlock()` | planned wallet-operation gate: `cancelUnlock()` | |
-| `_walletModel` | `requireUnlock()` | planned wallet-operation gate: `unlockRequested(mode)` | |
-| `_walletModel` | `askFeeResult(bool)` | planned send adapter: `confirmFee(bool)` | |
-| `_walletModel` | `askFeeDialog(int64_t)` | planned send adapter: `feeConfirmationRequested(fee)` | |
+| `_walletModel` | `unlockWallet(QString)` | `WalletOps.answerUnlock(id, passphrase)` | |
+| `_walletModel` | `cancelUnlock()` | `WalletOps.cancelUnlock(id)` | |
+| `_walletModel` | `requireUnlock()` | `WalletOps.unlockRequested(id, title, text)` | |
+| `_walletModel` | `askFeeResult(bool)` | `SendCoins.confirmFee(id, yes)` | |
+| `_walletModel` | `askFeeDialog(int64_t)` | `SendCoins.feeConfirmationRequested(id, fee, title, text)` | The fee in halfords. |
 | `_researcherModel` | `magnitude` | `ResearcherSummary.magnitudeText` | |
 | `_researcherModel` | `accrual` | `ResearcherSummary.accrualText` | |
 | `_researcherModel` | `cpid` | `ResearcherSummary.cpid` | |
 | `_researcherModel` | `status` | `ResearcherSummary.statusText` | |
 | `_researcherModel` | `researcherMode` | `ResearcherSummary.mode` | An enum, not 0, 1 or 2. |
 | `_votingModel` | `currentPollTitle` | `VotingSummary.currentPollTitle` | |
-| `_sendCoinsController` | `recipients` | planned send adapter | Typed recipients, amounts in halfords. |
-| `_sendCoinsController` | `addRecipient()` | planned send adapter | |
-| `_sendCoinsController` | `removeRecipient(int)` | planned send adapter | |
-| `_sendCoinsController` | `updateRecipient(int, map)` | planned send adapter | |
-| `_sendCoinsController` | `clearRecipients()` | planned send adapter | |
-| `_sendCoinsController` | `sendCoins()` | planned send adapter | The result arrives through `finished(id, result)`. |
-| `_sendCoinsController` | `coinsSentOrFailed(QString)` | planned send adapter | The result arrives through `finished(id, result)`. |
-| `_nativeDialog` | `information()` | none | QML shows its own windows (a core message gets a CoreMessageWindow, section 7); a prompt a later change adds answers through the request, signal and answer shape; once the front end exists the module never shows a blocking dialog (section 5). |
+| `_sendCoinsController` | `recipients` | `SendCoins.recipients` | Typed recipients, amounts in halfords. |
+| `_sendCoinsController` | `addRecipient()` | `SendCoins.addRecipient()` | |
+| `_sendCoinsController` | `removeRecipient(int)` | `SendCoins.removeRecipient(row)` | |
+| `_sendCoinsController` | `updateRecipient(int, map)` | `SendCoins.updateRecipient(row, map)` | |
+| `_sendCoinsController` | `clearRecipients()` | `SendCoins.clearRecipients()` | |
+| `_sendCoinsController` | `sendCoins()` | `SendCoins.send()` | The confirmation, the passphrase and the fee are asked through signals; the result arrives through `SendCoins.finished`. |
+| `_sendCoinsController` | `coinsSentOrFailed(QString)` | `SendCoins.finished(id, outcome, title, message, txid)` | |
+| `_nativeDialog` | `information()` | none | QML shows its own windows (a core message gets a CoreMessageWindow, section 7); a prompt answers through the request, signal and answer shape; once the front end exists the module never shows a blocking dialog (section 5). |
 | `_nativeDialog` | `warning()` | none | As above. |
 | `_nativeDialog` | `question()` | none | As above. |
 
@@ -315,17 +356,38 @@ round trip on the GUI thread.
 
 ## 5. Request, signal, answer
 
-Every prompt a later change adds follows one shape: QML calls a `Q_INVOKABLE` request that
-returns at once with a request id, the module emits a signal saying what it needs, QML
-answers through a second `Q_INVOKABLE`, and the module emits a completion signal (planned:
-`finished(id, result)`) or a failure signal that keeps the request open. The module has no
-prompt yet. There is no nested event loop and no blocking connection anywhere in the
+Every prompt the module raises follows one shape: QML calls a `Q_INVOKABLE` request that returns
+at once with a request id, the module emits a signal saying what it needs, QML answers through a
+second `Q_INVOKABLE`, and the module emits `finished` or a failure signal that keeps the request
+open. There is no nested event loop and no blocking connection anywhere in the
 module but one: `gridcoinresearch-qml`'s start-up error box in `qml_main.cpp`, shown from
 the factory before `GuiMain` opens its log, connects to a daemon or starts the core, as
-`GuiMain`'s own start-up error boxes are. The one wait on the GUI thread is
-`QmlCallRunner::drain()`, by design: teardown waits there for an in-flight serial call.
-`test/lint/lint-qml-module.sh` is a tripwire for the common blocking constructs in the
-rest, not a proof.
+`GuiMain`'s own start-up error boxes are. Besides the synchronous calls section 4 lists, the
+module has one wait on the GUI thread by design, at teardown in `GuiFrontEnd::detachModels`:
+`QmlCallRunner::drain()`, where teardown waits for an in-flight serial call.
+`WalletOpGate::detach()`, which `QmlFrontEnd::detachWallet` calls after that drain, does not
+wait for a passphrase check still running on the modal `GuiIpcWorker`: it cancels it, and ends
+a capability already granted. In the split build a check still blocked ends when the
+connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
+`Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
+trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
+composition root reaps the global `QThreadPool` on the GUI thread after `detachModels`
+(`FrontEndDetachGuard`), on every exit path. `test/lint/lint-qml-module.sh` is a tripwire for
+the common blocking constructs in the rest, not a proof.
+
+The wallet-operation gate is the worked example. `SendCoins.confirmSend(id, true)` asks `WalletOps` for the wallet.
+The gate first reads the lock state on the serial lane; a locked wallet, or one unlocked for staking only, emits
+`WalletOps.unlockRequested(id, title, text)`, and the unlock dialog answers with `WalletOps.answerUnlock(id, passphrase)`
+or `WalletOps.cancelUnlock(id)`. A wrong passphrase emits `unlockFailed`, and the request waits for another answer. With
+the send authorised, each attempt runs on the serial lane; a fee above the accepted one emits
+`SendCoins.feeConfirmationRequested`, which `SendCoins.confirmFee` answers; the result is `SendCoins.finished`. What a
+passphrase authorises lasts five minutes, and it ends sooner if the wallet locks or its passphrase is changed; a fully
+unlocked wallet asks for none, and can lock during the send too. If the send is no longer authorised when an attempt
+runs, the wallet sends nothing and says so, and the gate asks for the passphrase again (`unlockRequested` with the same
+id) unless the wallet needs none by then; the send then goes on with the fee accepted so far. The gate takes the prompt
+latch, which the wallet's other passphrase prompts take too in a later change, so one wallet operation runs at a time
+across the module: a send asked for while the latch is held, or whose read the runner refuses after its close at quit,
+finishes at once with `Busy`.
 
 ## 6. Lanes
 
@@ -360,15 +422,22 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 
 Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, and the `VotingManager&` that `VotingSummary` received at `attach()` from `ModelBundle::voting_manager`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
-The one call on the serial lane that stands in for a model method:
+The calls on the serial lane that stand in for a model method, or are one:
 
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
+- `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 
 Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, and for `AboutInfo.refreshUpdateCheck()`'s node read. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
 Constraints on later steps. No caller may call `QmlCallRunner::bumpGeneration` between `attachModels` and `detachModels`: a bump drops the deliveries of reads in flight, and an adapter whose delivery was dropped keeps its read in flight for the rest of the session. No step may block the serial thread waiting for a user answer: a prompt happens between serial calls.
+
+The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, the operation's own calls and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
+
+A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation under the lease is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
+
+The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a check still running keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so the other passphrase prompts, once they take it, are refused too), and a dropped release is posted again by the next request.
 
 ## 7. Core messages
 
@@ -427,14 +496,14 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
-  status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`) and the new
-  `BuildMismatchBanner.qml` and `VersionInfoWindow.qml` bind `Gridcoin.Qml` or no context
-  property at all. Some of the other carried files still bind the context properties of the
-  branch they came from, and the rest bind none. `test/lint/lint-qml-module.sh` holds the
-  list of files that may (`EditAddressDialog.qml`, `ReceiveView.qml`, `SendView.qml` and
-  `UnlockDialog.qml`); a file is removed from it when it binds to `Gridcoin.Qml` names, a
-  listed file that binds none fails the lint, and the list is to be empty before the QML
-  front end becomes the default.
+  status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the send page
+  (`SendView.qml`), the unlock dialog (`UnlockDialog.qml`) and the new
+  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml` and
+  `WalletPrompts.qml` bind `Gridcoin.Qml` or no context property at all. Of the other
+  carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
+  properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
+  file is removed from it when it binds to `Gridcoin.Qml` names, a listed file that binds none
+  fails the lint, and the list is to be empty before the QML front end becomes the default.
 - Window state: Qt 6.7 and later defer a QML assignment to `visible` or `visibility` on a
   window whose QObject parent is the root `Item`, which is in no window itself; a declared
   `visible: true` and such an initial property are deferred alike. So the root drives its
