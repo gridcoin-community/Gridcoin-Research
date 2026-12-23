@@ -226,6 +226,11 @@ inline const std::string REJECT_TIME_TOO_NEW{"time-too-new"};
 //! Classify a v12+ block's stamp against its parent's stamp and the receiver's adjusted time. Before v15 the window
 //! is [parent - 128, now + 128]; from v15 it is [parent - 48, now + 48].
 BlockTimeCheck CheckBlockTime(int64_t block_time, int64_t parent_time, int64_t adjusted_now, bool v15);
+//! The public key a proof-of-stake block is signed with, which is the key that the second output of its coinstake
+//! pays. False if that output does not pay a public key. The miner signs for the key this gives and
+//! CheckBlockSignature() verifies against it. The block must be a proof-of-stake block, whose second transaction
+//! has two outputs or more: the outputs are not counted here.
+bool GetBlockSigningKey(const CBlock& block, CPubKey& public_key);
 bool CheckBlockSignature(const CBlock& block);
 
 // Returns the script flags which should be checked for a given block
