@@ -3,8 +3,11 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file license.txt or https://opensource.org/licenses/mit-license.php.
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <leveldb/env.h>
 #include <leveldb/cache.h>
@@ -621,6 +624,27 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     }
     delete iterator;
 
+    // The entries come out of the database in the order of their hashes, so an entry can come before its parent. The
+    // skip pointers are built from the lowest height up, when every parent is in place.
+    if (!ShutdownRequested()) {
+        const int64_t skip_start = GetTimeMillis();
+        // Each height is kept beside its pointer, so that the sort does not read the entries themselves.
+        std::vector<std::pair<int, CBlockIndex*>> by_height;
+        by_height.reserve(mapBlockIndex.size());
+
+        for (const auto& entry : mapBlockIndex) {
+            by_height.emplace_back(entry.second->nHeight, entry.second);
+        }
+
+        std::sort(by_height.begin(), by_height.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        for (const auto& entry : by_height) {
+            entry.second->BuildSkip();
+        }
+
+        LogPrintf("Time to build the skip pointers of %u blocks : %15" PRId64 "ms", by_height.size(), GetTimeMillis() - skip_start);
+    }
 
     LogPrintf("Time to memorize diskindex containing %i blocks : %15" PRId64 "ms", nBlockCount, GetTimeMillis() - nStart);
     nStart = GetTimeMillis();

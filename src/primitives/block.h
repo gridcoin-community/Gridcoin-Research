@@ -322,6 +322,8 @@ public:
     const uint256* phashBlock;
     CBlockIndex* pprev;
     CBlockIndex* pnext;
+    //! An ancestor further back, or null. It is kept in memory only, and BuildSkip() sets it.
+    CBlockIndex* pskip{nullptr};
     unsigned int nFile;
     unsigned int nBlockPos;
     int64_t nMoneySupply;
@@ -381,6 +383,7 @@ public:
         phashBlock = nullptr;
         pprev = nullptr;
         pnext = nullptr;
+        pskip = nullptr;
         nFile = 0;
         nBlockPos = 0;
         nHeight = 0;
@@ -428,6 +431,15 @@ public:
     arith_uint256 GetBlockTrust() const;
 
     bool IsInMainChain() const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    //! Sets the skip pointer of this entry. The parent and the height must be set, and the entries below it must have
+    //! theirs already for the lookup from here to be short.
+    void BuildSkip();
+
+    //! The ancestor of this block at \p height on its own branch, or this block at its own height. Null when \p height
+    //! is below 0 or above this block's height, or when the branch has no block at it.
+    const CBlockIndex* GetAncestor(int height) const;
+    CBlockIndex* GetAncestor(int height);
 
     int64_t GetPastTimeLimit() const
     {

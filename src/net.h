@@ -418,6 +418,9 @@ public:
 
     void SetRecvVersion(int nVersionIn) EXCLUSIVE_LOCKS_REQUIRED(cs_vRecvMsg)
     {
+        // The messages in the queue have the current version already.
+        if (nVersionIn == nRecvVersion) return;
+
         nRecvVersion = nVersionIn;
         for (auto &msg : vRecvMsg)
             msg.SetVersion(nVersionIn);

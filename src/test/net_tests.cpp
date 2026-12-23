@@ -18,9 +18,11 @@
 #include "net.h"
 #include "net_processing.h"
 #include "netbase.h"
+#include "node/orphan_blocks.h"
 #include "node/psgt_pool.h"
 #include "node/shutdown.h"
 #include "addrdb.h"
+#include "banman.h"
 #include "chain.h"
 #include "chainparams.h"
 #include "clientversion.h"
@@ -33,6 +35,7 @@
 #include "primitives/transaction.h"
 #include "protocol.h"
 #include "test/state_guard.h"
+#include "txmempool.h"
 #include "util.h"
 #include "util/system.h"
 #include "util/time.h"
@@ -489,6 +492,178 @@ BOOST_AUTO_TEST_CASE(getdata_entries_wait_for_room_in_the_send_queue_in_the_orde
         RemoveFromRelayMemory(inv.hash);
     }
 
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
+}
+
+// The receive version of a peer applies to the messages that wait in its queue.
+// Setting the version the peer has already leaves the queue alone.
+BOOST_AUTO_TEST_CASE(the_receive_version_goes_to_the_queue_only_when_it_changes)
+{
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+
+    LOCK(node.cs_vRecvMsg);
+
+    node.vRecvMsg.emplace_back(SER_NETWORK, INIT_PROTO_VERSION);
+    node.vRecvMsg.emplace_back(SER_NETWORK, INIT_PROTO_VERSION);
+    node.SetRecvVersion(PROTOCOL_VERSION);
+
+    for (const CNetMessage& message : node.vRecvMsg) {
+        BOOST_CHECK_EQUAL(message.vRecv.GetVersion(), PROTOCOL_VERSION);
+    }
+
+    node.vRecvMsg.back().SetVersion(INIT_PROTO_VERSION);
+    node.SetRecvVersion(PROTOCOL_VERSION);
+
+    BOOST_CHECK_EQUAL(node.vRecvMsg.front().vRecv.GetVersion(), PROTOCOL_VERSION);
+    BOOST_CHECK_EQUAL(node.vRecvMsg.back().vRecv.GetVersion(), INIT_PROTO_VERSION);
+}
+
+// A transaction from a peer is dropped before validation while the memory pool
+// holds it, and validated when the pool does not.
+BOOST_AUTO_TEST_CASE(a_transaction_the_pool_holds_is_dropped_before_it_is_validated)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard(grc_test::StateGuard::MEMPOOL);
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+    g_banman->ClearBanned();
+
+    // An address that is not local, so that the peer can be scored.
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("160.176.192.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+    node.CloseSocketDisconnect();
+    node.fDisconnect = false;
+
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+    TakeSent(node);
+
+    // Version 1 is not a version a loose transaction may have.
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.nTime = 1700000000;
+    mtx.vin.emplace_back(COutPoint(uint256S("0x01"), 0));
+    mtx.vout.emplace_back(COIN, CScript() << OP_1);
+    const CTransaction tx(mtx);
+
+    CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+    payload << tx;
+    const SerializeData message = WireMessage(NetMsgType::TX, payload);
+
+    const auto score_added = [&node, &message]() EXCLUSIVE_LOCKS_REQUIRED(node.cs_vRecvMsg) {
+        const int before = node.GetMisbehavior();
+
+        BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+        g_peerman->ProcessMessages(&node);
+
+        return node.GetMisbehavior() - before;
+    };
+
+    mempool.addUnchecked(tx.GetHash(),
+                         CTxMemPoolEntry(tx, COIN, tx.nTime, 0, ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION)));
+
+    BOOST_CHECK_EQUAL(score_added(), 0);
+    BOOST_REQUIRE(node.vRecvMsg.empty());
+    BOOST_CHECK(mempool.exists(tx.GetHash()));
+
+    mempool.remove(tx);
+
+    BOOST_CHECK_EQUAL(score_added(), 100);
+
+    g_banman->ClearBanned();
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
+}
+
+// An inv that names orphan blocks asks the peer for the blocks before them
+// while the peer's send queue is under -maxsendbuffer.
+BOOST_AUTO_TEST_CASE(roots_of_orphan_blocks_are_asked_for_while_the_send_queue_has_room)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard;
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+    node.CloseSocketDisconnect();
+    node.fDisconnect = false;
+
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+    TakeSent(node);
+
+    // Two orphan blocks with no parent in common.
+    std::vector<uint256> orphans;
+
+    for (const uint64_t parent : {101, 102}) {
+        CBlock block;
+        block.nVersion = 14;
+        block.hashPrevBlock = uint256(parent);
+        block.nTime = 1700000000;
+        block.nBits = 0x1d00ffff;
+
+        LOCK(cs_main);
+        BOOST_REQUIRE(g_orphan_blocks.Add(block.GetHash(true), block, 1700000000));
+        orphans.push_back(block.GetHash(true));
+    }
+
+    const auto send_inv = [&node, &orphans](const size_t entries) EXCLUSIVE_LOCKS_REQUIRED(node.cs_vRecvMsg) {
+        std::vector<CInv> inventory;
+
+        for (size_t i = 0; i < entries; ++i) {
+            inventory.emplace_back(MSG_BLOCK, orphans[i % orphans.size()]);
+        }
+
+        CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+        payload << inventory;
+        const SerializeData message = WireMessage(NetMsgType::INV, payload);
+
+        BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+        g_peerman->ProcessMessages(&node);
+        BOOST_REQUIRE(node.vRecvMsg.empty());
+
+        return TakeSent(node);
+    };
+
+    // With room in the queue each root is asked for.
+    std::vector<std::pair<std::string, SerializeData>> sent = send_inv(2);
+
+    BOOST_REQUIRE_EQUAL(sent.size(), 2U);
+    BOOST_CHECK_EQUAL(sent[0].first, NetMsgType::GETBLOCKS);
+    BOOST_CHECK_EQUAL(sent[1].first, NetMsgType::GETBLOCKS);
+
+    // In units of 1000 bytes.
+    gArgs.ForceSetArg("-maxsendbuffer", "1");
+
+    sent = send_inv(20);
+    BOOST_REQUIRE(!sent.empty());
+
+    size_t bytes_before_the_last = 0;
+
+    for (size_t i = 0; i + 1 < sent.size(); ++i) {
+        bytes_before_the_last += CMessageHeader::HEADER_SIZE + sent[i].second.size();
+    }
+
+    BOOST_CHECK_LT(bytes_before_the_last, size_t{SendBufferSize()});
+
+    WITH_LOCK(cs_main, g_orphan_blocks.Clear());
     WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
 }
 
