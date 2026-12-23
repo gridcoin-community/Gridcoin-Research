@@ -114,8 +114,7 @@ void CBlockLocator::Set(const CBlockIndex* pindex)
         vHave.push_back(pindex->GetBlockHash());
 
         // Exponentially larger steps back
-        for (int i = 0; pindex && i < nStep; i++)
-            pindex = pindex->pprev;
+        pindex = pindex->GetAncestor(pindex->nHeight - nStep);
         if (vHave.size() > 10)
             nStep *= 2;
     }

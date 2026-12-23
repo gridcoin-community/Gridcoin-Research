@@ -5,6 +5,7 @@
 
 #include "arith_uint256.h"
 #include "chain.h"
+#include "chainparams.h"
 #include "primitives/block.h"
 #include "random.h"
 #include "sync.h"
@@ -63,6 +64,32 @@ const CBlockIndex* AncestorByParents(const CBlockIndex* pindex, const int height
     }
 
     return pindex && pindex->nHeight == height ? pindex : nullptr;
+}
+
+//! The hashes of a locator for \p pindex, taken by following the parents one at a time: the last eleven blocks, then
+//! steps that double, then the network's genesis block.
+std::vector<uint256> LocatorByParents(const CBlockIndex* pindex)
+{
+    std::vector<uint256> have;
+    int step = 1;
+
+    while (pindex) {
+        have.push_back(pindex->GetBlockHash());
+
+        for (int i = 0; pindex && i < step; ++i) {
+            pindex = pindex->pprev;
+        }
+
+        if (have.size() > 10) {
+            step *= 2;
+        }
+    }
+
+    have.push_back(Params().IsMockableChain() ? hashGenesisBlockRegTest
+                   : OnTestnet()              ? hashGenesisBlockTestNet
+                                              : hashGenesisBlock);
+
+    return have;
 }
 } // anonymous namespace
 
@@ -131,6 +158,43 @@ BOOST_AUTO_TEST_CASE(a_height_with_no_block_on_the_branch_has_no_ancestor)
                                   "from height " << from.nHeight << " to height " << height);
         }
     }
+}
+
+// A locator names the same blocks, in the same order, as one built by following the parents one at a time.
+BOOST_AUTO_TEST_CASE(a_locator_names_the_blocks_found_by_following_the_parents)
+{
+    Branch main(20000, nullptr, 0);
+    Branch side(5000, &main.m_blocks[14999], 1);
+    Branch without_skip(3000, nullptr, 2, false);
+
+    std::vector<const CBlockIndex*> starts;
+
+    // Each length around the point where the steps begin to double, and longer ones on both branches.
+    for (size_t i = 0; i < 80; ++i) {
+        starts.push_back(&main.m_blocks[i]);
+    }
+
+    for (size_t i = 80; i < main.m_blocks.size(); i += 97) {
+        starts.push_back(&main.m_blocks[i]);
+    }
+
+    for (size_t i = 0; i < side.m_blocks.size(); i += 53) {
+        starts.push_back(&side.m_blocks[i]);
+    }
+
+    starts.push_back(&main.m_blocks.back());
+    starts.push_back(&side.m_blocks.back());
+    starts.push_back(&without_skip.m_blocks.back());
+
+    for (const CBlockIndex* const start : starts) {
+        const CBlockLocator locator(start);
+
+        BOOST_CHECK_MESSAGE(locator.vHave == LocatorByParents(start),
+                            "locator from height " << start->nHeight << ", hash " << start->GetBlockHash().ToString());
+    }
+
+    const CBlockIndex* const none = nullptr;
+    BOOST_CHECK(CBlockLocator(none).vHave == LocatorByParents(none));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
