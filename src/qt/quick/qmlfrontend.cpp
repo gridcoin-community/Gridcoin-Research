@@ -15,6 +15,7 @@
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 #include <qt/quick/votingsummary.h>
+#include <qt/quick/walletopgate.h>
 #include <qt/quick/walletsummary.h>
 
 #include <QCoreApplication>
@@ -183,6 +184,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->recentTransactions().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->votingSummary().attach(models.voting, models.voting_manager, *m_runner);
     m_provider->aboutInfo().attach(models.client, *m_runner);
+    m_provider->walletOps().attach(models.wallet_interface, *m_runner);
 }
 
 void QmlFrontEnd::showMain(bool minimized)
@@ -260,6 +262,9 @@ void QmlFrontEnd::detachWallet()
     m_wallet = nullptr;
     m_provider->walletSummary().detach();
     m_provider->recentTransactions().detach();
+    // After the drain, so that no serial call uses the wallet. It cancels a
+    // passphrase check still running and does not wait for it.
+    m_provider->walletOps().detach();
 }
 
 void QmlFrontEnd::detachMRC()

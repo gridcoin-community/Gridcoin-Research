@@ -12,6 +12,9 @@
 #include "quittests.h"
 #include "rootwiringtests.h"
 #include "statusadaptertests.h"
+#include "walletopgatetests.h"
+
+#include <logging.h>
 
 #include <QTest>
 #include <QtGlobal>
@@ -39,6 +42,14 @@ int main(int argc, char* argv[])
     }
     if (!qEnvironmentVariableIsSet("QT_QUICK_BACKEND")) {
         qputenv("QT_QUICK_BACKEND", "software");
+    }
+    // Until StartLogging() the core logger only buffers, and calls no callback;
+    // a test that counts log lines needs it to run. It writes nowhere else.
+    LogInstance().m_print_to_console = false;
+    LogInstance().m_print_to_file = false;
+    if (!LogInstance().StartLogging()) {
+        std::cerr << "The core logger did not start" << std::endl;
+        return 1;
     }
     qml_test::QmlTestApplication app(argc, argv);
 
@@ -72,6 +83,9 @@ int main(int argc, char* argv[])
 
     QmlOverviewWiringTests test9;
     if (QTest::qExec(&test9) != 0) fInvalid = true;
+
+    QmlWalletOpGateTests test10;
+    if (QTest::qExec(&test10) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
