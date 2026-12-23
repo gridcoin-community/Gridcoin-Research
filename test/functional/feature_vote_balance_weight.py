@@ -4,10 +4,10 @@
 # file COPYING or https://opensource.org/licenses/mit-license.php.
 """Balance weight of a vote whose own transaction spends a claimed coin.
 
-A vote transaction pays its burn fee from the voter's largest coin, which is also
-in the vote's balance claim. Every vote returns its change to the address of its
-largest single-key input (not gated). From v15, for polls that start at or after
-the v15 height:
+A vote on a poll that starts at or after the v15 height pays its burn fee from the
+voter's largest coin, which is also in the vote's balance claim. Every vote
+returns its change to the address of its largest single-key input (not gated).
+For such polls:
 
   - the tally follows the claimed coin into that return output, as it already
     follows a coin into its coinstake;
