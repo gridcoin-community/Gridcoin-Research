@@ -73,7 +73,8 @@ std::vector<unsigned char> SlhDsaSeed()
 }
 
 //! The tag each kind is expected to have, written out here and not read from
-//! the code under test: the name, then one zero byte.
+//! the code under test: the name, then one zero byte. No bytes for the kinds
+//! the elliptic-curve scheme alone signs, which have no tag.
 std::vector<unsigned char> ExpectedTag(const SignedKind kind)
 {
     std::string name;
@@ -84,6 +85,14 @@ std::vector<unsigned char> ExpectedTag(const SignedKind kind)
         case SignedKind::SIGNED_MESSAGE:   name = "gridcoin-trial signed message"; break;
         case SignedKind::SCRAPER_MANIFEST: name = "gridcoin-trial scraper manifest"; break;
         case SignedKind::BLOCK:            name = "gridcoin-trial block"; break;
+
+        case SignedKind::BEACON:
+        case SignedKind::RESEARCH_CLAIM:
+        case SignedKind::MANUAL_CLAIM:
+        case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::POOL_REGISTRATION:
+        case SignedKind::ALERT:
+            return {};
     }
 
     BOOST_REQUIRE(!name.empty());
@@ -103,8 +112,8 @@ std::vector<unsigned char> Tagged(const SignedKind kind, const std::vector<unsig
 }
 
 //! A value that is none of the kinds, as a cast from a byte off the wire could
-//! make. 5 is the first such value.
-const SignedKind NO_KIND = static_cast<SignedKind>(5);
+//! make. 11 is the first such value.
+const SignedKind NO_KIND = static_cast<SignedKind>(11);
 const SignedKind NO_KIND_FAR = static_cast<SignedKind>(200);
 
 const Algorithm NO_ALGORITHM = static_cast<Algorithm>(200);
@@ -232,14 +241,18 @@ BOOST_AUTO_TEST_CASE(no_tag_is_the_beginning_of_another)
 {
     for (const SignedKind a : sigscheme::ALL_SIGNED_KINDS) {
         const Span<const unsigned char> tag_a = sigscheme::TagBytes(a);
-        BOOST_CHECK(!tag_a.empty());
+
+        if (tag_a.empty()) {
+            continue;
+        }
 
         for (const SignedKind b : sigscheme::ALL_SIGNED_KINDS) {
-            if (a == b) {
+            const Span<const unsigned char> tag_b = sigscheme::TagBytes(b);
+
+            if (a == b || tag_b.empty()) {
                 continue;
             }
 
-            const Span<const unsigned char> tag_b = sigscheme::TagBytes(b);
             const bool a_begins_b = tag_a.size() <= tag_b.size() && std::equal(tag_a.begin(), tag_a.end(), tag_b.begin());
 
             BOOST_CHECK_MESSAGE(!a_begins_b, "tag " << static_cast<int>(a) << " begins tag " << static_cast<int>(b));
@@ -249,19 +262,122 @@ BOOST_AUTO_TEST_CASE(no_tag_is_the_beginning_of_another)
 
 BOOST_AUTO_TEST_CASE(a_tag_is_a_name_and_one_zero_byte)
 {
-    BOOST_CHECK_EQUAL(std::size(sigscheme::ALL_SIGNED_KINDS), 5U);
+    BOOST_CHECK_EQUAL(std::size(sigscheme::ALL_SIGNED_KINDS), 11U);
+
+    size_t with_a_tag = 0;
 
     for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
         const Span<const unsigned char> tag = sigscheme::TagBytes(kind);
         const std::vector<unsigned char> bytes(tag.begin(), tag.end());
+
+        BOOST_CHECK_MESSAGE(bytes == ExpectedTag(kind), "tag of kind " << static_cast<int>(kind));
+
+        if (bytes.empty()) {
+            continue;
+        }
+
+        ++with_a_tag;
 
         // What keeps one tag from beginning another, whatever names are added
         // later: the zero byte at the end, and none before it.
         BOOST_REQUIRE_GT(bytes.size(), 1U);
         BOOST_CHECK(bytes.back() == 0);
         BOOST_CHECK_EQUAL(std::count(bytes.begin(), bytes.end(), 0), 1);
+    }
 
-        BOOST_CHECK_MESSAGE(bytes == ExpectedTag(kind), "tag of kind " << static_cast<int>(kind));
+    BOOST_CHECK_EQUAL(with_a_tag, 5U);
+}
+
+BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
+{
+    // Written out here, and not read from the code under test.
+    struct Row
+    {
+        SignedKind kind;
+        bool elliptic_curve;
+        bool post_quantum;
+    };
+
+    const Row rows[] = {
+        {SignedKind::TRANSACTION, true, true},
+        {SignedKind::BALANCE_CLAIM, true, true},
+        {SignedKind::SIGNED_MESSAGE, false, true},
+        {SignedKind::SCRAPER_MANIFEST, true, true},
+        {SignedKind::BLOCK, true, true},
+        {SignedKind::BEACON, true, false},
+        {SignedKind::RESEARCH_CLAIM, true, false},
+        {SignedKind::MANUAL_CLAIM, true, false},
+        {SignedKind::MAGNITUDE_CLAIM, true, false},
+        {SignedKind::POOL_REGISTRATION, true, false},
+        {SignedKind::ALERT, true, false},
+        {NO_KIND, false, false},
+        {NO_KIND_FAR, false, false},
+    };
+
+    BOOST_CHECK_EQUAL(std::size(rows), std::size(sigscheme::ALL_SIGNED_KINDS) + 2);
+
+    for (const Row& row : rows) {
+        const int n = static_cast<int>(row.kind);
+
+        BOOST_CHECK_MESSAGE(sigscheme::SignsKind(Algorithm::ECDSA_SECP256K1, row.kind) == row.elliptic_curve, "kind " << n);
+        BOOST_CHECK_MESSAGE(sigscheme::SignsKind(Algorithm::SLH_DSA_SHA2_128S, row.kind) == row.post_quantum, "kind " << n);
+        BOOST_CHECK_MESSAGE(sigscheme::SignsKind(Algorithm::ML_DSA_44, row.kind) == row.post_quantum, "kind " << n);
+        BOOST_CHECK_MESSAGE(!sigscheme::SignsKind(NO_ALGORITHM, row.kind), "kind " << n);
+
+        // A post-quantum scheme signs exactly the kinds that have a tag.
+        BOOST_CHECK_MESSAGE(sigscheme::TagBytes(row.kind).empty() == !row.post_quantum, "kind " << n);
+    }
+
+    // The dispatcher refuses a kind a scheme does not sign before a handler is
+    // asked, to sign and to judge.
+    const FakeHandler ec(Algorithm::ECDSA_SECP256K1, 0xA1, 1);
+    const FakeHandler ml(Algorithm::ML_DSA_44, 0xB2, ML_FORM.signature_size);
+    const Dispatcher dispatcher = MakeDispatcher({{Algorithm::ECDSA_SECP256K1, 0, Role::OWN, &ec},
+                                                  {Algorithm::ML_DSA_44, 0, Role::OWN, &ml}});
+
+    const std::vector<unsigned char> ec_pub = Filled(33, 2);
+    const std::vector<unsigned char> ml_pub = Filled(ML_FORM.public_key_size, 7);
+    const std::vector<unsigned char> ec_sig = Filled(1, 0xA1);
+    const std::vector<unsigned char> ml_sig = Filled(ML_FORM.signature_size, 0xB2);
+    const SecretBytes ec_secret(32, 0x5a);
+    const SecretBytes ml_secret(ML_FORM.secret_key_size, 0x5a);
+
+    for (const Row& row : rows) {
+        const int n = static_cast<int>(row.kind);
+        const size_t ec_signed = ec.SignCalls().size();
+        const size_t ec_judged = ec.VerifyCalls().size();
+        const size_t ml_signed = ml.SignCalls().size();
+        const size_t ml_judged = ml.VerifyCalls().size();
+
+        std::vector<unsigned char> sig = Filled(3, 0xEE);
+
+        BOOST_CHECK_MESSAGE(dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::OWN, 0, row.kind, PAYLOAD, ec_pub, ec_sig)
+                                == row.elliptic_curve,
+                            "kind " << n);
+        BOOST_CHECK_MESSAGE(dispatcher.Sign(Algorithm::ECDSA_SECP256K1, Role::OWN, 0, row.kind, PAYLOAD, ec_secret, ec_pub, sig)
+                                == (row.elliptic_curve ? SignResult::OK : SignResult::BAD_INPUT),
+                            "kind " << n);
+        BOOST_CHECK_MESSAGE(sig.empty() == !row.elliptic_curve, "kind " << n);
+
+        if (!row.elliptic_curve) {
+            BOOST_CHECK_EQUAL(ec.SignCalls().size(), ec_signed);
+            BOOST_CHECK_EQUAL(ec.VerifyCalls().size(), ec_judged);
+        }
+
+        sig = Filled(3, 0xEE);
+
+        BOOST_CHECK_MESSAGE(dispatcher.Verify(Algorithm::ML_DSA_44, Role::OWN, 0, row.kind, PAYLOAD, ml_pub, ml_sig)
+                                == row.post_quantum,
+                            "kind " << n);
+        BOOST_CHECK_MESSAGE(dispatcher.Sign(Algorithm::ML_DSA_44, Role::OWN, 0, row.kind, PAYLOAD, ml_secret, ml_pub, sig)
+                                == (row.post_quantum ? SignResult::OK : SignResult::BAD_INPUT),
+                            "kind " << n);
+        BOOST_CHECK_MESSAGE(sig.empty() == !row.post_quantum, "kind " << n);
+
+        if (!row.post_quantum) {
+            BOOST_CHECK_EQUAL(ml.SignCalls().size(), ml_signed);
+            BOOST_CHECK_EQUAL(ml.VerifyCalls().size(), ml_judged);
+        }
     }
 }
 
@@ -302,7 +418,7 @@ BOOST_AUTO_TEST_CASE(a_kind_that_names_nothing_is_refused)
     const std::vector<unsigned char> ec_pub = Filled(33, 2);
     const std::vector<unsigned char> ml_pub = Filled(ML_FORM.public_key_size, 7);
 
-    BOOST_REQUIRE(dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::OWN, 0, SignedKind::SIGNED_MESSAGE, PAYLOAD, ec_pub,
+    BOOST_REQUIRE(dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::OWN, 0, SignedKind::TRANSACTION, PAYLOAD, ec_pub,
                                     Filled(1, 0xA1)));
     BOOST_REQUIRE(dispatcher.Verify(Algorithm::ML_DSA_44, Role::STAKE, 0, SignedKind::BLOCK, PAYLOAD, ml_pub,
                                     Filled(ML_FORM.signature_size, 0xB2)));
@@ -729,6 +845,11 @@ BOOST_AUTO_TEST_CASE(ecdsa_is_the_key_class_unchanged)
 
     // The handler signs the digest it is given and adds no tag, so the kind changes nothing here.
     BOOST_CHECK(dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::STAKE, 1, SignedKind::BLOCK, payload, pub, sig));
+    BOOST_CHECK(dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::OWN, 1, SignedKind::BEACON, payload, pub, sig));
+
+    // But not a signed message, which this scheme makes compact and
+    // recoverable, in the key class alone.
+    BOOST_CHECK(!dispatcher.Verify(Algorithm::ECDSA_SECP256K1, Role::OWN, 1, SignedKind::SIGNED_MESSAGE, payload, pub, sig));
 
     std::vector<unsigned char> other_payload = payload;
     other_payload[0] ^= 1;

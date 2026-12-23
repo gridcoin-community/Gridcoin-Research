@@ -34,7 +34,7 @@ const char TAG_BLOCK[] = "gridcoin-trial block";
 
 constexpr bool EveryKindIsListed() noexcept
 {
-    if (std::size(ALL_SIGNED_KINDS) != static_cast<size_t>(SignedKind::BLOCK) + 1) {
+    if (std::size(ALL_SIGNED_KINDS) != static_cast<size_t>(SignedKind::ALERT) + 1) {
         return false;
     }
 
@@ -118,8 +118,9 @@ bool MakeEcdsaSecp256k1Key(const Span<const unsigned char> seed, SecretBytes& se
 }
 
 //! Today's scheme: a signature over a 32-byte digest, made and checked by the
-//! key class. Recoverable compact signatures are not here. No other scheme can
-//! recover a key from a signature, so they stay a path of this scheme alone.
+//! key class. The handler adds no tag to the digest. Recoverable compact
+//! signatures are not here. No other scheme can recover a key from a signature,
+//! so they stay a path of this scheme alone.
 class EcdsaSecp256k1 final : public IHandler
 {
 public:
@@ -383,6 +384,15 @@ Span<const unsigned char> TagBytes(const SignedKind kind) noexcept
         case SignedKind::SIGNED_MESSAGE:   return MakeUCharSpan(TAG_SIGNED_MESSAGE);
         case SignedKind::SCRAPER_MANIFEST: return MakeUCharSpan(TAG_SCRAPER_MANIFEST);
         case SignedKind::BLOCK:            return MakeUCharSpan(TAG_BLOCK);
+
+        // What the elliptic-curve scheme alone signs has no tag.
+        case SignedKind::BEACON:
+        case SignedKind::RESEARCH_CLAIM:
+        case SignedKind::MANUAL_CLAIM:
+        case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::POOL_REGISTRATION:
+        case SignedKind::ALERT:
+            break;
     }
 
     return {};
@@ -429,6 +439,36 @@ bool CheckSignatureSize(const Algorithm algorithm, const size_t size) noexcept
     return false;
 }
 
+bool SignsKind(const Algorithm algorithm, const SignedKind kind) noexcept
+{
+    if (!AlgorithmFromTag(static_cast<uint8_t>(algorithm)).has_value()) {
+        return false;
+    }
+
+    const bool elliptic_curve = algorithm == Algorithm::ECDSA_SECP256K1;
+
+    switch (kind) {
+        case SignedKind::TRANSACTION:
+        case SignedKind::BALANCE_CLAIM:
+        case SignedKind::SCRAPER_MANIFEST:
+        case SignedKind::BLOCK:
+            return true;
+
+        case SignedKind::SIGNED_MESSAGE:
+            return !elliptic_curve;
+
+        case SignedKind::BEACON:
+        case SignedKind::RESEARCH_CLAIM:
+        case SignedKind::MANUAL_CLAIM:
+        case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::POOL_REGISTRATION:
+        case SignedKind::ALERT:
+            return elliptic_curve;
+    }
+
+    return false;
+}
+
 bool MakeKey(const Algorithm algorithm,
              const Span<const unsigned char> seed,
              SecretBytes& secret,
@@ -466,6 +506,21 @@ bool MakeKey(const Algorithm algorithm,
     }
 
     return true;
+}
+
+const char* SignResultName(const SignResult result) noexcept
+{
+    switch (result) {
+        case SignResult::OK:               return "signed";
+        case SignResult::NOT_ACTIVE:       return "the algorithm is not active at the height";
+        case SignResult::NOT_PERMITTED:    return "the key does not serve the role at the height";
+        case SignResult::BAD_INPUT:        return "a key of the wrong length, or a kind the algorithm does not sign";
+        case SignResult::SIGN_FAILED:      return "the signing failed";
+        case SignResult::WORKERS_DISAGREE: return "the two computations disagree";
+        case SignResult::DOES_NOT_VERIFY:  return "the signature does not verify against the public key held";
+    }
+
+    return "an unknown result";
 }
 
 const IHandler& EcdsaSecp256k1Handler() noexcept
@@ -557,7 +612,7 @@ bool Dispatcher::Verify(const Algorithm algorithm,
         return false;
     }
 
-    if (TagBytes(kind).empty()) {
+    if (!SignsKind(algorithm, kind)) {
         return false;
     }
 
@@ -591,7 +646,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
 
     const Form& form = GetForm(algorithm);
 
-    if (TagBytes(kind).empty() || secret.size() != form.secret_key_size
+    if (!SignsKind(algorithm, kind) || secret.size() != form.secret_key_size
         || !CheckPublicKeySize(algorithm, held_public_key.size())) {
         return SignResult::BAD_INPUT;
     }
@@ -612,7 +667,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
 
         if (ran_here > 0) {
             LogPrintf("WARNING: %s: %d of the two signing workers ran on the calling thread, because a thread "
-                      "could not be started\n", __func__, ran_here);
+                      "could not be started", __func__, ran_here);
         }
 
         if (!first.ok || !second.ok) {

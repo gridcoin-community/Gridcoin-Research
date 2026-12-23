@@ -16,8 +16,8 @@
 
 //! EXPERIMENTAL. One entry point for every signature scheme, the elliptic-curve
 //! one included, shaped after the contract dispatcher: an algorithm and a block
-//! height select the handler that judges or makes a signature. Nothing in the
-//! node calls it.
+//! height select the handler that judges or makes a signature. The node signs
+//! through it (sigscheme_node.h) and does not yet judge through it.
 //!
 //! Two things are kept apart.
 //!
@@ -101,9 +101,18 @@ constexpr RoleSet operator|(Role a, Role b) noexcept
     return RoleSet(a) | RoleSet(b);
 }
 
-//! The kind of thing a signature is over. Each kind has a tag of bytes, and no
-//! tag is the beginning of another. BLOCK stays the last one: the list below is
-//! checked against it.
+//! The kind of thing a signature is over.
+//!
+//! The first five have a tag of bytes, and no tag is the beginning of another.
+//! Every post-quantum scheme signs them. The elliptic-curve scheme signs four
+//! of them: not a signed message (SignsKind).
+//!
+//! The rest are what the elliptic-curve scheme alone signs, under today's
+//! rules: the signatures that today's contracts and messages carry in
+//! themselves. None has a tag, because that scheme signs a digest its caller
+//! builds and puts no tag in it. No other scheme signs or accepts one.
+//!
+//! ALERT stays the last one: the list below is checked against it.
 enum class SignedKind : uint8_t
 {
     TRANSACTION,
@@ -111,6 +120,13 @@ enum class SignedKind : uint8_t
     SIGNED_MESSAGE,   //!< text signed with an address's key outside any transaction; not the message contract
     SCRAPER_MANIFEST, //!< what a scraper signs and publishes to other nodes
     BLOCK,
+
+    BEACON,            //!< a beacon's own signature
+    RESEARCH_CLAIM,    //!< the beacon key's signature on a block's research claim
+    MANUAL_CLAIM,      //!< the beacon key's signature on a manual research claim
+    MAGNITUDE_CLAIM,   //!< the beacon key's signature on a vote's claim of magnitude
+    POOL_REGISTRATION, //!< a pool operator's signature on a pool's entry
+    ALERT,             //!< a network alert
 };
 
 inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
@@ -119,12 +135,17 @@ inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
     SignedKind::SIGNED_MESSAGE,
     SignedKind::SCRAPER_MANIFEST,
     SignedKind::BLOCK,
+    SignedKind::BEACON,
+    SignedKind::RESEARCH_CLAIM,
+    SignedKind::MANUAL_CLAIM,
+    SignedKind::MAGNITUDE_CLAIM,
+    SignedKind::POOL_REGISTRATION,
+    SignedKind::ALERT,
 };
 
-//! The tag of a kind, or no bytes for a value that names no kind. Nothing is
-//! signed or accepted for such a value: no bytes are the beginning of every
-//! tag. The bytes are placeholders; neither they nor whether a tag also names
-//! the network is decided.
+//! The tag of a kind, or no bytes for a kind that has none and for a value that
+//! names no kind. The bytes are placeholders; neither they nor whether a tag
+//! also names the network is decided.
 [[nodiscard]] Span<const unsigned char> TagBytes(SignedKind kind) noexcept;
 
 //! Bytes of a secret, wiped when freed, in memory that is locked where the
@@ -157,6 +178,16 @@ struct Form
 //! single length, and its check here is that it is not empty.
 [[nodiscard]] bool CheckPublicKeySize(Algorithm algorithm, size_t size) noexcept;
 [[nodiscard]] bool CheckSignatureSize(Algorithm algorithm, size_t size) noexcept;
+
+//! Whether keys of the algorithm sign the kind at all. Like the form, this
+//! needs no height. Nothing is signed or accepted where it is false.
+//!
+//! A post-quantum scheme signs the kinds that have a tag. The elliptic-curve
+//! scheme signs every kind but one. Its signed message is a compact recoverable
+//! signature, which only the key class makes and judges, so a signed message is
+//! not a kind of that scheme here: a signature made for it here would be one
+//! that no verifier of today accepts.
+[[nodiscard]] bool SignsKind(Algorithm algorithm, SignedKind kind) noexcept;
 
 //! Make a key pair from a seed of the form's seed_size bytes. What a seed makes
 //! is part of the form: it depends on the algorithm alone, never on a height or
@@ -229,11 +260,14 @@ enum class SignResult
     OK,
     NOT_ACTIVE,       //!< the algorithm has no revision at that height
     NOT_PERMITTED,    //!< its keys do not serve that role at that height
-    BAD_INPUT,        //!< a key of the wrong length, or a kind that names nothing
+    BAD_INPUT,        //!< a key of the wrong length, or a kind the algorithm's keys do not sign
     SIGN_FAILED,      //!< the handler could not sign
     WORKERS_DISAGREE, //!< the two computations gave different bytes: a fault
     DOES_NOT_VERIFY,  //!< the result does not verify against the public key held
 };
+
+//! A result in words, for a log line.
+[[nodiscard]] const char* SignResultName(SignResult result) noexcept;
 
 //! Selects the revision in force at a height. The schedule is a chain's own
 //! (its heights are consensus parameters), so a dispatcher is built from one
@@ -252,7 +286,7 @@ enum class SignResult
 //! differ from the other schemes behind the same call. Its payload is a 32-byte
 //! digest that the caller builds, and the handler adds no tag to it. And a
 //! signed message of that scheme is a compact recoverable signature, which is
-//! not made or judged here.
+//! not made or judged here (SignsKind).
 class Dispatcher
 {
 public:
@@ -307,12 +341,18 @@ public:
     //! today, so DOES_NOT_VERIFY there means the held key is not the secret
     //! key's.
     //!
-    //! The caller holds no lock that others wait on: a guarded signing takes
-    //! from a tenth of a second to several seconds. The wallet's present
-    //! transaction builder signs each input while it holds cs_main and
-    //! cs_wallet. It cannot call this as it stands. The post-quantum signature
-    //! lengths are fixed, so a transaction can be sized before it is signed,
-    //! and signed outside those locks.
+    //! For a scheme whose form says guarded_signing, the caller holds no lock
+    //! that others wait on: a guarded signing takes from a tenth of a second
+    //! to several seconds. The wallet's present transaction builder signs each
+    //! input while it holds cs_main and cs_wallet, so it cannot sign with such
+    //! a scheme as it stands. The post-quantum signature lengths are fixed, so
+    //! a transaction can be sized before it is signed, and signed outside
+    //! those locks.
+    //!
+    //! The elliptic-curve scheme is signed with under those locks today
+    //! (sigscheme_node.h), as it was before the node signed through here: it
+    //! starts no thread, draws no random value and takes neither of those
+    //! locks itself.
     [[nodiscard]] SignResult Sign(Algorithm algorithm,
                                   Role role,
                                   int height,
