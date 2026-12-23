@@ -356,9 +356,9 @@ void SendCoinsDialog::on_sendButton_clicked()
         break;
     case WalletModel::WalletUnlockedForStakingOnly:
         QMessageBox::warning(this, tr("Send Coins"),
-            tr("Error: The wallet is unlocked for staking only, and the passphrase entered for "
-               "this send no longer applies (it lasts five minutes). Send again, and enter the "
-               "passphrase when asked."),
+            tr("Error: The wallet needs its passphrase for this send: it is locked, or unlocked for "
+               "staking only. A passphrase entered for a send lasts five minutes, and it ends sooner if "
+               "the wallet locks. Send again, and enter the passphrase when asked."),
             QMessageBox::Ok, QMessageBox::Ok);
         break;
     case WalletModel::TransactionCommitFailed:

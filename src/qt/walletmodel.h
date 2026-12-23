@@ -74,13 +74,14 @@ public:
         AmountWithFeeExceedsBalance,
         FeeExceedsSubtractedAmount,
         DuplicateAddress,
-        //! Transaction could not be created and nothing was committed. Most
-        //! commonly the wallet is still locked; also covers subtract-fee
-        //! non-convergence node-side and the fee-confirmation attempt cap
-        //! in SendCoinsDialog.
+        //! The transaction could not be created. Does not prove that nothing was
+        //! committed: the node also reports an exception from the commit this way.
+        //! Also covers subtract-fee non-convergence node-side and the cap on fee
+        //! questions.
         TransactionCreationFailed,
         TransactionCommitFailed,
-        //! The wallet is unlocked for staking only and will not build a spend.
+        //! The wallet will not build the spend with the authorisation it has: it is
+        //! unlocked for staking only, or it is locked. Nothing was committed.
         WalletUnlockedForStakingOnly,
         Aborted,
         //! The required fee exceeds both the configured transaction fee and
