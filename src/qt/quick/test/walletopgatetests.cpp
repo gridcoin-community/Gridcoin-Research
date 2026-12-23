@@ -8,14 +8,22 @@
 #include "qmltestutil.h"
 
 #include <interfaces/wallet.h>
+#include <interfaces/wallet_coin_source.h>
+#include <key_io.h>
 #include <logging.h>
+#include <pubkey.h>
 #include <qt/guiipcworker.h>
+#include <qt/optionsmodel.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/sendadapter.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/quick/walletpromptlatch.h>
+#include <qt/test/interfacefakes.h>
 #include <qt/test/modelfakes.h>
+#include <qt/walletmodel.h>
+#include <uint256.h>
 
 #include <QCoreApplication>
 #include <QSignalSpy>
@@ -23,6 +31,7 @@
 #include <QTest>
 #include <QThreadPool>
 #include <QUrl>
+#include <QVariantMap>
 #include <QtGlobal>
 
 #include <atomic>
@@ -72,6 +81,38 @@ bool WaitNoEvents(const std::function<bool()>& done, std::chrono::milliseconds b
         std::this_thread::sleep_for(1ms);
     }
     return done();
+}
+
+QString MethodName(Method method)
+{
+    switch (method) {
+    case Method::GetLockState: return QStringLiteral("getLockState");
+    case Method::UnlockWallet: return QStringLiteral("unlockWallet");
+    case Method::ElevateWallet: return QStringLiteral("elevateWallet");
+    case Method::LockWallet: return QStringLiteral("lockWallet");
+    case Method::RestrictToStakingOnly: return QStringLiteral("restrictToStakingOnly");
+    case Method::BeginElevation: return QStringLiteral("beginElevation");
+    case Method::EndElevation: return QStringLiteral("endElevation");
+    case Method::FeeRate: return QStringLiteral("getTransactionFeeRate");
+    case Method::SendCoins: return QStringLiteral("sendCoins");
+    case Method::Op: return QStringLiteral("op");
+    }
+    return QString();
+}
+
+//! A valid address of the selected chain, distinct for each `b`.
+QString Address(unsigned char b)
+{
+    return QString::fromStdString(EncodeDestination(CKeyID(uint160(std::vector<unsigned char>(20, b)))));
+}
+
+interfaces::SendCoinsResult SendResult(interfaces::SendCoinsStatus status, int64_t fee = 0)
+{
+    interfaces::SendCoinsResult result;
+    result.status = status;
+    result.fee = fee;
+    if (status == interfaces::SendCoinsStatus::OK) result.txid_hex = "abcdef";
+    return result;
 }
 
 //! The logged calls of the methods in `methods`, in log order.
@@ -863,8 +904,8 @@ void QmlWalletOpGateTests::destroyedGateIsNotPostedTo()
     QCOMPARE(fx.wallet.endCalls(), 1);
 }
 
-// After detach only a check still running may own the wallet: in the split build
-// a proxy left behind keeps the connection's event loop, and the quit hangs.
+// After detach only a running check may own the wallet for the module. In the split
+// build a proxy left behind keeps the connection's event loop, and the quit hangs.
 void QmlWalletOpGateTests::detachDropsTheWallet()
 {
     enum class At { AnswerBlocked, AnswerUndelivered, Granted };
@@ -1324,4 +1365,101 @@ void QmlWalletOpGateTests::unlockPassphraseInSecureMemory()
              qPrintable(QStringLiteral("capacity %1").arg(static_cast<qulonglong>(begins[0].capacity))));
     QCOMPARE(begins[0].passphrase, utf8);
     QCOMPARE(fx.spies->accepted.count(), 1);
+}
+
+void QmlWalletOpGateTests::walletCallsOffGuiThread()
+{
+    qml_test::Watchdog watchdog("QmlWalletOpGateTests::walletCallsOffGuiThread");
+    const std::thread::id gui = std::this_thread::get_id();
+    GateFixture fx(Wallet::Locked);
+    WalletOpGate& gate = fx.gate();
+    qt_test::FakeNode node;
+    qt_test::FakeSideStakeManager side_stakes;
+    OptionsModel options(node, side_stakes);
+    qt_test::FakeWalletTxSource tx_source;
+    std::shared_ptr<interfaces::WalletCoinSource> coin_source = interfaces::MakeSyntheticCoinSource(0, 1);
+    WalletModel model(fx.wallet, tx_source, *coin_source, &options);
+    SendAdapter& adapter = fx.fe->provider().sendAdapter();
+    adapter.attach(model, nullptr, fx.fe->callRunner());
+    // Before the model goes.
+    qml_test::ScopeExit detach([&fx] {
+        fx.latch.open = true;
+        fx.fe->detachModels();
+    });
+    QSignalSpy confirm(&adapter, &SendAdapter::sendConfirmationRequested);
+    QSignalSpy sent(&adapter, &SendAdapter::finished);
+    QSignalSpy fee(&adapter, &SendAdapter::feeConfirmationRequested);
+
+    // An operation on a locked wallet, then on one unlocked for staking.
+    int ops = 0;
+    for (const bool locked : {true, false}) {
+        fx.wallet.setLockState(true, locked, !locked);
+        const quint64 id = fx.ask(RecordGrantAndOp(gate, fx.calls));
+        QVERIFY(id != 0);
+        // A wrong passphrase, then the right one.
+        const int failed = fx.spies->failed.count();
+        QVERIFY(gate.answerUnlock(id, QStringLiteral("wrong")));
+        QVERIFY(qml_test::PumpUntil([&] { return fx.spies->failed.count() == failed + 1; }, 2s));
+        QVERIFY(gate.answerUnlock(id, Pass()));
+        ++ops;
+        QVERIFY(qml_test::PumpUntil([&] { return fx.wallet.opCalls() == ops; }, 2s));
+        gate.end(id);
+        QVERIFY(SerialProbe(fx.fe->callRunner()));
+    }
+
+    // Cancelled while the answer runs, which accepts all the same.
+    fx.wallet.m_ignore_cancel = true;
+    quint64 id = fx.ask(RecordGrantAndOp(gate, fx.calls));
+    QVERIFY(id != 0);
+    const int begins = fx.wallet.beginCalls();
+    int ends = fx.wallet.endCalls();
+    int finished = fx.spies->finished.count();
+    fx.wallet.m_begin_latch = &fx.latch;
+    QVERIFY(gate.answerUnlock(id, Pass()));
+    QVERIFY(WaitNoEvents([&] { return fx.wallet.beginCalls() == begins + 1; }, 2s));
+    QVERIFY(gate.cancelUnlock(id));
+    fx.latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return fx.spies->finished.count() == finished + 1; }, 2s));
+    QCOMPARE(fx.wallet.endCalls(), ends + 1);
+
+    // Cancelled after the answer returned.
+    id = fx.ask(RecordGrantAndOp(gate, fx.calls));
+    QVERIFY(id != 0);
+    ends = fx.wallet.endCalls();
+    finished = fx.spies->finished.count();
+    QVERIFY(gate.answerUnlock(id, Pass()));
+    QVERIFY(ModalProbeNoEvents());
+    QVERIFY(gate.cancelUnlock(id));
+    QVERIFY(qml_test::PumpUntil(
+        [&] { return fx.spies->finished.count() == finished + 1 && fx.wallet.endCalls() == ends + 1; }, 2s));
+
+    // A send with a fee question, during which the capability runs out.
+    fx.wallet.scriptSend({SendResult(interfaces::SendCoinsStatus::FeeConfirmationRequired, 123456789),
+                          SendResult(interfaces::SendCoinsStatus::OK)});
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)},
+                                                   {QStringLiteral("amount"), QStringLiteral("1")}}));
+    const int asked = fx.spies->requested.count();
+    const quint64 send_id = adapter.send();
+    QVERIFY(send_id != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return confirm.count() == 1; }, 2s));
+    QVERIFY(adapter.confirmSend(send_id, true));
+    QVERIFY(qml_test::PumpUntil([&] { return fx.spies->requested.count() == asked + 1; }, 2s));
+    QVERIFY(gate.answerUnlock(IdOf(fx.spies->requested, asked), Pass()));
+    QVERIFY(qml_test::PumpUntil([&] { return fee.count() == 1; }, 2s));
+    fx.wallet.expireCapability();
+    QVERIFY(adapter.confirmFee(send_id, true));
+    QVERIFY(qml_test::PumpUntil([&] { return fx.spies->requested.count() == asked + 2; }, 2s));
+    QVERIFY(gate.answerUnlock(IdOf(fx.spies->requested, asked + 1), Pass()));
+    QVERIFY(qml_test::PumpUntil([&] { return sent.count() == 1; }, 2s));
+    QVERIFY(SerialProbe(fx.fe->callRunner()));
+
+    // Read before the detach, which ends a held capability on the GUI thread.
+    const std::vector<qt_test::ScriptedWallet::Call> log = fx.wallet.log();
+    QCOMPARE(fx.wallet.sendCalls(), 3);
+    QCOMPARE(fx.wallet.feeRateCalls(), 1);
+    QCOMPARE(fx.wallet.endCalls(), 6);
+    for (const qt_test::ScriptedWallet::Call& call : log) {
+        QVERIFY2(call.thread != gui,
+                 qPrintable(QStringLiteral("a %1 call ran on the GUI thread").arg(MethodName(call.method))));
+    }
 }

@@ -11,9 +11,11 @@
 #include "qmltestutil.h"
 #include "quittests.h"
 #include "rootwiringtests.h"
+#include "sendadaptertests.h"
 #include "statusadaptertests.h"
 #include "walletopgatetests.h"
 
+#include <chainparams.h>
 #include <logging.h>
 
 #include <QTest>
@@ -53,6 +55,12 @@ int main(int argc, char* argv[])
     }
     qml_test::QmlTestApplication app(argc, argv);
 
+    // SendAdapter::setChainHeight reaches Params() through
+    // GetMessageContractDisableHeight, and the wiring classes emit
+    // ClientModel::numBlocksChanged on an attached front end before any class
+    // selects a chain of its own, so the whole binary runs on regtest.
+    SelectParams(CBaseChainParams::REGTEST);
+
     bool fInvalid = false;
 
     // First: these two are the only classes that run the application's event
@@ -86,6 +94,9 @@ int main(int argc, char* argv[])
 
     QmlWalletOpGateTests test10;
     if (QTest::qExec(&test10) != 0) fInvalid = true;
+
+    QmlSendAdapterTests test11;
+    if (QTest::qExec(&test11) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
