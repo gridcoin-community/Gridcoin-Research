@@ -6,6 +6,7 @@
 
 #include "amount.h"
 #include "key.h"
+#include "sigscheme_node.h"
 #include "gridcoin/account.h"
 #include "gridcoin/claim.h"
 #include "gridcoin/tally.h"
@@ -247,7 +248,7 @@ CAmount MRC::ComputeMRCFee() const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     return fee;
 }
 
-bool MRC::Sign(CKey& private_key)
+bool MRC::Sign(CKey& private_key, const CPubKey& public_key)
 {
     const CpidOption cpid = m_mining_id.TryCpid();
 
@@ -257,7 +258,9 @@ bool MRC::Sign(CKey& private_key)
 
     const uint256 hash = GetMRCHash(*this, m_last_block_hash);
 
-    if (!private_key.Sign(hash, m_signature)) {
+    if (!sigscheme::SignDigest(private_key, public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::MANUAL_CLAIM, sigscheme::NextBlockHeight(), hash,
+                               m_signature)) {
         m_signature.clear();
         return false;
     }
@@ -422,7 +425,7 @@ bool TrySignMRC(
     }
 
     // Note that the last block hash has already been recorded in mrc for binding into the signature.
-    if (!mrc.Sign(beacon_key)) {
+    if (!mrc.Sign(beacon_key, beacon->m_public_key)) {
         return error("%s: Signature failed. Check beacon key", __func__);
     }
 

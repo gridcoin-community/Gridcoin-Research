@@ -283,11 +283,13 @@ public:
     //!
     //! \param private_key: The private key of the beacon to sign the claim
     //! with.
+    //! \param public_key: The public key of that beacon, as the beacon holds
+    //! it. The claim is signed only if the signature verifies against it.
     //!
     //! \return \c false if the claim does not contain a valid CPID or if the
     //! signing fails.
     //!
-    bool Sign(CKey& private_key);
+    bool Sign(CKey& private_key, const CPubKey& public_key);
 
     //!
     //! \brief Validate the authenticity of a research reward claim by verifying

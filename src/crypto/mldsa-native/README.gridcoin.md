@@ -18,4 +18,6 @@ random bytes of its own.
 
 ML-DSA hashes with SHAKE, for which this tree has no accelerated code, so the library uses its own.
 
-This import is for tests and timing. Nothing in the node calls it.
+This import is for tests and timing. The node library links it, for the dispatcher over every signature
+scheme (`src/sigscheme.h`), but no chain's schedule has a row for it, so the node neither signs nor judges
+with it.

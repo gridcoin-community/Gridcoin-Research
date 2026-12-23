@@ -14,7 +14,9 @@
 //! libraries. It checks lengths and calls the library, and that is all: it has
 //! no algorithm table, takes no randomness of its own, adds no tag to a
 //! message and does not wipe secrets. Those belong to sigscheme.h, which is
-//! built on it. Nothing in the node calls either.
+//! built on it. The node signs through sigscheme.h, but no chain's schedule
+//! has a row for a post-quantum scheme, so nothing in the node reaches this
+//! file's functions.
 namespace pqsig {
 
 //! SLH-DSA-SHA2-128s (FIPS 205), from slhdsa-c.

@@ -12,7 +12,8 @@ SLH-DSA (FIPS 205) from the Post-Quantum Cryptography Alliance's `slhdsa-c`.
 
 Upstream's own notice, from its README: "slhdsa-c is work in progress. WE DO NOT CURRENTLY RECOMMEND
 RELYING ON THIS LIBRARY IN A PRODUCTION ENVIRONMENT OR TO PROTECT ANY SENSITIVE DATA." This import is for
-tests and timing. Nothing in the node calls it.
+tests and timing. The node library links it, for the dispatcher over every signature scheme
+(`src/sigscheme.h`), but no chain's schedule has a row for it, so the node neither signs nor judges with it.
 
 ## The one local change
 

@@ -29,6 +29,7 @@
 #include "policy/policy.h"
 #include "policy/fees.h"
 #include "random.h"
+#include "sigscheme_node.h"
 #include "util.h"
 #include "util/threadnames.h"
 #include "validation.h"
@@ -134,6 +135,7 @@ bool TrySignClaim(
     CWallet* pwallet,
     GRC::Claim& claim,
     const CBlock& block,
+    const int height,
     const bool dry_run) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     // lock needs to be taken on pwallet here.
@@ -172,7 +174,7 @@ bool TrySignClaim(
         return true;
     }
 
-    if (!claim.Sign(beacon_key, block.hashPrevBlock, block.vtx[1])) {
+    if (!claim.Sign(beacon_key, beacon->m_public_key, block.hashPrevBlock, block.vtx[1], height)) {
         return error("%s: Signature failed. Check beacon key", __func__);
     }
 
@@ -308,7 +310,7 @@ bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtx
     // researcher claim. We generate the final signature when signing all of
     // the block:
     //
-    if (!TrySignClaim(pwallet, claim, blocknew, true)) {
+    if (!TrySignClaim(pwallet, claim, blocknew, nBestHeight + 1, true)) {
         error("%s: Failed to sign researcher claim. Staking as non-cruncher", __func__);
 
         // CreateGridcoinReward added the research subsidy to both the coinstake output and the reward, and
@@ -1466,7 +1468,8 @@ unsigned int GetNumberOfStakeOutputs(int64_t &nValue, int64_t &nMinStakeSplitVal
 }
 
 bool SignStakeBlock(CBlock &block, CKey &key,
-                    vector<const CWalletTx*> &StakeInputs, CWallet *pwallet) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+                    vector<const CWalletTx*> &StakeInputs, CWallet *pwallet,
+                    const int height) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     //Sign the coinstake transaction. Post-F3 CTransaction fields are const, so
     //sign on a local CMutableTransaction and copy back when complete.
@@ -1497,7 +1500,7 @@ bool SignStakeBlock(CBlock &block, CKey &key,
     // the cached hash reflects the final on-wire content.
     assert(!block.vtx[0].vContracts.empty());
     GRC::Claim signed_claim = block.PullClaim();
-    if (!TrySignClaim(pwallet, signed_claim, block)) {
+    if (!TrySignClaim(pwallet, signed_claim, block, height, false)) {
         return error("%s: failed to sign claim", __func__);
     }
 
@@ -1517,7 +1520,17 @@ bool SignStakeBlock(CBlock &block, CKey &key,
 
     //Sign the whole block
     block.hashMerkleRoot = BlockMerkleRoot(block);
-    if( !key.Sign(block.GetHash(), block.vchBlockSig) )
+
+    // The block is judged against the key its coinstake pays, so the signature
+    // is released only if it verifies against that key.
+    CPubKey block_public_key;
+    if (!GetBlockSigningKey(block, block_public_key))
+    {
+        return error("SignStakeBlock: the coinstake does not pay a public key");
+    }
+
+    if (!sigscheme::SignDigest(key, block_public_key, sigscheme::Role::STAKE, sigscheme::SignedKind::BLOCK,
+                               height, block.GetHash(), block.vchBlockSig))
     {
         return error("SignStakeBlock: failed to sign block");
     }
@@ -1971,7 +1984,7 @@ void StakeMiner(CWallet *pwallet)
         LogPrintf("INFO: %s: performed stakesplitting/sidestaking", __func__);
 
         // * sign boinchash, coinstake, wholeblock
-        if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet)) continue;
+        if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet, pindexPrev->nHeight + 1)) continue;
 
         g_timer.GetTimes(function + "SignStakeBlock", "miner");
 
@@ -2158,7 +2171,7 @@ bool TryMineRegtestBlock(CWallet* pwallet,
     // Copy back coinstake AFTER SplitCoinStakeOutput
     StakeBlock.vtx[1] = CTransaction(mtxCoinstake);
 
-    if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet)) {
+    if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet, pindexPrev->nHeight + 1)) {
         g_regtest_staged_superblock = std::move(staged_backup);
         err = "SignStakeBlock failed (check beacon / investor mode)";
         return false;

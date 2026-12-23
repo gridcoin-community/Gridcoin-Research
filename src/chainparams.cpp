@@ -21,6 +21,7 @@
 
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -161,6 +162,28 @@ CBlock CreateGenesisBlock()
 /**
  * Main network
  */
+//! The schedule every chain has so far: the elliptic-curve scheme from the first
+//! block, under today's rules, for every role. A chain that differs sets its
+//! own in its constructor.
+static sigscheme::Dispatcher TodaysSignatureSchemes()
+{
+    const std::optional<sigscheme::Dispatcher> dispatcher = sigscheme::Dispatcher::Create({
+        {sigscheme::Algorithm::ECDSA_SECP256K1, 0,
+         sigscheme::Role::OWN | sigscheme::Role::STAKE | sigscheme::Role::SCRAPER,
+         &sigscheme::EcdsaSecp256k1Handler()},
+    });
+
+    if (!dispatcher) {
+        throw std::runtime_error(strprintf("%s: the schedule of signature schemes is not well formed", __func__));
+    }
+
+    return *dispatcher;
+}
+
+CChainParams::CChainParams() : m_signature_schemes(TodaysSignatureSchemes())
+{
+}
+
 class CMainParams : public CChainParams {
 public:
     CMainParams() {

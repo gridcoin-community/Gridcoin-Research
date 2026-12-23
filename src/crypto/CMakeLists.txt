@@ -71,7 +71,8 @@ set(LIBGRIDCOIN_CRYPTO ${LIBGRIDCOIN_CRYPTO}
 # ===============================================
 #
 # Vendored C sources, each its own library target, and a temporary C++ face over
-# them (pqsig) for unit tests and timing. Nothing in the node links these yet.
+# them (pqsig). The dispatcher over every signature scheme (sigscheme.h) is on
+# them, and the node library links them for it.
 
 # SLH-DSA (FIPS 205) from slhdsa-c. slhdsa_sha256.cpp defines the library's one
 # SHA-256 block function, sha2_256_compress(), so that every block goes through
