@@ -18,6 +18,7 @@
 #include "net.h"
 #include "net_processing.h"
 #include "netbase.h"
+#include "node/orphan_blocks.h"
 #include "node/psgt_pool.h"
 #include "node/shutdown.h"
 #include "addrdb.h"
@@ -554,6 +555,89 @@ BOOST_AUTO_TEST_CASE(a_transaction_the_pool_holds_is_dropped_before_it_is_valida
     BOOST_CHECK_EQUAL(score_added(), 100);
 
     g_banman->ClearBanned();
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
+}
+
+// An inv that names orphan blocks asks the peer for the blocks before them
+// while the peer's send queue is under -maxsendbuffer.
+BOOST_AUTO_TEST_CASE(roots_of_orphan_blocks_are_asked_for_while_the_send_queue_has_room)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard;
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+    node.CloseSocketDisconnect();
+    node.fDisconnect = false;
+
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+    TakeSent(node);
+
+    // Two orphan blocks with no parent in common.
+    std::vector<uint256> orphans;
+
+    for (const uint64_t parent : {101, 102}) {
+        CBlock block;
+        block.nVersion = 14;
+        block.hashPrevBlock = uint256(parent);
+        block.nTime = 1700000000;
+        block.nBits = 0x1d00ffff;
+
+        LOCK(cs_main);
+        BOOST_REQUIRE(g_orphan_blocks.Add(block.GetHash(true), block, 1700000000));
+        orphans.push_back(block.GetHash(true));
+    }
+
+    const auto send_inv = [&node, &orphans](const size_t entries) EXCLUSIVE_LOCKS_REQUIRED(node.cs_vRecvMsg) {
+        std::vector<CInv> inventory;
+
+        for (size_t i = 0; i < entries; ++i) {
+            inventory.emplace_back(MSG_BLOCK, orphans[i % orphans.size()]);
+        }
+
+        CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+        payload << inventory;
+        const SerializeData message = WireMessage(NetMsgType::INV, payload);
+
+        BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+        g_peerman->ProcessMessages(&node);
+        BOOST_REQUIRE(node.vRecvMsg.empty());
+
+        return TakeSent(node);
+    };
+
+    // With room in the queue each root is asked for.
+    std::vector<std::pair<std::string, SerializeData>> sent = send_inv(2);
+
+    BOOST_REQUIRE_EQUAL(sent.size(), 2U);
+    BOOST_CHECK_EQUAL(sent[0].first, NetMsgType::GETBLOCKS);
+    BOOST_CHECK_EQUAL(sent[1].first, NetMsgType::GETBLOCKS);
+
+    // In units of 1000 bytes.
+    gArgs.ForceSetArg("-maxsendbuffer", "1");
+
+    sent = send_inv(20);
+    BOOST_REQUIRE(!sent.empty());
+
+    size_t bytes_before_the_last = 0;
+
+    for (size_t i = 0; i + 1 < sent.size(); ++i) {
+        bytes_before_the_last += CMessageHeader::HEADER_SIZE + sent[i].second.size();
+    }
+
+    BOOST_CHECK_LT(bytes_before_the_last, size_t{SendBufferSize()});
+
+    WITH_LOCK(cs_main, g_orphan_blocks.Clear());
     WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
 }
 

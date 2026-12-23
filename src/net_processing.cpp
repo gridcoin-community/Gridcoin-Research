@@ -1223,9 +1223,13 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
                 if (!fAlreadyHave && !skip_psgt)
                     AskForInv(pfrom, inv);
                 else if (inv.type == MSG_BLOCK && g_orphan_blocks.Contains(inv.hash)) {
-                    const CBlock* pblock_root = g_orphan_blocks.GetRootBlock(inv.hash);
-                    if (pblock_root) {
-                        pfrom->PushGetBlocks(pindexBest, pblock_root->GetHash(true));
+                    // Ask for the blocks before the orphan's root while the peer's send queue has room, as
+                    // ProcessGetData() serves a getdata.
+                    if (WITH_LOCK(pfrom->cs_vSend, return pfrom->nSendSize) < SendBufferSize()) {
+                        const CBlock* pblock_root = g_orphan_blocks.GetRootBlock(inv.hash);
+                        if (pblock_root) {
+                            pfrom->PushGetBlocks(pindexBest, pblock_root->GetHash(true));
+                        }
                     }
                 } else if (nInv == nLastBlock) {
                     // In case we are on a very long side-chain, it is possible that we already have
