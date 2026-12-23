@@ -21,6 +21,7 @@
 #include "node/psgt_pool.h"
 #include "node/shutdown.h"
 #include "addrdb.h"
+#include "banman.h"
 #include "chain.h"
 #include "chainparams.h"
 #include "clientversion.h"
@@ -33,6 +34,7 @@
 #include "primitives/transaction.h"
 #include "protocol.h"
 #include "test/state_guard.h"
+#include "txmempool.h"
 #include "util.h"
 #include "util/system.h"
 #include "util/time.h"
@@ -489,6 +491,69 @@ BOOST_AUTO_TEST_CASE(getdata_entries_wait_for_room_in_the_send_queue_in_the_orde
         RemoveFromRelayMemory(inv.hash);
     }
 
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
+}
+
+// A transaction from a peer is dropped before validation while the memory pool
+// holds it, and validated when the pool does not.
+BOOST_AUTO_TEST_CASE(a_transaction_the_pool_holds_is_dropped_before_it_is_validated)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard(grc_test::StateGuard::MEMPOOL);
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+    g_banman->ClearBanned();
+
+    // An address that is not local, so that the peer can be scored.
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("160.176.192.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+    node.CloseSocketDisconnect();
+    node.fDisconnect = false;
+
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+    TakeSent(node);
+
+    // Version 1 is not a version a loose transaction may have.
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.nTime = 1700000000;
+    mtx.vin.emplace_back(COutPoint(uint256S("0x01"), 0));
+    mtx.vout.emplace_back(COIN, CScript() << OP_1);
+    const CTransaction tx(mtx);
+
+    CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+    payload << tx;
+    const SerializeData message = WireMessage(NetMsgType::TX, payload);
+
+    const auto score_added = [&node, &message]() EXCLUSIVE_LOCKS_REQUIRED(node.cs_vRecvMsg) {
+        const int before = node.GetMisbehavior();
+
+        BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+        g_peerman->ProcessMessages(&node);
+
+        return node.GetMisbehavior() - before;
+    };
+
+    mempool.addUnchecked(tx.GetHash(),
+                         CTxMemPoolEntry(tx, COIN, tx.nTime, 0, ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION)));
+
+    BOOST_CHECK_EQUAL(score_added(), 0);
+    BOOST_REQUIRE(node.vRecvMsg.empty());
+    BOOST_CHECK(mempool.exists(tx.GetHash()));
+
+    mempool.remove(tx);
+
+    BOOST_CHECK_EQUAL(score_added(), 100);
+
+    g_banman->ClearBanned();
     WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
 }
 

@@ -1376,6 +1376,13 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             }
         }
 
+        // Nor is one that the pool holds already.
+        if (mempool.exists(inv.hash)) {
+            LogPrint(BCLog::LogFlags::NET, "ignored tx %s from %s: already in the memory pool",
+                     inv.hash.ToString(), pfrom->addr.ToString());
+            return true;
+        }
+
         CValidationState state;
         bool fMissingInputs = false;
         if (AcceptToMemoryPool(mempool, tx, state, &fMissingInputs))
