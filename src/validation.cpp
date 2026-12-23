@@ -2512,15 +2512,6 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
             return false;
         }
 
-        // BIP68: Check relative lock-time (sequence locks) when v14 is active.
-        if (IsV14Enabled(nBestHeight + 1)) {
-            if (!CheckSequenceLocks(tx, 0, pindexBest)) {
-                return state.Invalid(error("AcceptToMemoryPool : sequence locks not satisfied for tx %s",
-                                           hash.ToString().substr(0, 10).c_str()),
-                                     "non-BIP68-final");
-            }
-        }
-
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         if (!ConnectInputs(tx, state, txdb, mapInputs, mapUnused, CDiskTxPos(1,1,1), pindexBest, false, false))
@@ -2530,6 +2521,15 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
                      hash.ToString().c_str());
 
             return false;
+        }
+
+        // BIP68: Check relative lock-time (sequence locks) when v14 is active, after the inputs, as the miner does.
+        if (IsV14Enabled(nBestHeight + 1)) {
+            if (!CheckSequenceLocks(tx, 0, pindexBest)) {
+                return state.Invalid(error("AcceptToMemoryPool : sequence locks not satisfied for tx %s",
+                                           hash.ToString().substr(0, 10).c_str()),
+                                     "non-BIP68-final");
+            }
         }
 
         // If we accepted a transaction with a valid mrc contract, then signal MRC changed.

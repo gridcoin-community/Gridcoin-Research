@@ -4,7 +4,8 @@
 
 //! The misbehaviour score of the memory pool's refusals that depend on the
 //! height a rule starts at. Such a refusal depends on the node's own state, and
-//! carries no score.
+//! carries no score. Also the order in which a transaction's inputs and its
+//! sequence locks are judged.
 
 #include "amount.h"
 #include "consensus/tx_verify.h"
@@ -16,15 +17,18 @@
 #include "key.h"
 #include "primitives/transaction.h"
 #include "random.h"
+#include "script/sign.h"
 #include "sync.h"
 #include "test/chain_setup.h"
 #include "test/state_guard.h"
 #include "test/test_gridcoin.h"
+#include "txdb.h"
 #include "txmempool.h"
 #include "validation.h"
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -66,6 +70,54 @@ CTransaction TransactionWith(const GRC::Contract& contract)
 
     return CreateSpendWithContract(PremineCoinbase(), coins[0].n, COIN, contract);
 }
+
+//! A spend of the premine output \p coin with the sequence number \p sequence. Without \p sign it carries two
+//! pushes in place of the signature and the key.
+CTransaction SpendWithSequence(const COutPoint& coin, const uint32_t sequence, const bool sign)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.nTime = grc_test::FixtureTxTime();
+    mtx.vin.emplace_back(coin, CScript() << OP_1 << OP_1, sequence);
+    mtx.vout.emplace_back(PremineCoinbase().vout[coin.n].nValue - COIN, grc_test::PremineScript());
+
+    if (sign) {
+        BOOST_REQUIRE(SignSignature(grc_test::PremineKeystore(), PremineCoinbase(), mtx, 0));
+    }
+
+    return CTransaction(mtx);
+}
+
+//! Records a premine output as spent in the transaction index during its lifetime.
+class SpentInIndex
+{
+public:
+    explicit SpentInIndex(const COutPoint& coin) : m_hash(coin.hash)
+    {
+        LOCK(cs_main);
+
+        CTxDB txdb;
+        BOOST_REQUIRE(txdb.ReadTxIndex(m_hash, m_before));
+
+        CTxIndex spent = m_before;
+        spent.vSpent.at(coin.n) = CDiskTxPos(1, 1, 1);
+        BOOST_REQUIRE(txdb.UpdateTxIndex(m_hash, spent));
+    }
+
+    ~SpentInIndex()
+    {
+        LOCK(cs_main);
+
+        CTxDB().UpdateTxIndex(m_hash, m_before);
+    }
+
+    SpentInIndex(const SpentInIndex&) = delete;
+    SpentInIndex& operator=(const SpentInIndex&) = delete;
+
+private:
+    uint256 m_hash;
+    CTxIndex m_before;
+};
 } // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(mempool_refusal_score_tests, *boost::unit_test::fixture<grc_test::RegtestChainSetup>())
@@ -180,6 +232,60 @@ BOOST_AUTO_TEST_CASE(a_beacon_payload_of_the_other_side_s_version_is_refused_wit
         BOOST_CHECK(!offered.m_accepted);
         BOOST_CHECK_EQUAL(offered.m_reason, "bad-beacon-version");
         BOOST_CHECK_EQUAL(offered.m_score, 0);
+    }
+}
+
+// The inputs are judged before the sequence locks: a spent output, then the signatures, then the locks.
+BOOST_AUTO_TEST_CASE(the_inputs_are_judged_before_the_sequence_locks)
+{
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE(!coins.empty());
+
+    const COutPoint& coin = coins[0];
+    const uint32_t unsatisfied = 1000;
+
+    {
+        // A spent output.
+        const SpentInIndex spent(coin);
+        const uint64_t before = g_connectinputs_signature_checks.load();
+        const Offered offered(SpendWithSequence(coin, unsatisfied, true));
+
+        BOOST_CHECK(!offered.m_accepted);
+        BOOST_CHECK_EQUAL(offered.m_reason, "");
+        BOOST_CHECK_EQUAL(offered.m_score, -1);
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - before, 0U);
+    }
+
+    {
+        // A signature that is not valid.
+        const uint64_t before = g_connectinputs_signature_checks.load();
+        const Offered offered(SpendWithSequence(coin, unsatisfied, false));
+
+        BOOST_CHECK(!offered.m_accepted);
+        BOOST_CHECK_EQUAL(offered.m_score, 100);
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - before, 1U);
+    }
+
+    {
+        // Only the lock.
+        const uint64_t before = g_connectinputs_signature_checks.load();
+        const Offered offered(SpendWithSequence(coin, unsatisfied, true));
+
+        BOOST_CHECK(!offered.m_accepted);
+        BOOST_CHECK_EQUAL(offered.m_reason, "non-BIP68-final");
+        BOOST_CHECK_EQUAL(offered.m_score, 0);
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - before, 1U);
+    }
+
+    {
+        // The same spend without a relative lock is accepted.
+        LOCK(cs_main);
+
+        CTransaction tx = SpendWithSequence(coin, SEQUENCE_FINAL, true);
+        CValidationState state;
+
+        BOOST_CHECK(AcceptToMemoryPool(mempool, tx, state, nullptr, 0, /*test_only=*/true));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
     }
 }
 
