@@ -55,22 +55,6 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const MapPrevTx& inputs)
     return nSigOps;
 }
 
-/**
- * Walk the pprev chain from the given block to find the ancestor at nHeight.
- */
-static const CBlockIndex* GetAncestor(const CBlockIndex* pindex, int nHeight)
-{
-    if (nHeight < 0 || !pindex || nHeight > pindex->nHeight) {
-        return nullptr;
-    }
-
-    const CBlockIndex* pindexWalk = pindex;
-    while (pindexWalk && pindexWalk->nHeight != nHeight) {
-        pindexWalk = pindexWalk->pprev;
-    }
-    return pindexWalk;
-}
-
 std::pair<int, int64_t> CalculateSequenceLocks(
     const CTransaction& tx, int flags,
     std::vector<int>& prevHeights, const CBlockIndex& block)
@@ -108,7 +92,7 @@ std::pair<int, int64_t> CalculateSequenceLocks(
             // units of 512 seconds. We compare against the median time
             // past of the block *before* the one that confirmed this
             // input.
-            const CBlockIndex* pbi = GetAncestor(block.pprev, std::max(nCoinHeight - 1, 0));
+            const CBlockIndex* pbi = block.pprev ? block.pprev->GetAncestor(std::max(nCoinHeight - 1, 0)) : nullptr;
             int64_t nCoinTime = pbi ? pbi->GetMedianTimePast() : 0;
 
             // Time-based nSequence: add the relative offset.

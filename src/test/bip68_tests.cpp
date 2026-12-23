@@ -5,7 +5,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include "consensus/tx_verify.h"
+#include "primitives/block.h"
 #include "primitives/transaction.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
 
 BOOST_AUTO_TEST_SUITE(bip68_tests)
 
@@ -132,6 +137,63 @@ BOOST_AUTO_TEST_CASE(sequence_lock_multiple_inputs)
     BOOST_CHECK_EQUAL(result.second, -1);
 
     BOOST_CHECK(EvaluateSequenceLocks(block, result));
+}
+
+// A time lock counts from the median time past of the block before the one that holds the coin, on the branch of the
+// block that is judged.
+BOOST_AUTO_TEST_CASE(sequence_lock_time_based_counts_from_the_branch_of_the_block)
+{
+    const auto extend = [](std::vector<CBlockIndex>& blocks, CBlockIndex* const parent, const unsigned int spacing) {
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            CBlockIndex& block = blocks[i];
+
+            block.pprev = i ? &blocks[i - 1] : parent;
+            block.nHeight = block.pprev ? block.pprev->nHeight + 1 : 0;
+            block.nTime = block.pprev ? block.pprev->nTime + spacing : 1700000000;
+        }
+    };
+
+    // The branches differ in their block spacing, so a block of one has another time than the block of the other at
+    // the same height.
+    std::vector<CBlockIndex> main_branch(300);
+    std::vector<CBlockIndex> side_branch(100);
+    extend(main_branch, nullptr, 90);
+    extend(side_branch, &main_branch[199], 150);
+
+    const uint32_t units = 3;
+
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vin.resize(1);
+    tx.vin[0].nSequence = SEQUENCE_LOCKTIME_TYPE_FLAG | units;
+
+    for (CBlockIndex* const tip : {&main_branch.back(), &side_branch.back()}) {
+        CBlockIndex block;
+        block.pprev = tip;
+        block.nHeight = tip->nHeight + 1;
+
+        // The last one is the height given to a coin that is not in a block yet.
+        for (const int coin_height : {0, 1, 2, 199, 200, 201, 202, 250, tip->nHeight, tip->nHeight + 1}) {
+            const CBlockIndex* before_coin = tip;
+
+            while (before_coin->nHeight > std::max(coin_height - 1, 0)) {
+                before_coin = before_coin->pprev;
+            }
+
+            std::vector<int> heights = {coin_height};
+            const auto locks = CalculateSequenceLocks(CTransaction(tx), 0, heights, block);
+
+            BOOST_CHECK_EQUAL(locks.first, -1);
+            BOOST_CHECK_EQUAL(locks.second,
+                              before_coin->GetMedianTimePast() + (int64_t{units} << SEQUENCE_LOCKTIME_GRANULARITY) - 1);
+        }
+
+        // A coin above the block that is judged has no block before it on the branch, and counts from time 0.
+        std::vector<int> heights = {tip->nHeight + 2};
+        const auto locks = CalculateSequenceLocks(CTransaction(tx), 0, heights, block);
+
+        BOOST_CHECK_EQUAL(locks.second, (int64_t{units} << SEQUENCE_LOCKTIME_GRANULARITY) - 1);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
