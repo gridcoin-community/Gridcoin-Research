@@ -22,6 +22,64 @@ bool CBlockIndex::IsInMainChain() const
     return (pnext || this == pindexBest);
 }
 
+namespace {
+//! Turns the lowest set bit of a number off.
+int InvertLowestOne(int n)
+{
+    return n & (n - 1);
+}
+
+//! The height that the skip pointer of a block at \p height leads to.
+int GetSkipHeight(int height)
+{
+    if (height < 2) {
+        return 0;
+    }
+
+    // Any height below this one would do. This choice keeps the number of steps between two blocks logarithmic in
+    // their distance.
+    return (height & 1) ? InvertLowestOne(InvertLowestOne(height - 1)) + 1 : InvertLowestOne(height);
+}
+} // anonymous namespace
+
+const CBlockIndex* CBlockIndex::GetAncestor(int height) const
+{
+    if (height < 0 || height > nHeight) {
+        return nullptr;
+    }
+
+    const CBlockIndex* walk = this;
+
+    while (walk && walk->nHeight > height) {
+        const CBlockIndex* const skip = walk->pskip;
+
+        // Follow the skip pointer unless it leads past the height, or the parent's skip pointer is the better one.
+        if (skip
+            && (skip->nHeight == height
+                || (skip->nHeight > height
+                    && !(GetSkipHeight(walk->nHeight - 1) < skip->nHeight - 2
+                         && GetSkipHeight(walk->nHeight - 1) >= height)))) {
+            walk = skip;
+        } else {
+            walk = walk->pprev;
+        }
+    }
+
+    return walk && walk->nHeight == height ? walk : nullptr;
+}
+
+CBlockIndex* CBlockIndex::GetAncestor(int height)
+{
+    return const_cast<CBlockIndex*>(static_cast<const CBlockIndex*>(this)->GetAncestor(height));
+}
+
+void CBlockIndex::BuildSkip()
+{
+    if (pprev) {
+        pskip = pprev->GetAncestor(GetSkipHeight(nHeight));
+    }
+}
+
 uint256 CDiskBlockIndex::GetBlockHash() const
 {
     if (fUseFastIndex && (nTime < GetAdjustedTime() - 24 * 60 * 60) && !blockHash.IsNull())
