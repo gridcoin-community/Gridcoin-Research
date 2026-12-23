@@ -5,6 +5,7 @@
 #include <psgt.h>
 
 #include <chainparams.h>
+#include <gridcoin/contract/message.h>
 #include <key_io.h>
 #include <net_processing.h>
 #include <node/psgt_pool.h>
@@ -882,6 +883,9 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
     // The transaction's time is set here, when it is constructed.
     CWalletTx wtxNew;
 
+    // The wallet's coins for the named inputs.
+    set<pair<const CWalletTx*, unsigned int>> coins;
+
     if (!requested.empty())
     {
         // SelectCoins spends the selected coins that AvailableCoins returns and drops any other selected coin without
@@ -912,6 +916,8 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
                     "Invalid parameter, input is newer than this transaction's time: %s:%d",
                     out.tx->GetHash().GetHex(), out.i));
+
+            coins.emplace(out.tx, out.i);
         }
     }
 
@@ -920,6 +926,25 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
                                          nFeeRequired, &coinControl))
     {
         throw JSONRPCError(RPC_WALLET_ERROR, "CreateTransaction failed");
+    }
+
+    if (coins.size() > 1)
+    {
+        // CreateTransaction took the fee from the size it signed to in its own input order. The inputs are signed again
+        // below in the order requested, and a signature can then be longer, so the fee has to cover the largest size.
+        const optional<CAmount> largest_size_fee = GRC::RenewalMinimumFee(CMutableTransaction(wtxNew), *pwalletMain);
+
+        if (largest_size_fee && *largest_size_fee > nFeeRequired)
+        {
+            int change_pos = -1;
+
+            if (!pwalletMain->CreateTransaction(vecSend, coins, wtxNew, reservekey, nFeeRequired, change_pos, &coinControl,
+                                                /*change_back_to_input_address=*/false,
+                                                /*nEnforcedMinFee=*/largest_size_fee.value()))
+            {
+                throw JSONRPCError(RPC_WALLET_ERROR, "CreateTransaction failed");
+            }
+        }
     }
 
     CMutableTransaction fundedTx(static_cast<const CTransaction&>(wtxNew));
@@ -936,7 +961,7 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "funded inputs differ from the requested inputs");
 
         // CreateTransaction orders the inputs its own way; give them in the order requested. The scriptSigs are
-        // cleared below and each input is signed afterwards, so neither the size nor the fee changes.
+        // cleared below and each input is signed afterwards.
         fundedTx.vin = mtx.vin;
     }
 

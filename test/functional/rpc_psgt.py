@@ -17,8 +17,9 @@ coverage. Exercises the surface against a staked coinstake output (tx-indexed):
 
 walletcreatefundedpsgt, against wallet coins: spends exactly the inputs it is
 given, in order (and refuses an unavailable, duplicated, too-new or too-small
-one), and keeps the change key it reserves, so two PSGTs that draw their
-change key from the pool do not share it.
+one), pays the fee of the largest size several inputs can sign to, and keeps
+the change key it reserves, so two PSGTs that draw their change key from the
+pool do not share it.
 
 Amounts are floats (AmountFromValue rejects strings).
 """
@@ -98,6 +99,7 @@ class RpcPsgtTest(GridcoinTestFramework):
         self.too_small_input()
         self.change_key_kept()
         self.two_inputs_in_order()
+        self.fee_at_largest_size()
         # Last, so that no other case sees the mock time it sets.
         self.too_new_input()
 
@@ -111,6 +113,10 @@ class RpcPsgtTest(GridcoinTestFramework):
         addr_b = node.getnewaddress()
         self.addr_c = node.getnewaddress()
         self.addr_e = node.getnewaddress()
+        self.fee_coin_addrs = [node.getnewaddress() for _ in range(3)]
+        self.fee_dests = [node.getnewaddress() for _ in range(14)]
+        self.fee_dests.append(node.addmultisigaddress(1, [node.getnewpubkey()]))
+        self.fee_change = node.getnewaddress()
         self.B = self.own_output(node.sendtoaddress(addr_b, 150000), addr_b)
         self.log.info("walletcreatefundedpsgt inputs set up")
 
@@ -201,6 +207,29 @@ class RpcPsgtTest(GridcoinTestFramework):
             tx = self.funded_tx([self.outpoint(coin) for coin in coins])
             assert_equal(self.spent(tx), [self.name(coin) for coin in coins])
         self.log.info("walletcreatefundedpsgt spends two inputs in the order given")
+
+    def fee_at_largest_size(self):
+        """Three pay-to-pubkey-hash inputs, 14 pay-to-pubkey-hash outputs, one
+        pay-to-script-hash output and change sign to 998 bytes at most with this
+        wallet's low-R signatures, and to 1001 with the largest low-S ones. The
+        fee steps up at 1000 bytes, and is the one for the larger size."""
+        node = self.nodes[0]
+        step = node.walletcreatefundedpsgt([self.outpoint(self.B)], {self.dest: SMALL})["fee"]
+        coins = [self.own_output(node.sendtoaddress(addr, 100), addr) for addr in self.fee_coin_addrs]
+        funded = node.walletcreatefundedpsgt([self.outpoint(coin) for coin in coins],
+                                             {dest: SMALL for dest in self.fee_dests},
+                                             {"changeAddress": self.fee_change})
+        tx = node.decodepsgt(funded["psgt"])["tx"]
+        assert_equal(self.spent(tx), [self.name(coin) for coin in coins])
+        assert_equal(len(tx["vout"]), len(self.fee_dests) + 1)
+        final = node.finalizepsgt(funded["psgt"])
+        assert final["complete"], final
+        # The signed size alone would need one step.
+        size = len(final["hex"]) // 2
+        assert 990 <= size < 1000, size
+        assert_equal(funded["fee"], 2 * step)
+        assert_equal(node.testmempoolaccept([final["hex"]])[0]["allowed"], True)
+        self.log.info("walletcreatefundedpsgt pays the fee of the largest signed size")
 
     def too_new_input(self):
         node = self.nodes[0]
