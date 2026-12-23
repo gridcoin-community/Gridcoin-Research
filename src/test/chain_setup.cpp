@@ -148,6 +148,7 @@ struct ChainTipRestorer
         pindexGenesisBlock = nullptr;
         hashBestChain = uint256();
         nBestHeight = -1;
+        g_tip_height.store(nBestHeight);
     }
 
     ~ChainTipRestorer()
@@ -166,6 +167,7 @@ struct ChainTipRestorer
         pindexGenesisBlock = m_pindex_genesis;
         hashBestChain = m_hash_best;
         nBestHeight = m_best_height;
+        g_tip_height.store(nBestHeight);
         g_previous_block_time.store(m_previous_block_time);
         g_scraper_sync_latched.store(m_scraper_sync_latched);
         g_scraper_sync_in_force.store(m_scraper_sync_in_force);
@@ -291,6 +293,9 @@ ChainState::ChainState()
         BOOST_REQUIRE(pindexGenesisBlock != nullptr);
         BOOST_REQUIRE(pindexBest != nullptr);
         BOOST_REQUIRE_EQUAL(nBestHeight, 0);
+        // The first fixture's load connects the first block; a later fixture's load reads the index the last one
+        // committed. Each stores the copy of the tip's height.
+        BOOST_REQUIRE_EQUAL(g_tip_height.load(), 0);
     }
 
     // The premine key, and the coins it owns. The genesis block is

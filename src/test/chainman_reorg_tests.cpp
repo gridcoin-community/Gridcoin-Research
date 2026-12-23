@@ -145,6 +145,7 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
         LOCK(cs_main);
         BOOST_REQUIRE(pindexGenesisBlock);
         BOOST_REQUIRE_EQUAL(nBestHeight, 1);
+        BOOST_CHECK_EQUAL(g_tip_height.load(), 1); // a block connected
         genesis_hash = pindexGenesisBlock->GetBlockHash();
     }
 
@@ -152,6 +153,7 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
     {
         LOCK(cs_main);
         BOOST_REQUIRE_EQUAL(nBestHeight, 0);
+        BOOST_CHECK_EQUAL(g_tip_height.load(), 0); // a block disconnected
         BOOST_REQUIRE(!g_reorg_in_progress);
     }
 
@@ -166,6 +168,7 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
     LOCK(cs_main);
 
     BOOST_REQUIRE_EQUAL(nBestHeight, 2);
+    BOOST_CHECK_EQUAL(g_tip_height.load(), 2);
     CBlockIndex* const pindex_a1 = mapBlockIndex.at(a1_hash);
     CBlockIndex* const pindex_b1 = mapBlockIndex.at(b1.GetHash(true));
     CBlockIndex* const pindex_b2 = pindexBest;
@@ -182,6 +185,7 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
     BOOST_CHECK(pindexBest == pindex_b2);
     BOOST_CHECK(hashBestChain == pindex_b2->GetBlockHash());
     BOOST_CHECK_EQUAL(nBestHeight, 2);
+    BOOST_CHECK_EQUAL(g_tip_height.load(), 2); // a reorganization put back
     BOOST_CHECK(g_chain_trust.Best() == trust_before);
     BOOST_CHECK(!g_reorg_in_progress);
 
@@ -209,6 +213,7 @@ BOOST_AUTO_TEST_CASE(setbestchain_reverts_a_reorg_that_lowers_chain_trust)
     // those outputs unspent again.
     BOOST_CHECK(ForceReorganizeToHash(genesis_hash));
     BOOST_CHECK_EQUAL(nBestHeight, 0);
+    BOOST_CHECK_EQUAL(g_tip_height.load(), 0);
 }
 
 // A node's block data files can hold two blocks with the same stake proof on

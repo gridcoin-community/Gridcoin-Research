@@ -23,6 +23,7 @@ BlockIndexPool::Pool<ResearcherContext> BlockIndexPool::m_researcher_context_poo
 BlockMap mapBlockIndex;
 CBlockIndex* pindexGenesisBlock GUARDED_BY(cs_main) = nullptr;
 int nBestHeight GUARDED_BY(cs_main) = -1;
+std::atomic<int> g_tip_height{-1};
 uint256 hashBestChain GUARDED_BY(cs_main);
 CBlockIndex* pindexBest GUARDED_BY(cs_main) = nullptr;
 std::atomic<int64_t> g_previous_block_time;

@@ -32,6 +32,13 @@ extern CCriticalSection cs_main;
 extern BlockMap mapBlockIndex GUARDED_BY(cs_main);
 extern CBlockIndex* pindexGenesisBlock GUARDED_BY(cs_main);
 extern int nBestHeight GUARDED_BY(cs_main);
+//! A copy of nBestHeight for code that may not take cs_main to read it. The
+//! node stores it on the line after every assignment to nBestHeight and nowhere
+//! else, so a reader sees the height of a recent tip and nothing that is
+//! consistent with the rest of the chain state. During a reorganization that
+//! is each height on the way down and up again. A unit test that sets
+//! nBestHeight by hand leaves the copy as it is.
+extern std::atomic<int> g_tip_height;
 extern uint256 hashBestChain GUARDED_BY(cs_main);
 extern CBlockIndex* pindexBest GUARDED_BY(cs_main);
 extern std::atomic<bool> g_reorg_in_progress;
