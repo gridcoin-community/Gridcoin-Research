@@ -221,8 +221,8 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `ipcSocketPath` | property | The socket the GUI connected on. |
 | `ipcNodeIdentity` | property | The node's raw identity token; empty means unavailable. |
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
-| `requestQuit()` | invokable | Begins an application quit through the front end. |
-| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead (`hideToTrayRequested`). A hidden window with no tray could not be restored, so there is no hide without a tray. A later change may answer false and ask QML to confirm first, for confirm-on-close, quitting once QML answers. |
+| `requestQuit()` | invokable | The user asks to quit. The front end quits at once, or, while a passphrase change is running or an encryption's message has not opened yet, once the change has ended or the message is closed. `Qt.quit()` and `Qt.exit()` do the same. |
+| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the change has ended or the message is closed, or the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` also emits it, non-modal, on the GUI thread, for a config file it cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |

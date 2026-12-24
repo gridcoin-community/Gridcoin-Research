@@ -30,9 +30,16 @@ ShellAdapter* ShellAdapter::create(QQmlEngine*, QJSEngine*)
     return &provider->shell();
 }
 
+bool ShellAdapter::userQuit()
+{
+    if (m_user_quit) return m_user_quit();
+    m_frontend->requestQuit();
+    return true;
+}
+
 void ShellAdapter::requestQuit()
 {
-    m_frontend->requestQuit();
+    userQuit();
 }
 
 bool ShellAdapter::requestClose()
@@ -42,8 +49,7 @@ bool ShellAdapter::requestClose()
         emit hideToTrayRequested();
         return false;
     }
-    m_frontend->requestQuit();
-    return true;
+    return userQuit();
 }
 
 void ShellAdapter::setShown(bool shown)
@@ -86,6 +92,11 @@ void ShellAdapter::setTrayAvailableProbe(std::function<bool()> probe)
     } else {
         m_tray_available = &QSystemTrayIcon::isSystemTrayAvailable;
     }
+}
+
+void ShellAdapter::setUserQuit(std::function<bool()> user_quit)
+{
+    m_user_quit = std::move(user_quit);
 }
 
 void ShellAdapter::setIpcInfo(const GuiIpcInfo& info)

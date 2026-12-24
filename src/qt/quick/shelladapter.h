@@ -53,12 +53,13 @@ public:
     //! ownership. Halts the process when no provider is installed.
     static ShellAdapter* create(QQmlEngine* qml_engine, QJSEngine* js_engine);
 
-    //! Begins an application quit, through the front end's requestQuit().
+    //! The user asks to quit, through the function of setUserQuit(). The quit
+    //! can be held: it is then made when the hold ends.
     Q_INVOKABLE void requestQuit();
     //! QML calls it from the main window's close handler: true means the window
     //! may close and the application quits, false that it was hidden to the tray
-    //! instead; a hidden window with no tray could not be restored, so there is
-    //! no hide without a tray.
+    //! instead, or that the quit is held and is made later; a hidden window with
+    //! no tray could not be restored, so there is no hide without a tray.
     Q_INVOKABLE bool requestClose();
 
     int marker() const { return m_marker; }
@@ -81,7 +82,7 @@ public:
 
     //! setShown, setStartMinimized and setQuitRequested emit their NOTIFY
     //! signal only when the value changes; setIpcInfo always emits;
-    //! setMinimizeOnClose and setTrayAvailableProbe emit nothing.
+    //! setMinimizeOnClose, setTrayAvailableProbe and setUserQuit emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
     //! Sets quitRequested to true.
@@ -96,6 +97,11 @@ public:
     //! Replaces the live system-tray check that requestClose() makes (the
     //! default); an empty function restores the default.
     void setTrayAvailableProbe(std::function<bool()> probe);
+    //! Sets what a quit the user asks for calls; it returns whether the quit was
+    //! made, and false when it is held. With none set, the default, or an empty
+    //! function, the front end's requestQuit() is called and the quit counts as
+    //! made.
+    void setUserQuit(std::function<bool()> user_quit);
     //! Emits ipcInfoChanged() once.
     void setIpcInfo(const GuiIpcInfo& info);
 
@@ -119,6 +125,9 @@ signals:
     void hideToTrayRequested();
 
 private:
+    //! Asks for the user's quit; true when it was made.
+    bool userQuit();
+
     GuiFrontEnd* m_frontend; //!< Never null: set from the constructor's reference.
     int m_marker;
     bool m_shown{false};
@@ -129,6 +138,7 @@ private:
     bool m_confirm_on_close{false};
     //! Whether a system tray is available; see setTrayAvailableProbe().
     std::function<bool()> m_tray_available{&QSystemTrayIcon::isSystemTrayAvailable};
+    std::function<bool()> m_user_quit; //!< See setUserQuit().
     GuiIpcInfo m_ipc;
 };
 

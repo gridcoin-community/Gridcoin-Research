@@ -62,8 +62,8 @@ public:
     //! QuitOnDaemonConnectionLost), and how it hands any other exception a call
     //! threw to the GUI thread (on_failure, HandleGuiThreadException). Injected,
     //! so this module does not link the composition root. Quit needs no
-    //! callback: RequestGuiQuit calls requestQuit() on the registered front
-    //! end, and the module's own quit paths call it directly.
+    //! callback: RequestGuiQuit and RequestGuiQuitForCoreStop call the
+    //! registered front end, and the module's own quit paths call it directly.
     struct Callbacks
     {
         std::function<bool(const std::string&)> is_disconnect;
@@ -110,8 +110,22 @@ public:
     WId nativeWindowId() override;
     //! Records the quit on the shell and quits the application. Quit does
     //! nothing outside the event loop; the flag makes the root's close handler
-    //! accept closes once a quit was requested.
+    //! accept closes once a quit was requested. Never held: a termination
+    //! signal, a session end, and the end of a hold come here.
     void requestQuit() override;
+    //! Holds the quit while SecurityAdapter has an ending of an encryption or a
+    //! passphrase change that the user must still read, and then makes it once.
+    //! After an encryption that threw, the runner's policy ends the process
+    //! instead. While the quit is held, the client model's poll of the core is
+    //! stopped. In the single-process build nothing holds it.
+    void requestQuitForCoreStop() override;
+    //! The quit the user asks for inside the application: the tray, the main
+    //! window's close, Qt.quit() and "Quit Gridcoin". True when the quit was
+    //! made; false when it is held, in both builds, because a passphrase change
+    //! runs or an encryption's notice is about to open, and is made later. On
+    //! macOS Cmd+Q, the application menu's Quit and the Dock's Quit do not come
+    //! here: Qt hands them to the application, as it does a logout.
+    bool requestUserQuit();
     bool queuesModalCoreMessages() const override;
 
     QmlCallRunner& callRunner();
@@ -146,6 +160,7 @@ private:
     std::unique_ptr<QObject> m_root;
     std::unique_ptr<QmlCoreBridge> m_bridge;
     bool m_constructed{false};                  // set by construct(), never cleared
+    bool m_quit_remembered{false};              // a held quit waits for the end of its hold
     ClientModel* m_client{nullptr};
     WalletModel* m_wallet{nullptr};
     MRCModel* m_mrc{nullptr};

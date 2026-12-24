@@ -84,6 +84,11 @@ QmlFrontEnd::QmlFrontEnd(QUrl root_url, Callbacks callbacks)
           QmlCallRunner::DisconnectPolicy{m_callbacks.is_disconnect, m_callbacks.on_disconnect,
                                           m_callbacks.on_failure}))
 {
+    shell().setUserQuit([this] { return requestUserQuit(); });
+    m_provider->security().setHoldEnded([this](bool may_quit) {
+        // The quit is forgotten either way, so it is made once at most.
+        if (std::exchange(m_quit_remembered, false) && may_quit) requestQuit();
+    });
 }
 
 QmlFrontEnd::~QmlFrontEnd()
@@ -107,10 +112,11 @@ QObject* QmlFrontEnd::construct()
     m_anchor = std::make_unique<QWindow>();
     m_anchor->create();
     m_engine = std::make_unique<QQmlEngine>();
-    // Quit goes through the front end, like every other quit path.
-    QObject::connect(m_engine.get(), &QQmlEngine::quit, m_engine.get(), [this] { requestQuit(); });
+    // Quit goes through the front end, like every other quit path. Only the
+    // user reaches these two, so a hold on the user's quit applies.
+    QObject::connect(m_engine.get(), &QQmlEngine::quit, m_engine.get(), [this] { requestUserQuit(); });
     // Qt.exit(code) too; the code is dropped: StartGridcoinQt sets the process status.
-    QObject::connect(m_engine.get(), &QQmlEngine::exit, m_engine.get(), [this](int) { requestQuit(); });
+    QObject::connect(m_engine.get(), &QQmlEngine::exit, m_engine.get(), [this](int) { requestUserQuit(); });
     // QGuiApplication::lastWindowClosed is deliberately not connected: Qt emits
     // it from the event loop whenever the last visible window closes, even with
     // quit-on-last-window-closed off, and a secondary window closed while the
@@ -226,6 +232,30 @@ void QmlFrontEnd::requestQuit()
     // handler accept closes once a quit was requested.
     shell().setQuitRequested();
     QCoreApplication::quit();
+}
+
+void QmlFrontEnd::requestQuitForCoreStop()
+{
+    // Remembered before the question: it can open a notice, and the hold of one
+    // that could not be shown ends before the answer returns.
+    m_quit_remembered = true;
+    if (!m_provider->security().holdCoreStop()) {
+        m_quit_remembered = false;
+        requestQuit();
+        return;
+    }
+    // The core has gone while the event loop still runs.
+    if (m_client) m_client->stopPolling();
+}
+
+bool QmlFrontEnd::requestUserQuit()
+{
+    if (!m_provider->security().holdUserQuit()) {
+        requestQuit();
+        return true;
+    }
+    m_quit_remembered = true;
+    return false;
 }
 
 bool QmlFrontEnd::queuesModalCoreMessages() const
