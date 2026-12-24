@@ -130,8 +130,9 @@ QObject* QmlFrontEnd::construct()
         // StartGridcoinQt reports this and ends the GUI with EXIT_FAILURE before
         // the core starts; under -multiprocess the daemon keeps running.
         throw GuiFrontEndUnusable("QML: the root " + m_root_url.toString().toStdString() +
-                                  " did not load; the QML errors are on stderr and in the GUI log "
-                                  "(debug.log, or debug_gui.log under -multiprocess)");
+                                  " did not load; the QML errors are in the GUI log "
+                                  "(debug.log, or debug_gui.log under -multiprocess) "
+                                  "and on stderr if it is connected");
     }
     m_bridge = std::make_unique<QmlCoreBridge>(m_provider->shell());
     return m_bridge.get();

@@ -17,6 +17,7 @@ names later changes will add.
   build still changes in the core-message routing, the detach step, the detach guard's reap of
   the global thread pool, and the process's exit status, which is now the one
   `StartGridcoinQt` returns.
+- On Windows the program is `gridcoinresearch-qml.exe`, a GUI program with no console.
 - On Debian 12 or later and Ubuntu 24.04 or later (Ubuntu 22.04's Qt 6.2 is below the 6.4
   floor) the module needs `qt6-declarative-dev` to build. At run time the module
   needs `qml6-module-qtquick`; the carried tree also needs `qml6-module-qtquick-controls`,

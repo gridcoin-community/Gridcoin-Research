@@ -77,6 +77,14 @@ endif()
 # The QML front end's executable: the GUI composition root (gridcoinguimain)
 # with QmlFrontEnd and the carried QML modules. Built only with ENABLE_QML.
 add_executable(gridcoinresearch-qml qml_main.cpp)
+if(WIN32)
+    # The icon and the version information, with the QML program's own names.
+    set_source_files_properties(../res/gridcoinresearch.rc PROPERTIES
+        COMPILE_DEFINITIONS "WINDRES_PREPROC;GRIDCOIN_QML_RC"
+        COMPILE_FLAGS "-I${CMAKE_CURRENT_SOURCE_DIR}/../res"
+    )
+    target_sources(gridcoinresearch-qml PRIVATE ../res/gridcoinresearch.rc)
+endif()
 target_link_libraries(gridcoinresearch-qml PRIVATE
     ${RUNTIME_LIBS}
     gridcoinguimain
@@ -99,6 +107,7 @@ if(ENABLE_MULTIPROCESS)
     target_link_libraries(gridcoinresearch-qml PRIVATE gridcoin_ipc)
 endif()
 set_target_properties(gridcoinresearch-qml PROPERTIES
+    WIN32_EXECUTABLE TRUE
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
