@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
+#include "backuptests.h"
 #include "bridgetests.h"
 #include "callrunnertests.h"
 #include "carriedqmltests.h"
@@ -117,6 +118,9 @@ int main(int argc, char* argv[])
 
     QmlPumpTests test16;
     if (QTest::qExec(&test16) != 0) fInvalid = true;
+
+    QmlBackupTests test17;
+    if (QTest::qExec(&test17) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

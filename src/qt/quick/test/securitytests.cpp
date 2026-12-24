@@ -8,9 +8,9 @@
 #include "modelharness.h"
 #include "qmltestutil.h"
 #include "securityfakes.h"
+#include "windowtestutil.h"
 
 #include <interfaces/wallet.h>
-#include <logging.h>
 #include <qt/guiipcinfo.h>
 #include <qt/guiipcworker.h>
 #include <qt/quick/qmlcallrunner.h>
@@ -38,7 +38,6 @@
 #include <QMetaType>
 #include <QPointer>
 #include <QQmlEngine>
-#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRectF>
@@ -49,7 +48,6 @@
 #include <QStringList>
 #include <QTest>
 #include <QThread>
-#include <QThreadPool>
 #include <QTimer>
 #include <QTranslator>
 #include <QUrl>
@@ -62,9 +60,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
-#include <list>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -74,6 +70,21 @@
 namespace {
 
 using namespace std::chrono_literals;
+using qml_test::ActivationStays;
+using qml_test::Child;
+using qml_test::Click;
+using qml_test::Enabled;
+using qml_test::EvaluateIn;
+using qml_test::LogCapture;
+using qml_test::MainWindow;
+using qml_test::MarkingTranslator;
+using qml_test::NoQuitOnLastWindow;
+using qml_test::Preamble;
+using qml_test::Press;
+using qml_test::ReapPool;
+using qml_test::TakeFailures;
+using qml_test::Text;
+using qml_test::Visible;
 using Method = qt_test::ScriptedWallet::Method;
 using Owner = WalletPromptLatch::Owner;
 using Result = SecurityAdapter::Result;
@@ -93,6 +104,17 @@ constexpr auto WAIT_BOUND{5s};
 //! The same for Qt's own waits, which take milliseconds.
 constexpr int WAIT_BOUND_MS{std::chrono::duration_cast<std::chrono::duration<int, std::milli>>(WAIT_BOUND).count()};
 
+//! The shared helpers with this file's bound.
+bool LoopReturns(const std::function<void()>& act)
+{
+    return qml_test::LoopReturns(act, WAIT_BOUND);
+}
+
+bool ComesBackBelow(QQuickWindow* main, QWindow* top, const std::function<void()>& show)
+{
+    return qml_test::ComesBackBelow(main, top, show, WAIT_BOUND);
+}
+
 //! What libmultiprocess throws from a call whose connection was lost.
 const std::string DISCONNECT = "IPC client method call interrupted by disconnect.";
 
@@ -111,60 +133,6 @@ QString BusyText()
 {
     return QCoreApplication::translate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.");
 }
-
-//! Keeps a closed QML window from quitting the application for the life of a
-//! test.
-class NoQuitOnLastWindow
-{
-public:
-    NoQuitOnLastWindow() : m_old(qApp->quitOnLastWindowClosed()) { qApp->setQuitOnLastWindowClosed(false); }
-    ~NoQuitOnLastWindow() { qApp->setQuitOnLastWindowClosed(m_old); }
-    NoQuitOnLastWindow(const NoQuitOnLastWindow&) = delete;
-    NoQuitOnLastWindow& operator=(const NoQuitOnLastWindow&) = delete;
-
-private:
-    bool m_old;
-};
-
-//! Keeps the lines the core logger is given while it lives. Build it before
-//! the front end, so it outlives every call the front end makes.
-class LogCapture
-{
-public:
-    LogCapture()
-        : m_callback(LogInstance().PushBackCallback([this](const std::string& line) {
-              // Runs under the logger's own lock, so it must not log.
-              std::lock_guard<std::mutex> lock(m_mutex);
-              m_lines.push_back(line);
-          }))
-    {
-    }
-    ~LogCapture() { LogInstance().DeleteCallback(m_callback); }
-    LogCapture(const LogCapture&) = delete;
-    LogCapture& operator=(const LogCapture&) = delete;
-
-    void clear()
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_lines.clear();
-    }
-
-    //! The captured lines that contain `needle`.
-    int count(const std::string& needle) const
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        int n = 0;
-        for (const std::string& line : m_lines) {
-            if (line.find(needle) != std::string::npos) ++n;
-        }
-        return n;
-    }
-
-private:
-    mutable std::mutex m_mutex;
-    std::vector<std::string> m_lines;
-    std::list<std::function<void(const std::string&)>>::iterator m_callback;
-};
 
 //! A front end whose provider is installed, its real call runner, the modal
 //! worker and the scripted wallet Security is attached to. attach() makes the
@@ -408,12 +376,6 @@ std::optional<qt_test::ScriptedWallet::Call> LastUnlock(const qt_test::ScriptedW
     return last;
 }
 
-//! The errors the runner's policy was handed since the last call.
-std::vector<std::pair<std::string, QThread*>> TakeFailures()
-{
-    return std::exchange(qml_test::g_failed, {});
-}
-
 //! Waits until every call posted on the serial lane so far has run, and its
 //! delivery or its error has been handled.
 bool WaitSerialLane(QmlFrontEnd& fe)
@@ -431,33 +393,6 @@ bool PumpPast(std::chrono::milliseconds span)
     const auto fired = std::make_shared<bool>(false);
     QTimer::singleShot(span, Qt::PreciseTimer, qApp, [fired] { *fired = true; });
     return qml_test::PumpUntil([&] { return *fired; }, WAIT_BOUND);
-}
-
-//! The object named `name` under `parent`, or null.
-QObject* Child(QObject* parent, const char* name)
-{
-    return parent ? parent->findChild<QObject*>(QString::fromLatin1(name)) : nullptr;
-}
-
-QString Text(QObject* object)
-{
-    return object ? object->property("text").toString() : QString();
-}
-
-bool Visible(QObject* object)
-{
-    return object && object->property("visible").toBool();
-}
-
-bool Enabled(QObject* object)
-{
-    return object && object->property("enabled").toBool();
-}
-
-//! Clicks a button by emitting its clicked signal through its meta-object.
-bool Click(QObject* button)
-{
-    return button && QMetaObject::invokeMethod(button, "clicked");
 }
 
 //! The newest passphrase window under `root`, or null when there is none: a
@@ -525,54 +460,10 @@ bool Dismiss(QWindow* notice)
     return qml_test::PumpUntil([&] { return !window || !window->isVisible(); }, WAIT_BOUND);
 }
 
-//! Runs `act` inside the application's event loop. True when the loop returned
-//! because the application quit, false when it had to be ended after
-//! WAIT_BOUND.
-bool LoopReturns(const std::function<void()>& act)
-{
-    QTimer bound;
-    bound.setSingleShot(true);
-    bound.setInterval(WAIT_BOUND);
-    QObject::connect(&bound, &QTimer::timeout, &bound, [] { QCoreApplication::exit(2); });
-    bound.start();
-    QMetaObject::invokeMethod(&bound, [act] { act(); }, Qt::QueuedConnection);
-    return qApp->exec() == 0;
-}
-
-//! Joins the global pool, so no pooled read outlives the harness's fakes.
-void ReapPool()
-{
-    QThreadPool::globalInstance()->waitForDone();
-}
-
 //! The harness wallet, as the SecurityFakeWallet the test gave it.
 qml_test::SecurityFakeWallet& FakeOf(qml_test::ModelHarness& harness)
 {
     return static_cast<qml_test::SecurityFakeWallet&>(harness.wallet());
-}
-
-//! What the root tests do before their checks: the splash, the root, the
-//! models, then the main window. False when the root did not load.
-bool Preamble(QmlFrontEnd& fe, qml_test::ModelHarness& harness)
-{
-    fe.createSplash();
-    try {
-        fe.construct();
-    } catch (const std::exception& e) {
-        qWarning("construct() threw: %s", e.what());
-        return false;
-    }
-    if (!fe.rootObject()) return false;
-    fe.attachModels(harness.bundle());
-    fe.showMain(false);
-    return true;
-}
-
-//! The root's main window.
-QQuickWindow* MainWindow(QmlFrontEnd& fe)
-{
-    QObject* root = fe.rootObject();
-    return root ? qobject_cast<QQuickWindow*>(root->property("mainWindow").value<QObject*>()) : nullptr;
 }
 
 //! The core message on screen, or null.
@@ -583,65 +474,6 @@ QWindow* CoreMessage()
     }
     return nullptr;
 }
-
-//! Hides the main window, brings it back with `show` and tells whether it is
-//! visible while `top` is the active window. The offscreen platform reports no
-//! stacking, so the activation, which goes with each raise, stands for it.
-bool ComesBackBelow(QQuickWindow* main, QWindow* top, const std::function<void()>& show)
-{
-    main->hide();
-    show();
-    const auto below = [&] { return main->isVisible() && QGuiApplication::focusWindow() == top; };
-    if (!qml_test::PumpUntil(below, WAIT_BOUND)) return false;
-    // Past every activation that `show` queued.
-    qml_test::PumpFor(200ms);
-    return below();
-}
-
-//! Whether the active window stays the active one throughout `act`: no other
-//! window is activated on the way, not even for a moment.
-bool ActivationStays(const std::function<void()>& act)
-{
-    int changes = 0;
-    QObject context;
-    QObject::connect(qGuiApp, &QGuiApplication::focusWindowChanged, &context, [&changes] { ++changes; });
-    act();
-    qml_test::PumpFor(200ms);
-    return changes == 0;
-}
-
-//! Evaluates `expression` in the context `object` was created in, with
-//! `object` as the scope; `error` holds the engine's message when it fails.
-QVariant EvaluateIn(QObject* object, const QString& expression, QString& error)
-{
-    QQmlExpression expr(QQmlEngine::contextForObject(object), object, expression);
-    QVariant value = expr.evaluate();
-    error = expr.hasError() ? expr.error().toString() : QString();
-    return value;
-}
-
-//! A translator that marks every text of the named contexts with the
-//! context's name, so a test can tell which context a label was looked up in.
-class MarkingTranslator : public QTranslator
-{
-public:
-    explicit MarkingTranslator(QStringList contexts) : m_contexts(std::move(contexts)) {}
-
-    QString translate(const char* context, const char* source_text, const char* disambiguation = nullptr,
-                      int n = -1) const override
-    {
-        Q_UNUSED(disambiguation);
-        Q_UNUSED(n);
-        const QString name = QString::fromLatin1(context);
-        if (!m_contexts.contains(name)) return QString();
-        return QStringLiteral("[%1] ").arg(name) + QString::fromUtf8(source_text);
-    }
-
-    bool isEmpty() const override { return false; }
-
-private:
-    QStringList m_contexts;
-};
 
 //! A translator for OptionsDialog's OK and Cancel only, with the mnemonic
 //! forms other locales use: a "(&X)" group, once after a space.
@@ -668,19 +500,6 @@ bool ShowProbe(QQuickWindow& window)
     window.resize(200, 200);
     window.show();
     return QTest::qWaitForWindowExposed(&window, WAIT_BOUND_MS);
-}
-
-//! Clicks a key on `window`, then lets the event loop run once.
-void Press(QWindow* window, char key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
-{
-    QTest::keyClick(window, key, modifiers);
-    QCoreApplication::processEvents();
-}
-
-void Press(QWindow* window, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
-{
-    QTest::keyClick(window, key, modifiers);
-    QCoreApplication::processEvents();
 }
 
 //! Adds the texts shown under `item`, in the order their file declares them.
@@ -4148,6 +3967,7 @@ void QmlSecurityTests::menusFollowTheState()
     const QString change = QStringLiteral("&Change Passphrase...");
     const QString unlock = QStringLiteral("&Unlock Wallet...");
     const QString lock = QStringLiteral("&Lock Wallet");
+    const QString backup = QStringLiteral("&Back Up Wallet and Settings...");
     const QStringList settings{encrypt, change, unlock, lock};
     for (int i = 0; i < settings.size(); ++i) QCOMPARE(Text(setting(i)), settings.at(i));
 
@@ -4165,7 +3985,7 @@ void QmlSecurityTests::menusFollowTheState()
         bool crypted;
         bool locked;
         bool staking_only;
-        QStringList actions; //!< The Lock button's menu.
+        QStringList actions; //!< The Lock button's menu, above the backup.
         QString key;         //!< What Alt+7 does.
     };
     const State states[] = {
@@ -4208,7 +4028,7 @@ void QmlSecurityTests::menusFollowTheState()
         const auto trigger = [](QObject* item) { return item && QMetaObject::invokeMethod(item, "triggered"); };
 
         emit harness.wallet_model.encryptionStatusChanged(state.status);
-        QVERIFY2(qml_test::PumpUntil([&] { return offered() == state.actions; }, WAIT_BOUND), qPrintable(offered().join(QLatin1Char('|'))));
+        QVERIFY2(qml_test::PumpUntil([&] { return offered() == state.actions + QStringList{backup}; }, WAIT_BOUND), qPrintable(offered().join(QLatin1Char('|'))));
         for (int i = 0; i < state.actions.size(); ++i) {
             asks(state.actions.at(i), [&] { return trigger(item_at(i)); });
             if (QTest::currentTestFailed()) return;

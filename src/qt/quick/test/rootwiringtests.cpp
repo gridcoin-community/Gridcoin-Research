@@ -401,9 +401,9 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
     }
 
     // No models are attached, so no version window, no recent-list delegate,
-    // no passphrase window and no security notice (each created on demand) is
-    // created: those four files are listed, but only the others are evaluated
-    // here.
+    // no passphrase window, no security notice and no window of a backup (each
+    // created on demand) is created: those six files are listed, but only the
+    // others are evaluated here.
     const QStringList files{QStringLiteral("SplashScreen.qml"), QStringLiteral("WindowManager.qml"),
                             QStringLiteral("MainWindow.qml"), QStringLiteral("TabMenu.qml"),
                             QStringLiteral("CoreMessageWindow.qml"), QStringLiteral("OverviewView.qml"),
@@ -412,7 +412,9 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("VersionInfoWindow.qml"), QStringLiteral("UnlockDialog.qml"),
                             QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml"),
                             QStringLiteral("PassphraseWindow.qml"), QStringLiteral("SecurityNoticeWindow.qml"),
-                            QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml")};
+                            QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
+                            QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
+                            QStringLiteral("SaveFolderDialog.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

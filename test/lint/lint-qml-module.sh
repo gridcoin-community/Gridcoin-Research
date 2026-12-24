@@ -9,13 +9,14 @@
 # src/qt/quick, the C++ module, does not hold the GUI thread for a prompt or a
 # long call: every prompt is a request, then a signal, then an answer, and a
 # long call runs on one of QmlCallRunner's lanes, or on the modal GuiIpcWorker
-# for a passphrase check. Three waits are by design. The first is
+# for a passphrase check or the wallet's backup. Three waits are by design. The first is
 # QmlCallRunner::drain(), where teardown waits for an in-flight serial call.
 # WalletOpGate::detach(), which QmlFrontEnd::detachWallet calls after that
 # drain, does not wait for a passphrase check still running: it cancels it, and
 # ends a capability already granted with one wallet call on the GUI thread.
 # SecurityAdapter::detach(), called next to it, cancels an unlock or a passphrase
-# change still running and does not wait for it either. The
+# change still running and does not wait for it either, and
+# WalletBackup::detach() does the same with a backup's copy. The
 # second is qml_main.cpp's start-up error box, shown before any event loop runs
 # (the first check does not scan qml_main.cpp). The third is
 # SecurityAdapter::confirmEncrypt's wallet encryption, which runs on the GUI
@@ -64,7 +65,12 @@
 # through the QWindow methods, never by assigning visible or visibility: Qt 6.7
 # and later defer that assignment for a window whose parent is the root Item.
 # Rule (iv): src/qt/qml/SecurityHost.qml, which the root holds and which shows
-# the wallet's passphrase window and notices, follows the same rule.
+# the wallet's passphrase window and notices, follows the same rule, and so does
+# src/qt/qml/BackupHost.qml, which shows a backup's windows.
+#
+# Rule (vi): the module saves the wallet through WalletBackup and the transfer
+# channel only. The wallet interface's backupWallet and backupConfigFile write
+# on the core's machine and are retired: they always fail.
 #
 # Passphrases, rules (i) to (iii): no QString, QByteArray, std::string or
 # QVariant member of the C++ module (tests excluded) whose name starts with m_
@@ -183,6 +189,18 @@ if [ "${MARKER_LINES}" -ne 1 ] || [[ "${MARKER_OUTPUT}" != src/qt/quick/security
     EXIT_CODE=1
 fi
 
+# Rule (vi).
+OUTPUT=$(git grep -n -E '\b(backupWallet|backupConfigFile)[[:space:]]*\(' -- src/qt/quick ':!src/qt/quick/test')
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -eq 0 ]; then
+    echo "Rule (vi): a retired backup call in the QML module (src/qt/quick, tests excluded); it always fails, so back up through beginBackup, as WalletBackup does:"
+    echo "${OUTPUT}"
+    EXIT_CODE=1
+elif [ ${RC} -ne 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+
 # Rule (i).
 OUTPUT=$(git grep -n -i -E '(QString|QByteArray|std::string|QVariant)\s+m_\w*pass|Q_PROPERTY\([^)]*pass' -- src/qt/quick ':!src/qt/quick/test')
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
@@ -281,10 +299,10 @@ elif [ ${RC} -ne 1 ]; then
     exit 1
 fi
 
-OUTPUT=$(git grep -n -E '\.(visible|visibility)[[:space:]]*=([^=]|$)' -- src/qt/qml/SecurityHost.qml)
+OUTPUT=$(git grep -n -E '\.(visible|visibility)[[:space:]]*=([^=]|$)' -- src/qt/qml/SecurityHost.qml src/qt/qml/BackupHost.qml)
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -eq 0 ]; then
-    echo "SecurityHost.qml assigns visible or visibility on a window; Qt 6.7+ defers that assignment for a window parented to the root Item (doc/qml-module-api.md section 8), so call show(), showNormal(), showMinimized(), showMaximized(), setVisible() or hide() instead:"
+    echo "SecurityHost.qml or BackupHost.qml assigns visible or visibility on a window; Qt 6.7+ defers that assignment for a window parented to the root Item (doc/qml-module-api.md section 8), so call show(), showNormal(), showMinimized(), showMaximized(), setVisible() or hide() instead:"
     echo "${OUTPUT}"
     EXIT_CODE=1
 elif [ ${RC} -ne 1 ]; then

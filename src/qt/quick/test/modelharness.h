@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -136,12 +137,13 @@ private:
 //! Fake interfaces::Node for the status adapters: settable values for every
 //! node read they make. getWarnings, getScraperConvergenceSnapshot and
 //! checkForLatestUpdate can each be held at their start on a Latch, and record
-//! their calling thread and count their calls; getSettingBool counts its
-//! "disableupdatecheck" reads, and getTotalBytesRecv its calls, and can throw
-//! as a call does whose connection was lost. The settings reads and writes take
-//! the lock, because the settings adapter reads them on the serial lane; a test
-//! reads the recorded batches through changeCalls(). handleRwSettingsUpdated
-//! keeps its callback, which fireRwSettingsUpdated() calls. With
+//! their calling thread and count their calls; getCorePaths can be held too;
+//! getSettingBool counts its "disableupdatecheck" reads, and getTotalBytesRecv
+//! its calls, and can throw as a call does whose connection was lost. The
+//! settings reads and writes take the lock, because the settings adapter reads
+//! them on the serial lane; a test reads the recorded batches through
+//! changeCalls(). handleRwSettingsUpdated keeps its callback, which
+//! fireRwSettingsUpdated() calls. With
 //! m_elevation_wallet set, changeSettings reads m_elevated from that wallet.
 //! m_before_change, when set, is called at the start of changeSettings; a test
 //! throws from it, as a call to a node that fails does. m_before_setting_bool
@@ -160,6 +162,7 @@ public:
     Latch* m_warnings_latch{nullptr};
     Latch* m_scraper_latch{nullptr};
     Latch* m_update_check_latch{nullptr};
+    Latch* m_core_paths_latch{nullptr};
 
     // Recorded calls.
     std::atomic<int> m_warnings_calls{0};
@@ -192,6 +195,18 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_latest_version = std::move(info);
+    }
+    //! What getCorePaths returns; until it is set, FakeNode's paths.
+    void setCorePaths(interfaces::CorePaths paths)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_core_paths = std::move(paths);
+    }
+    //! getCorePaths throws std::runtime_error with this text.
+    void setCorePathsThrow(std::string what)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_core_paths_throw = std::move(what);
     }
     //! The thread of the last checkForLatestUpdate call.
     std::thread::id updateCheckThread() const
@@ -264,6 +279,13 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_rw_settings_fn) m_rw_settings_fn();
     }
+    interfaces::CorePaths getCorePaths() override
+    {
+        if (m_core_paths_latch) m_core_paths_latch->wait();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_core_paths_throw) throw std::runtime_error(*m_core_paths_throw);
+        return m_core_paths ? *m_core_paths : FakeNode::getCorePaths();
+    }
     std::string getWarnings() override
     {
         if (m_warnings_latch) m_warnings_latch->wait();
@@ -297,6 +319,8 @@ private:
     interfaces::LatestVersionInfo m_latest_version;
     std::thread::id m_update_check_thread{};
     RwSettingsUpdatedFn m_rw_settings_fn;
+    std::optional<interfaces::CorePaths> m_core_paths;
+    std::optional<std::string> m_core_paths_throw;
 };
 
 //! How many ModelHarnessIsolation objects are alive (at most one).
