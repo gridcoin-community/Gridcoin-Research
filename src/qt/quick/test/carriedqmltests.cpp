@@ -17,12 +17,17 @@
 #include <QImage>
 #include <QLibraryInfo>
 #include <QList>
+#include <QPoint>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQmlError>
-#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRect>
+#include <QRgb>
+#include <QSize>
+#include <QSizeF>
+#include <QString>
 #include <QStringList>
 #include <QTest>
 #include <QUrl>
@@ -71,24 +76,100 @@ void CollectMessage(QtMsgType type, const QMessageLogContext& context, const QSt
     if (g_previous_handler) g_previous_handler(type, context, message);
 }
 
-//! The Image inside a ColorizableImage.
-QQuickItem* InnerImage(QQuickItem* colorizable)
+//! The fill colour of the icon colorizableImageIsTinted draws.
+const QColor ICON_FILL(0x4a, 0x90, 0xe2);
+
+bool SameColor(QRgb pixel, const QColor& color)
 {
-    for (QQuickItem* child : colorizable->childItems()) {
-        if (child->inherits("QQuickImage")) return child;
-    }
-    return nullptr;
+    return qAbs(qRed(pixel) - color.red()) <= 2 && qAbs(qGreen(pixel) - color.green()) <= 2 &&
+           qAbs(qBlue(pixel) - color.blue()) <= 2;
 }
 
-//! The tint effects of a ColorizableImage. A layer's effect item is a child of
-//! the layered item's parent, here the ColorizableImage itself.
-QList<QQuickItem*> TintOverlays(QQuickItem* colorizable)
+//! The window's contents, once pending changes have been drawn.
+QImage Grab(QQuickWindow& window)
 {
-    QList<QQuickItem*> overlays;
-    for (QQuickItem* child : colorizable->childItems()) {
-        if (child->objectName() == QLatin1String("tintOverlay")) overlays << child;
+    qml_test::PumpFor(std::chrono::milliseconds(50));
+    return window.grabWindow().convertToFormat(QImage::Format_RGB32);
+}
+
+//! What one box of a grabbed window shows on its black background.
+struct BoxPixels
+{
+    //! Pixels in the given colour.
+    int matching{0};
+    //! The bounding box of the drawn pixels, relative to the box.
+    QRect drawn;
+};
+
+BoxPixels ReadBox(const QImage& image, const QRect& box, const QColor& color)
+{
+    BoxPixels result;
+    for (int y = 0; y < box.height(); ++y) {
+        for (int x = 0; x < box.width(); ++x) {
+            const QRgb pixel = image.pixel(box.topLeft() + QPoint(x, y));
+            if (SameColor(pixel, color)) ++result.matching;
+            if (qMax(qRed(pixel), qMax(qGreen(pixel), qBlue(pixel))) >= 30) result.drawn |= QRect(x, y, 1, 1);
+        }
     }
-    return overlays;
+    return result;
+}
+
+//! Empty when `tinted` shows the icon that `plain` shows, in the pure colour
+//! `tint`: about as many pixels in the tint as the plain icon has in its fill
+//! colour, no trace of another colour, and nothing drawn outside the plain
+//! icon's bounds. Edge pixels are blended with the background, so they are in
+//! neither count.
+QString TintProblem(const QImage& image, const QRect& plain, const QRect& tinted, const QColor& tint)
+{
+    const BoxPixels reference = ReadBox(image, plain, ICON_FILL);
+    const BoxPixels seen = ReadBox(image, tinted, tint);
+    if (reference.matching < 100) return QStringLiteral("the plain icon has only %1 pixels").arg(reference.matching);
+    if (seen.matching * 10 < reference.matching * 9) {
+        return QStringLiteral("%1 pixels in the tint, %2 in the plain icon").arg(seen.matching).arg(reference.matching);
+    }
+    for (int y = tinted.top(); y <= tinted.bottom(); ++y) {
+        for (int x = tinted.left(); x <= tinted.right(); ++x) {
+            const QRgb pixel = image.pixel(x, y);
+            if ((tint.red() == 0 && qRed(pixel) > 2) || (tint.green() == 0 && qGreen(pixel) > 2) ||
+                (tint.blue() == 0 && qBlue(pixel) > 2)) {
+                return QStringLiteral("another colour at %1,%2: %3").arg(x).arg(y).arg(QColor(pixel).name());
+            }
+        }
+    }
+    if (!reference.drawn.adjusted(-1, -1, 1, 1).contains(seen.drawn)) {
+        return QStringLiteral("drawn from x %1 to %2, the plain icon from %3 to %4")
+            .arg(seen.drawn.left()).arg(seen.drawn.right()).arg(reference.drawn.left()).arg(reference.drawn.right());
+    }
+    return QString();
+}
+
+//! Empty when `blended` has the colour `expected` wherever `plain` shows the
+//! icon's fill colour.
+QString BlendProblem(const QImage& image, const QRect& plain, const QRect& blended, const QColor& expected)
+{
+    int compared = 0;
+    for (int y = 0; y < plain.height(); ++y) {
+        for (int x = 0; x < plain.width(); ++x) {
+            const QPoint at(x, y);
+            if (!SameColor(image.pixel(plain.topLeft() + at), ICON_FILL)) continue;
+            ++compared;
+            const QRgb pixel = image.pixel(blended.topLeft() + at);
+            if (!SameColor(pixel, expected)) {
+                return QStringLiteral("%1 at %2,%3, expected %4")
+                    .arg(QColor(pixel).name()).arg(x).arg(y).arg(expected.name());
+            }
+        }
+    }
+    return compared >= 100 ? QString() : QStringLiteral("the plain icon has only %1 pixels").arg(compared);
+}
+
+//! The tinted copy inside a ColorizableImage.
+QQuickItem* TintedCopy(QQuickItem* colorizable)
+{
+    for (QQuickItem* child : colorizable->childItems()) {
+        if (child->objectName() == QLatin1String("tintOverlay")) return child;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -235,69 +316,90 @@ void QmlCarriedQmlTests::iconResourcesDoNotCollide()
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
 }
 
-void QmlCarriedQmlTests::colorizableImageDrivesColorOverlay()
+void QmlCarriedQmlTests::colorizableImageIsTinted()
 {
     QStringList warnings;
     QQmlEngine engine;
     ConfigureEngine(engine, warnings);
     QQmlComponent component(&engine);
-    // As MenuButton and SearchBox set them: a tinted icon, and an untinted one.
-    component.setData("import QtQuick\nimport Gridcoin.App\n"
-                      "Row {\n"
-                      "    property alias tinted: tinted\n"
-                      "    property alias plain: plain\n"
-                      "    ColorizableImage { id: tinted; width: 32; height: 32; colorization: 1.0;"
-                      " tintColor: \"#4a90e2\"; source: \"qrc:/icons/tabmenu/ic_menu_overview_blue.svg\" }\n"
-                      "    ColorizableImage { id: plain; width: 32; height: 32; tintColor: \"#3a465e\";"
-                      " source: \"qrc:/icons/tabmenu/ic_menu_overview_blue.svg\" }\n"
-                      "}\n",
+    // Tinted images beside plain Images of the same file and size. The items are
+    // written out, because Qt 6.7 does not load an inline component from setData().
+    const auto plain = [](const char* geometry) {
+        return QStringLiteral("    Image { %1; fillMode: Image.PreserveAspectFit;"
+                              " sourceSize: Qt.size(width, height); source: scene.icon }\n")
+            .arg(QLatin1String(geometry));
+    };
+    const auto tinted = [](const char* geometry, const char* colorization = "1.0", const char* tint = "#ff0000") {
+        return QStringLiteral("    ColorizableImage { %1; colorization: %2; tintColor: \"%3\"; source: scene.icon }\n")
+            .arg(QLatin1String(geometry), QLatin1String(colorization), QLatin1String(tint));
+    };
+    const QString qml = QStringLiteral("import QtQuick\nimport Gridcoin.App\n"
+                                       "Item {\n"
+                                       "    id: scene\n"
+                                       "    readonly property url icon: \"qrc:/icons/tabmenu/ic_menu_overview_blue.svg\"\n"
+                                       "    property alias square: square\n"
+                                       "    property alias resized: resized\n") +
+                        plain("x: 0; y: 0; width: 32; height: 32") +
+                        tinted("id: square; x: 100; y: 0; width: 32; height: 32") +
+                        tinted("x: 200; y: 0; width: 32; height: 32", "0") +
+                        plain("x: 0; y: 50; width: 60; height: 32") +
+                        tinted("x: 100; y: 50; width: 60; height: 32") +
+                        tinted("x: 200; y: 50; width: 60; height: 32", "0.5") +
+                        tinted("x: 300; y: 50; width: 60; height: 32", "1.0", "#66ff0000") +
+                        plain("x: 0; y: 100; width: 60; height: 36") +
+                        tinted("id: resized; x: 100; y: 100; width: 20; height: 20") +
+                        QStringLiteral("}\n");
+    component.setData(qml.toUtf8(),
                       QUrl(QStringLiteral("qrc:/qmltest/colorizable.qml")));
     std::unique_ptr<QObject> object(component.create());
     QVERIFY2(object, qPrintable(component.errorString() + warnings.join(QLatin1Char(' '))));
 
-    // Shown in a window, offscreen and under the software adaptation. Only
-    // properties are checked: nothing here depends on what is drawn.
+    // The pixels are read, so the window has a known background. The tests run
+    // under the software adaptation, which draws no shader effect.
     QQuickWindow window;
-    auto* row = qobject_cast<QQuickItem*>(object.get());
-    QVERIFY(row);
-    row->setParentItem(window.contentItem());
-    window.resize(100, 50);
+    window.setColor(Qt::black);
+    auto* scene = qobject_cast<QQuickItem*>(object.get());
+    QVERIFY(scene);
+    scene->setParentItem(window.contentItem());
+    window.resize(400, 150);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
 
-    auto* tinted = object->property("tinted").value<QQuickItem*>();
-    auto* plain = object->property("plain").value<QQuickItem*>();
-    QVERIFY(tinted && plain);
-    QQuickItem* tinted_image = InnerImage(tinted);
-    QQuickItem* plain_image = InnerImage(plain);
-    QVERIFY(tinted_image && plain_image);
-    const QString seen = warnings.join(QLatin1Char(' '));
+    auto* square = object->property("square").value<QQuickItem*>();
+    auto* resized = object->property("resized").value<QQuickItem*>();
+    QVERIFY(square && resized);
+    resized->setSize(QSizeF(60, 36));
 
-    QVERIFY2(QQmlProperty(tinted_image, QStringLiteral("layer.enabled")).read().toBool(),
-             qPrintable(QStringLiteral("a tinted image has no layer. ") + seen));
-    QList<QQuickItem*> overlays = TintOverlays(tinted);
-    QVERIFY2(overlays.size() == 1,
-             qPrintable(QStringLiteral("tint overlays: %1, expected 1. ").arg(overlays.size()) + seen));
-    QVERIFY2(QByteArray(overlays.first()->metaObject()->className()).startsWith("ColorOverlay"),
-             overlays.first()->metaObject()->className());
-    const QColor full = overlays.first()->property("color").value<QColor>();
-    QCOMPARE(full.name(), QStringLiteral("#4a90e2"));
-    QVERIFY2(qAbs(full.alphaF() - 1.0) <= 1.0 / 255, "the tint at colorization 1.0 is not opaque");
+    const QRect plain_square(0, 0, 32, 32), tinted_square(100, 0, 32, 32), untinted(200, 0, 32, 32);
+    const QRect plain_wide(0, 50, 60, 32), tinted_wide(100, 50, 60, 32);
+    const QRect half(200, 50, 60, 32), translucent(300, 50, 60, 32);
+    const QRect plain_resized(0, 100, 60, 36), tinted_resized(100, 100, 60, 36);
 
-    QVERIFY2(!QQmlProperty(plain_image, QStringLiteral("layer.enabled")).read().toBool(),
-             "an untinted image has a layer");
-    QVERIFY2(TintOverlays(plain).isEmpty(), "an untinted image has a tint overlay");
+    QImage image = Grab(window);
+    QCOMPARE(image.size(), QSize(400, 150));
+    const QColor red(255, 0, 0), green(0, 255, 0);
+    QCOMPARE(TintProblem(image, plain_square, tinted_square, red), QString());
+    QCOMPARE(TintProblem(image, plain_wide, tinted_wide, red), QString());
+    QCOMPARE(TintProblem(image, plain_resized, tinted_resized, red), QString());
+    QVERIFY2(image.copy(untinted) == image.copy(plain_square), "an untinted image is not drawn as a plain Image");
+    // The file's fill colour under a red of alpha 0.5, and of alpha 0.4.
+    QCOMPARE(BlendProblem(image, plain_wide, half, QColor(164, 72, 113)), QString());
+    QCOMPARE(BlendProblem(image, plain_wide, translucent, QColor(146, 87, 136)), QString());
 
-    tinted->setProperty("colorization", 0.5);
-    qml_test::PumpFor(std::chrono::milliseconds(50));
-    overlays = TintOverlays(tinted);
-    QVERIFY(overlays.size() == 1);
-    const QColor half = overlays.first()->property("color").value<QColor>();
-    QVERIFY2(qAbs(half.alphaF() - 0.5) <= 1.0 / 255,
-             qPrintable(QStringLiteral("the tint's alpha at colorization 0.5 is %1").arg(half.alphaF())));
+    // The tint follows its properties while the image is shown.
+    square->setProperty("tintColor", green);
+    image = Grab(window);
+    QCOMPARE(TintProblem(image, plain_square, tinted_square, green), QString());
 
-    tinted->setProperty("colorization", 0.0);
-    qml_test::PumpFor(std::chrono::milliseconds(50));
-    QVERIFY2(!QQmlProperty(tinted_image, QStringLiteral("layer.enabled")).read().toBool(),
-             "colorization 0 left the layer on");
+    square->setProperty("colorization", 0.0);
+    image = Grab(window);
+    QVERIFY2(image.copy(tinted_square) == image.copy(plain_square), "colorization 0 left a tint");
+    QQuickItem* tint = TintedCopy(square);
+    QVERIFY(tint);
+    QVERIFY2(!tint->isVisible(), "colorization 0 left the tinted copy visible");
+    QVERIFY2(tint->property("source").toUrl().isEmpty(), "colorization 0 left the tinted copy its image");
+
+    square->setProperty("colorization", 1.0);
+    image = Grab(window);
+    QCOMPARE(TintProblem(image, plain_square, tinted_square, green), QString());
 }

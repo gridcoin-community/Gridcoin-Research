@@ -2,31 +2,35 @@
     Provides an image which can be given different colours programmatically with tintColor
 */
 import QtQuick
-import Qt5Compat.GraphicalEffects
+import QtQuick.Controls.impl
 Item {
     id: root
-    property alias tintColor: img.overlayColor
-    property alias colorization : img.colorization
+    property color tintColor: "black"
+    property real colorization: 0
     property alias source: img.source
+    // The tint's alpha over the image: colorization scales the tint's own.
+    readonly property real tintAlpha: Math.max(0, Math.min(1, tintColor.a * colorization))
     implicitHeight: img.implicitHeight
     implicitWidth: img.implicitWidth
     Image {
         id: img
-        property color overlayColor: "black"
-        property real colorization: 0
         anchors.fill: parent
         fillMode: Image.PreserveAspectFit
         sourceSize: Qt.size(width,height)
-        // No layer at colorization 0, so an untinted image goes through no
-        // effect.
-        layer.enabled: img.colorization > 0
-        // ColorOverlay paints the tint over the image at the image's alpha;
-        // colorization scales the tint's own alpha.
-        layer.effect: ColorOverlay {
-            objectName: "tintOverlay"
-            color: Qt.rgba(img.overlayColor.r, img.overlayColor.g, img.overlayColor.b,
-                           img.overlayColor.a * img.colorization)
-        }
+        // Under an opaque tint only the tinted copy shows.
+        visible: root.tintAlpha < 1
     }
-
+    // ColorImage colours the image itself, not through a shader effect, so the
+    // tint also shows where Qt Quick has no GPU. It has the plain image's
+    // geometry and draws in the same place.
+    ColorImage {
+        objectName: "tintOverlay"
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectFit
+        sourceSize: Qt.size(width,height)
+        source: root.tintAlpha > 0 ? img.source : ""
+        color: Qt.rgba(root.tintColor.r, root.tintColor.g, root.tintColor.b, 1)
+        opacity: root.tintAlpha
+        visible: root.tintAlpha > 0
+    }
 }
