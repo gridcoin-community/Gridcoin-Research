@@ -1,7 +1,7 @@
 name: CMake QML Module
 
 # Builds the QML front end (src/qt/quick and src/qt/qml, behind ENABLE_QML, off
-# by default) and runs its tests, in two jobs. No other workflow sets
+# by default) and runs its tests, in three jobs. No other workflow sets
 # ENABLE_QML.
 # - qml-linux builds against Ubuntu 24.04's system Qt 6 and runs
 #   test_gridcoin-qt and test_gridcoin-qml. Its configuration is the
@@ -12,6 +12,10 @@ name: CMake QML Module
 #   (RelWithDebInfo, where the release leg builds Release). It runs
 #   test_gridcoin-qml, checks that gridcoinresearch-qml is hermetic, starts it
 #   once from outside the build tree, and uploads it with gridcoinresearchd.
+# - qml-win64 cross-builds for Windows as the release's Windows leg does, less
+#   its ccache launchers, plus -DENABLE_QML=ON, at this workflow's BUILD_TYPE.
+#   It runs test_gridcoin-qml.exe under Wine, checks the program file, and
+#   uploads it with gridcoinresearchd.exe. It does not start the program.
 
 on:
   # Trigger on any push/PR to any branch (matches production/compatibility workflows)
@@ -63,12 +67,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CI_GATE_RECORD: ${{ runner.temp }}/ci-tested-tree.txt
-          # The key of the "Restore Depends" step below. That step restores the
-          # multiprocess workflow's x86_64 depends entry, and this workflow saves
-          # none. A run that would be skipped does its work when the branch does
-          # not hold it. A key added to that step is added here.
+          # The keys of the two "Restore Depends" steps below. They restore the
+          # multiprocess workflow's Linux and Windows depends entries, and this
+          # workflow saves none. A run that would be skipped does its work when
+          # the branch does not hold them. A key added to those steps is added here.
           CI_GATE_SEEDED_CACHES: |
             ubuntu-24.04-depends-mp-x86_64-pc-linux-gnu-${{ hashFiles('depends/packages/*', 'depends/Makefile', 'depends/qt.include') }}
+            ubuntu-24.04-depends-mp-x86_64-w64-mingw32-${{ hashFiles('depends/packages/*', 'depends/Makefile', 'depends/qt.include') }}
         run: python3 -I contrib/devtools/ci-gate.py
       - name: Record the tested tree
         if: steps.gate.outputs.tested-tree != ''
@@ -328,4 +333,113 @@ jobs:
           path: |
             build_qml_depends/bin/gridcoinresearch-qml
             build_qml_depends/bin/gridcoinresearchd
+          retention-days: 5
+
+  qml-win64:
+    needs: ci-gate
+    if: ${{ !cancelled() && needs.ci-gate.outputs.run != 'false' }}
+    name: QML front end, Windows Cross-Compile (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Dependencies
+        run: |
+          source ./install_dependencies.sh
+          install_deps all false false
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y wine-stable wine64 wine32
+
+      - name: Setup Concurrency
+        run: |
+          if [ -z "$CMAKE_BUILD_PARALLEL_LEVEL" ]; then
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)" >> $GITHUB_ENV
+            echo "CTEST_PARALLEL_LEVEL=$(nproc)" >> $GITHUB_ENV
+            echo "Concurrency: Auto-detected $(nproc) cores."
+          else
+            echo "Concurrency: Limit set externally to $CMAKE_BUILD_PARALLEL_LEVEL."
+          fi
+
+      # The multiprocess workflow's depends entry for this host, as in
+      # qml-depends-linux. This job saves nothing.
+      - name: Restore Depends
+        id: cache-depends
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            depends/built
+            depends/work
+            depends/x86_64-w64-mingw32
+            depends/sdk-sources
+          key: ubuntu-24.04-depends-mp-x86_64-w64-mingw32-${{ hashFiles('depends/packages/*', 'depends/Makefile', 'depends/qt.include') }}
+
+      - name: Build Depends
+        if: steps.cache-depends.outputs.cache-hit != 'true'
+        run: |
+          cd depends
+          make HOST=x86_64-w64-mingw32 MULTIPROCESS=1 -j${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
+
+      - name: Configure CMake
+        run: |
+          DEPENDS="$(pwd)/depends/x86_64-w64-mingw32"
+          cmake -B build_qml_win64 \
+            --toolchain "$DEPENDS/toolchain.cmake" \
+            -DENABLE_GUI=ON \
+            -DUSE_QT6=ON \
+            -DENABLE_UPNP=ON \
+            -DENABLE_MULTIPROCESS=ON \
+            -DENABLE_TESTS=ON \
+            -DENABLE_QML=ON \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DDEP_LIB="$DEPENDS/lib" \
+            -DQT_HOST_PATH="$DEPENDS/native" \
+            -DQT_HOST_PATH_CMAKE_DIR="$DEPENDS/native/lib/cmake" \
+            -DSYSTEM_XXD=ON \
+            -DCMAKE_CROSSCOMPILING_EMULATOR=/usr/bin/wine \
+            -DCMAKE_EXE_LINKER_FLAGS="-static"
+
+      - name: Build
+        run: ./contrib/devtools/check-build-warnings.sh -- cmake --build build_qml_win64
+
+      - name: Test (test_gridcoin-qml.exe under Wine)
+        timeout-minutes: 10
+        working-directory: build_qml_win64/qmltest
+        env:
+          QT_QPA_PLATFORM: offscreen
+          # Qt Test on Windows writes to the debugger's log when no console is
+          # attached; Wine prints that log only when it is asked to.
+          WINEDEBUG: "+debugstr"
+          WINEDLLOVERRIDES: "mscoree,mshtml="
+          WINEARCH: win64
+        run: |
+          wineboot --init || true
+          env -u QML_IMPORT_PATH -u QML2_IMPORT_PATH wine ./test_gridcoin-qml.exe
+
+      # The program has to be a GUI program, which opens no console window,
+      # carry its resources (icon and version), and need no DLL of Qt or of the
+      # compiler's runtime. The compiler's DLLs all start with "lib".
+      - name: Verify Program (gridcoinresearch-qml.exe)
+        run: |
+          OBJDUMP=${OBJDUMP:-x86_64-w64-mingw32-objdump}
+          bin=${BIN:-build_qml_win64/bin/gridcoinresearch-qml.exe}
+          fail() { echo "::error::$1"; exit 1; }
+          [ -f "$bin" ] || fail "Binary not found at expected path: $bin"
+          HEADERS=$("$OBJDUMP" -p "$bin") || fail "objdump -p failed on $bin"
+          SECTIONS=$("$OBJDUMP" -h "$bin") || fail "objdump -h failed on $bin"
+          DLLS=$(echo "$HEADERS" | sed -n 's/^[[:space:]]*DLL Name: //p')
+          [ -n "$DLLS" ] || fail "objdump lists no DLL for $bin"
+          echo "$HEADERS" | grep -E '^Subsystem[[:space:]]+0*2[[:space:]]' || fail "$bin is not a Windows GUI program"
+          echo "$SECTIONS" | grep -E '[[:space:]]\.rsrc[[:space:]]' || fail "$bin has no resources"
+          LEAKS=$(echo "$DLLS" | grep -iE '^(Qt6|lib)' || true)
+          [ -z "$LEAKS" ] || fail "$bin needs $(echo $LEAKS)"
+          echo "DLLs: $(echo $DLLS)"
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: gridcoinresearch-qml-x86_64-w64-mingw32
+          path: |
+            build_qml_win64/bin/gridcoinresearch-qml.exe
+            build_qml_win64/bin/gridcoinresearchd.exe
           retention-days: 5
