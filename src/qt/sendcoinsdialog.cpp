@@ -447,7 +447,11 @@ void SendCoinsDialog::updateRemoveEnabled()
 
 void SendCoinsDialog::removeEntry(SendCoinsEntry* entry)
 {
-    delete entry;
+    // This can run inside the click handler of the entry's own remove button, so take
+    // the entry off the page now and let the event loop delete it.
+    ui->entries->removeWidget(entry);
+    entry->hide();
+    entry->deleteLater();
     updateRemoveEnabled();
 }
 

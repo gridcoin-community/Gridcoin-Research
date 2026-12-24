@@ -15,6 +15,7 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QList>
+#include <QPointer>
 #include <QString>
 
 namespace {
@@ -110,4 +111,35 @@ void SendCoinsDialogTests::clearLeavesOneEmptyRecipient()
     const auto* const remove = rows.first()->findChild<QAbstractButton*>(QStringLiteral("deleteButton"));
     QVERIFY(remove);
     QVERIFY(!remove->isEnabled());
+}
+
+void SendCoinsDialogTests::removedRecipientOutlivesTheClick()
+{
+    SendCoinsDialog dialog;
+    dialog.addEntry();
+
+    const auto* const entries = dialog.findChild<QLayout*>(QStringLiteral("entries"));
+    QVERIFY(entries);
+    QCOMPARE(entries->count(), 2);
+
+    const QPointer<SendCoinsEntry> removed = qobject_cast<SendCoinsEntry*>(entries->itemAt(0)->widget());
+    QVERIFY(removed);
+    auto* const button = removed->findChild<QAbstractButton*>(QStringLiteral("deleteButton"));
+    QVERIFY(button);
+    QVERIFY(button->isEnabled());
+
+    button->click();
+
+    // Deleting the entry in the click would free the button while it handles it.
+    QVERIFY(removed);
+    QVERIFY(removed->isHidden());
+    QCOMPARE(entries->count(), 1);
+
+    // The recipient that is left cannot be removed.
+    const auto* const last = entries->itemAt(0)->widget()->findChild<QAbstractButton*>(QStringLiteral("deleteButton"));
+    QVERIFY(last);
+    QVERIFY(!last->isEnabled());
+
+    QCoreApplication::sendPostedEvents(removed, QEvent::DeferredDelete);
+    QVERIFY(!removed);
 }

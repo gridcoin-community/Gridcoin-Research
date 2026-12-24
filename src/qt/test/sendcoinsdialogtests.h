@@ -18,6 +18,7 @@ private slots:
     void confirmationShowsACustomChangeAddress();
     void confirmationEscapesMarkupInTheAddresses();
     void clearLeavesOneEmptyRecipient();
+    void removedRecipientOutlivesTheClick();
 };
 
 #endif // BITCOIN_QT_TEST_SENDCOINSDIALOGTESTS_H
