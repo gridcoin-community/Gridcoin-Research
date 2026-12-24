@@ -192,7 +192,7 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `unitName` | property, string | The display unit's name. |
 | `Outcome` | enum | `Sent`, `Aborted`, `Failed`, or `Busy` (the gate refused to begin: the prompt latch is held, or the runner, closed at quit, refused the read). |
 | `addRecipient()`, `removeRecipient(row)`, `clearRecipients()` | invokables | Row edits; false when refused (a send in progress, unattached, an invalid row, or the last row). |
-| `updateRecipient(row, map)` | invokable | Sets any of `recipient`, `label`, `amount` (text in the display unit), `message` and `subtractFee`; false when refused. |
+| `updateRecipient(row, map)` | invokable | Sets any of `recipient`, `label`, `amount` (text in the display unit), `message` and `subtractFee`; false when refused. When `recipient` changes to another address, the new address's saved label replaces the row's, as in Widgets, unless the same map brings a typed one: not empty, and not the label the row has. For an address without a saved label, a typed label (or a URI's own) stays and one filled in from the address book is emptied; Widgets keeps that one too. A label cleared for the same address stays empty and is sent so. The saved label is read from the model's address table in memory, not from the wallet. |
 | `send()` | invokable | Validates every row and marks the invalid ones; returns 0 if any is invalid, a send is in progress, the adapter is unattached or the runner, closed at quit, refuses the read, else copies the rows, posts the read of the wallet's fee rate and returns the request id. |
 | `sendConfirmationRequested(id, title, text)` | signal | The send confirmation, once the fee rate it shows has been read; the text is `SendCoinsDialog::FormatSendConfirmation`'s, rich text with each label and address escaped. |
 | `confirmSend(id, yes)` | invokable | Answers the confirmation. Yes asks `WalletOps` for the wallet, which may ask for the passphrase. |
@@ -200,7 +200,7 @@ fee question and the text of a failure are those of the Widgets send dialog, and
 | `confirmFee(id, yes)` | invokable | Answers the fee question; yes sends again with that fee accepted. At most ten fees are asked per send. |
 | `finished(id, outcome, title, message, txid)` | signal | The request ended. The message is empty for `Sent` and `Aborted`; `txid` is set for `Sent`. |
 | `acceptUri(url)` | invokable | Hands a dropped URL to the core bridge, the path a received URI takes. |
-| `claimPendingUri()` | invokable | Takes the bridge's pending URI unless a send is in progress: a valid one fills the page and emits `uriAccepted()`, an invalid one emits `uriRejected(title, text)`. A finished send claims a URI that waited for it. |
+| `claimPendingUri()` | invokable | Takes the bridge's pending URI unless a send is in progress: a valid one fills the page, with the address's saved label if the URI has none, and emits `uriAccepted()`, an invalid one emits `uriRejected(title, text)`. A finished send claims a URI that waited for it. |
 | `outOfSyncTitle()`, `outOfSyncText()` | invokables | The Widgets warning shown before the send page while the wallet is out of sync. |
 
 ### `Shell` (singleton)

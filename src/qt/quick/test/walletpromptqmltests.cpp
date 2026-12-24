@@ -14,6 +14,7 @@
 #include <interfaces/wallet_coin_source.h>
 #include <key_io.h>
 #include <pubkey.h>
+#include <qt/addresstablemodel.h>
 #include <qt/bitcoinunits.h>
 #include <qt/guiipcworker.h>
 #include <qt/optionsmodel.h>
@@ -237,6 +238,13 @@ QQuickItem* Delegate(QObject* list, int row)
         },
         2s);
     return item;
+}
+
+//! Adds `address` to the address table, through the slot the wallet's
+//! notification reaches. The fake wallet itself knows no label.
+void Book(WalletModel& model, const QString& address, const QString& label)
+{
+    model.getAddressTableModel()->updateEntry(address, label, false, CT_NEW);
 }
 
 QVariant RoleOf(SendAdapter& adapter, int row, int role)
@@ -1283,4 +1291,193 @@ void QmlWalletPromptTests::pasteReplacesRecipient()
     // The field still follows the model.
     QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), QStringLiteral("other")}}));
     QCOMPARE(Text(field), QStringLiteral("other"));
+}
+
+void QmlWalletPromptTests::savedLabelShownAndSent()
+{
+    qml_test::Watchdog watchdog("QmlWalletPromptTests::savedLabelShownAndSent");
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness(std::make_unique<qt_test::ScriptedWallet>());
+    qml_test::ScopeExit reap(ReapPool);
+    qt_test::ScriptedWallet& wallet = static_cast<qt_test::ScriptedWallet&>(harness.wallet());
+    Book(harness.wallet_model, Address(1), QStringLiteral("Alice"));
+    Book(harness.wallet_model, Address(2), QStringLiteral("Bob"));
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    QmlProvider::install(&fe.provider());
+    qml_test::ScopeExit uninstall([] { QmlProvider::install(nullptr); });
+
+    QQmlEngine engine;
+    QString errors;
+    std::unique_ptr<QObject> window =
+        LoadWrapper(engine, QStringLiteral("sendviewwrapper"), "    SendView { anchors.fill: parent }", errors);
+    QVERIFY2(window, qPrintable(errors));
+    SendAdapter& adapter = fe.provider().sendAdapter();
+    QObject* list = Child(window.get(), "recipientList");
+    QObject* send_button = Child(window.get(), "sendButton");
+    QVERIFY(list);
+    QVERIFY(send_button);
+    QQuickItem* row0 = Delegate(list, 0);
+    QVERIFY(row0);
+    QObject* recipient = Child(row0, "recipientField");
+    QObject* label = Child(row0, "labelField");
+    QObject* amount = Child(row0, "amountField");
+    QVERIFY(recipient);
+    QVERIFY(label);
+    QVERIFY(amount);
+    QSignalSpy confirm(&adapter, &SendAdapter::sendConfirmationRequested);
+    QSignalSpy finished(&adapter, &SendAdapter::finished);
+
+    // An address typed and sent without leaving its field: Send commits it
+    // together with the empty label field, which shows the saved label then.
+    QVERIFY(recipient->setProperty("text", Address(1)));
+    QVERIFY(amount->setProperty("text", QStringLiteral("1")));
+    QVERIFY(Click(send_button));
+    QCOMPARE(Text(label), QStringLiteral("Alice"));
+    QVERIFY(qml_test::PumpUntil([&] { return confirm.count() == 1; }, 2s));
+    QVERIFY2(confirm.at(0).at(2).toString().contains(QStringLiteral("Alice")),
+             qPrintable(confirm.at(0).at(2).toString()));
+    QVERIFY(adapter.confirmSend(confirm.at(0).at(0).toULongLong(), false));
+    QCOMPARE(finished.count(), 1);
+
+    // Another saved address over it: the first one's label is still in the
+    // field when Send commits the row.
+    QVERIFY(recipient->setProperty("text", Address(2)));
+    QVERIFY(Click(send_button));
+    QCOMPARE(Text(label), QStringLiteral("Bob"));
+    QVERIFY(qml_test::PumpUntil([&] { return confirm.count() == 2; }, 2s));
+    QVERIFY(adapter.confirmSend(confirm.at(1).at(0).toULongLong(), false));
+    QCOMPARE(finished.count(), 2);
+
+    // A label the user clears stays empty and is sent so.
+    QVERIFY(label->setProperty("text", QString()));
+    wallet.scriptSend({Ok()});
+    QVERIFY(Click(send_button));
+    QCOMPARE(Text(label), QString());
+    QVERIFY(qml_test::PumpUntil([&] { return confirm.count() == 3; }, 2s));
+    QVERIFY(adapter.confirmSend(confirm.at(2).at(0).toULongLong(), true));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 3; }, 2s));
+    QCOMPARE(OutcomeOf(finished, 2), SendAdapter::Sent);
+    int sends = 0;
+    for (const qt_test::ScriptedWallet::Call& call : wallet.log()) {
+        if (call.method != qt_test::ScriptedWallet::Method::SendCoins) continue;
+        ++sends;
+        QCOMPARE(call.recipients.size(), size_t{1});
+        QCOMPARE(call.recipients[0].label, std::string());
+    }
+    QCOMPARE(sends, 1);
+}
+
+void QmlWalletPromptTests::savedLabelReplacesAnEarlierOne()
+{
+    qml_test::Watchdog watchdog("QmlWalletPromptTests::savedLabelReplacesAnEarlierOne");
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness(std::make_unique<qt_test::ScriptedWallet>());
+    qml_test::ScopeExit reap(ReapPool);
+    qt_test::ScriptedWallet& wallet = static_cast<qt_test::ScriptedWallet&>(harness.wallet());
+    Book(harness.wallet_model, Address(1), QStringLiteral("Alice"));
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    QmlProvider::install(&fe.provider());
+    qml_test::ScopeExit uninstall([] { QmlProvider::install(nullptr); });
+
+    QQmlEngine engine;
+    QString errors;
+    std::unique_ptr<QObject> window =
+        LoadWrapper(engine, QStringLiteral("sendviewwrapper"), "    SendView { anchors.fill: parent }", errors);
+    QVERIFY2(window, qPrintable(errors));
+    SendAdapter& adapter = fe.provider().sendAdapter();
+    QObject* list = Child(window.get(), "recipientList");
+    QObject* send_button = Child(window.get(), "sendButton");
+    QVERIFY(list);
+    QVERIFY(send_button);
+    QQuickItem* row0 = Delegate(list, 0);
+    QVERIFY(row0);
+    QObject* recipient = Child(row0, "recipientField");
+    QObject* label = Child(row0, "labelField");
+    QObject* amount = Child(row0, "amountField");
+    QVERIFY(recipient);
+    QVERIFY(label);
+    QVERIFY(amount);
+    QSignalSpy confirm(&adapter, &SendAdapter::sendConfirmationRequested);
+    QSignalSpy finished(&adapter, &SendAdapter::finished);
+
+    // A label and an unsaved address, each committed as the field is left.
+    QVERIFY(label->setProperty("text", QStringLiteral("X")));
+    QVERIFY(QMetaObject::invokeMethod(label, "editingFinished"));
+    QVERIFY(recipient->setProperty("text", Address(3)));
+    QVERIFY(QMetaObject::invokeMethod(recipient, "editingFinished"));
+    QVERIFY(amount->setProperty("text", QStringLiteral("1")));
+    QCOMPARE(RoleOf(adapter, 0, Role::RecipientRole).toString(), Address(3));
+    QCOMPARE(RoleOf(adapter, 0, Role::LabelRole).toString(), QStringLiteral("X"));
+
+    // The address corrected to a saved one and sent without leaving its field:
+    // Send commits it together with the label the row has already.
+    QVERIFY(recipient->setProperty("text", Address(1)));
+    wallet.scriptSend({Ok()});
+    QVERIFY(Click(send_button));
+    QCOMPARE(Text(label), QStringLiteral("Alice"));
+    QVERIFY(qml_test::PumpUntil([&] { return confirm.count() == 1; }, 2s));
+    QVERIFY(adapter.confirmSend(confirm.at(0).at(0).toULongLong(), true));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, 2s));
+    QCOMPARE(OutcomeOf(finished, 0), SendAdapter::Sent);
+    int sends = 0;
+    for (const qt_test::ScriptedWallet::Call& call : wallet.log()) {
+        if (call.method != qt_test::ScriptedWallet::Method::SendCoins) continue;
+        ++sends;
+        QCOMPARE(call.recipients.size(), size_t{1});
+        QCOMPARE(call.recipients[0].label, std::string("Alice"));
+    }
+    QCOMPARE(sends, 1);
+}
+
+void QmlWalletPromptTests::pasteKeepsATypedLabel()
+{
+    qml_test::Watchdog watchdog("QmlWalletPromptTests::pasteKeepsATypedLabel");
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness(std::make_unique<qt_test::ScriptedWallet>());
+    qml_test::ScopeExit reap(ReapPool);
+    Book(harness.wallet_model, Address(1), QStringLiteral("Alice"));
+    Book(harness.wallet_model, Address(2), QStringLiteral("Bob"));
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    QmlProvider::install(&fe.provider());
+    qml_test::ScopeExit uninstall([] { QmlProvider::install(nullptr); });
+
+    QQmlEngine engine;
+    QString errors;
+    std::unique_ptr<QObject> window =
+        LoadWrapper(engine, QStringLiteral("sendviewwrapper"), "    SendView { anchors.fill: parent }", errors);
+    QVERIFY2(window, qPrintable(errors));
+    SendAdapter& adapter = fe.provider().sendAdapter();
+    QObject* list = Child(window.get(), "recipientList");
+    QVERIFY(list);
+    QQuickItem* row0 = Delegate(list, 0);
+    QVERIFY(row0);
+    QObject* paste = Child(row0, "recipientPaste");
+    QObject* label = Child(row0, "labelField");
+    QVERIFY(paste);
+    QVERIFY(label);
+
+    // A label typed and not committed: a click on Paste need not take the
+    // focus from its field.
+    QVERIFY(label->setProperty("text", QStringLiteral("Robert")));
+    QCOMPARE(RoleOf(adapter, 0, Role::LabelRole).toString(), QString());
+    fe.provider().clipboard().setText(Address(1));
+    QVERIFY(Click(paste));
+    QCOMPARE(RoleOf(adapter, 0, Role::RecipientRole).toString(), Address(1));
+    QCOMPARE(RoleOf(adapter, 0, Role::LabelRole).toString(), QStringLiteral("Robert"));
+    QCOMPARE(Text(label), QStringLiteral("Robert"));
+
+    // The field not edited since: the pasted address brings its saved label.
+    fe.provider().clipboard().setText(Address(2));
+    QVERIFY(Click(paste));
+    QCOMPARE(RoleOf(adapter, 0, Role::LabelRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(Text(label), QStringLiteral("Bob"));
 }

@@ -6,6 +6,8 @@
 
 #include <chainparams.h>
 #include <interfaces/wallet.h>
+#include <key_io.h>
+#include <qt/addresstablemodel.h>
 #include <qt/bitcoinunits.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
@@ -19,6 +21,7 @@
 
 #include <QCoreApplication>
 #include <QJSEngine>
+#include <QModelIndex>
 
 #include <memory>
 #include <utility>
@@ -81,6 +84,14 @@ QString ReauthorizeText()
                                        "The wallet needs your passphrase to continue this send. A passphrase lasts five "
                                        "minutes, and it ends sooner if the wallet locks or its passphrase is changed. "
                                        "Nothing has been sent.");
+}
+
+//! `address` as the wallet encodes the destination it reads from it, which is
+//! how the address book holds it; empty if it is not an address.
+QString CanonicalAddress(const QString& address)
+{
+    const CTxDestination destination = DecodeDestination(address.toStdString());
+    return IsValidDestination(destination) ? QString::fromStdString(EncodeDestination(destination)) : QString();
 }
 
 QString FeeText(qint64 fee)
@@ -200,6 +211,8 @@ bool SendAdapter::updateRecipient(int row, const QVariantMap& fields)
 {
     if (!attached() || m_busy || !validRow(row)) return false;
     SendRecipientModel::Row value = m_recipients.row(row);
+    const QString old_address = CanonicalAddress(value.recipient.address);
+    bool new_label = false;
     // Every field of the map is named, also one that keeps its value: the
     // page's field then drops a text it holds that was never committed. No
     // other field is named, so theirs stay.
@@ -211,7 +224,20 @@ bool SendAdapter::updateRecipient(int row, const QVariantMap& fields)
         value.address_valid = true;
     }
     if (fields.contains(QStringLiteral("label"))) {
-        value.recipient.label = fields.value(QStringLiteral("label")).toString();
+        const QString label = fields.value(QStringLiteral("label")).toString();
+        // The page commits every field before a send, so a label the row has
+        // already is not newly typed.
+        if (label != value.recipient.label) {
+            new_label = !label.isEmpty();
+            value.label_typed = new_label;
+        }
+        value.recipient.label = label;
+        roles << SendRecipientModel::LabelRole;
+    }
+    // Once both are applied: they can come in one map, and a label typed there
+    // wins over a saved one. A label cleared for the same address stays empty.
+    if (!new_label && CanonicalAddress(value.recipient.address) != old_address && fillLabel(value) &&
+        !roles.contains(SendRecipientModel::LabelRole)) {
         roles << SendRecipientModel::LabelRole;
     }
     if (fields.contains(QStringLiteral("amount"))) {
@@ -234,6 +260,31 @@ bool SendAdapter::updateRecipient(int row, const QVariantMap& fields)
         roles << SendRecipientModel::SubtractFeeRole;
     }
     m_recipients.setRow(row, value, roles);
+    return true;
+}
+
+QString SendAdapter::bookedLabel(const QString& address) const
+{
+    const QString key = CanonicalAddress(address);
+    if (key.isEmpty()) return QString();
+    const AddressTableModel* book = m_wallet->getAddressTableModel();
+    const int row = book->lookupAddress(key);
+    if (row < 0) return QString();
+    // EditRole: the display text of an entry without a label is "(no label)".
+    return book->data(book->index(row, AddressTableModel::Label, QModelIndex()), Qt::EditRole).toString();
+}
+
+bool SendAdapter::fillLabel(SendRecipientModel::Row& row) const
+{
+    // The wallet writes the row's label over the saved one, so a saved label
+    // replaces also a typed one, as in Widgets. Without a saved label Widgets
+    // keeps the one it filled in for the old address, and the wallet would
+    // write that contact's label on the new one: here only a typed label stays.
+    const QString booked = bookedLabel(row.recipient.address);
+    if (booked.isEmpty() && row.label_typed) return false;
+    row.label_typed = false;
+    if (row.recipient.label == booked) return false;
+    row.recipient.label = booked;
     return true;
 }
 
@@ -469,6 +520,10 @@ void SendAdapter::paste(const SendCoinsRecipient& recipient)
 {
     SendRecipientModel::Row value;
     value.recipient = recipient;
+    // A URI's own label counts as typed with its address. Without one the row
+    // takes the saved label: the wallet would write the empty one over it.
+    value.label_typed = !recipient.label.isEmpty();
+    if (!value.label_typed) fillLabel(value);
     if (recipient.amount != 0) value.amount_text = BitcoinUnits::format(m_unit, recipient.amount);
     // As SendCoinsDialog::pasteEntry: the one row is replaced while its
     // recipient is empty; otherwise a row is appended.

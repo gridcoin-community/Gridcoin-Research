@@ -40,6 +40,9 @@ public:
     struct Row {
         SendCoinsRecipient recipient;
         QString amount_text;
+        //! The label is the user's or a URI's, not one filled in from the
+        //! address book. No role.
+        bool label_typed{false};
         bool address_valid{true};
         bool amount_valid{true};
     };

@@ -55,6 +55,10 @@ private Q_SLOTS:
     void confirmationWaitsForTheFeeRate();
     void messageAllowedAtAttach();
     void editsNameTheirRoles();
+    void savedLabelIsSent();
+    void clearedLabelStaysCleared();
+    void labelFollowsTheAddress();
+    void uriTakesTheSavedLabel();
 
 private:
     // Suite-wide QSettings redirect (see initTestCase) and what it replaced.

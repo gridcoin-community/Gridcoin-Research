@@ -173,7 +173,12 @@ Rectangle {
                                         icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_paste_light.svg","qrc:/icons/buttons/ic_btn_paste_dark.svg")
                                         // Replaces the recipient with the clipboard's text, as the
                                         // Widgets paste button does; the field follows the model.
-                                        onClicked: SendCoins.updateRecipient(index, {"recipient": Clipboard.text()})
+                                        // The label goes along: one typed and not committed yet
+                                        // would be lost to the address's saved label.
+                                        onClicked: SendCoins.updateRecipient(index, {
+                                            "recipient": Clipboard.text(),
+                                            "label": labelTextField.text
+                                        })
                                     }
                                 }
 
@@ -220,6 +225,7 @@ Rectangle {
 
                                     TextField {
                                         id: labelTextField
+                                        objectName: "labelField"
                                         placeholderText: qsTr("Add a label to save it to Favourites")
                                         text: model.label
                                         onEditingFinished: SendCoins.updateRecipient(index, {"label": text})

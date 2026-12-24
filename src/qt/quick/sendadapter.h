@@ -89,7 +89,9 @@ public:
     Q_INVOKABLE bool clearRecipients();
     //! Sets any of `recipient`, `label`, `amount` (text in the display unit),
     //! `message` and `subtractFee`; an edited field is valid again until the
-    //! next send().
+    //! next send(). When the recipient changes to another address, the
+    //! new address's saved label replaces the row's, unless the same edit
+    //! types one. Without a saved one, a label that was filled in is emptied.
     Q_INVOKABLE bool updateRecipient(int row, const QVariantMap& fields);
     //! Validates every row, marks the invalid ones and returns 0 if any is
     //! invalid (asking nothing); else copies the rows into a new request, posts
@@ -169,7 +171,14 @@ private:
     void finish(SendAdapter::Outcome outcome, const QString& title, const QString& message, const QString& txid);
     void setBusy(bool busy);
     void onDisplayUnitChanged(int unit);
-    //! Fills the rows from a parsed URI, as SendCoinsDialog::pasteEntry does.
+    //! The label saved for `address`, empty if there is none. Read from the
+    //! address table's rows in memory: labelForAddress() asks the wallet.
+    QString bookedLabel(const QString& address) const;
+    //! Gives `row` the label saved for its address. If there is none, a typed
+    //! label stays and any other is emptied. True if the label changed.
+    bool fillLabel(SendRecipientModel::Row& row) const;
+    //! Fills the rows from a parsed URI, as SendCoinsDialog::pasteEntry does,
+    //! but for the label of a URI without one: that is the saved label.
     void paste(const SendCoinsRecipient& recipient);
 
     int m_marker;

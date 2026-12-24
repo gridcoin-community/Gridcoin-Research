@@ -37,6 +37,9 @@ private Q_SLOTS:
     void bridgeUriReachesSend();
     void uriBeforeAttachClaimed();
     void pasteReplacesRecipient();
+    void savedLabelShownAndSent();
+    void savedLabelReplacesAnEarlierOne();
+    void pasteKeepsATypedLabel();
 
 private:
     // Suite-wide QSettings redirect (see initTestCase) and what it replaced.

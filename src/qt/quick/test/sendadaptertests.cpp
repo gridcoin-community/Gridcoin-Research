@@ -14,6 +14,7 @@
 #include <interfaces/wallet_coin_source.h>
 #include <key_io.h>
 #include <pubkey.h>
+#include <qt/addresstablemodel.h>
 #include <qt/bitcoinunits.h>
 #include <qt/guiipcworker.h>
 #include <qt/optionsmodel.h>
@@ -195,10 +196,22 @@ bool Fill(SendAdapter& adapter, int row, const QString& address, const QString& 
                                                     {QStringLiteral("amount"), amount}});
 }
 
+//! Adds `address` to the address table, through the slot the wallet's
+//! notification reaches. The fake wallet itself knows no label.
+void Book(WalletModel& model, const QString& address, const QString& label)
+{
+    model.getAddressTableModel()->updateEntry(address, label, false, CT_NEW);
+}
+
 QVariant RoleOf(SendAdapter& adapter, int row, int role)
 {
     QAbstractItemModel* model = adapter.recipients();
     return model->data(model->index(row, 0), role);
+}
+
+QString RowLabel(SendAdapter& adapter, int row)
+{
+    return RoleOf(adapter, row, Role::LabelRole).toString();
 }
 
 int Rows(SendAdapter& adapter)
@@ -1941,4 +1954,163 @@ void QmlSendAdapterTests::editsNameTheirRoles()
     QCOMPARE(last_roles(),
              (QList<int>{Role::RecipientRole, Role::LabelRole, Role::AmountRole, Role::AmountTextRole, Role::MessageRole,
                          Role::SubtractFeeRole, Role::AddressValidRole, Role::AmountValidRole}));
+}
+
+void QmlSendAdapterTests::savedLabelIsSent()
+{
+    Harness h;
+    Spies s(h);
+    SendAdapter& adapter = h.adapter();
+    Book(h.m.model, Address(1), QStringLiteral("Saved 1"));
+    Book(h.m.model, Address(2), QStringLiteral("Saved 2"));
+    Book(h.m.model, Address(3), QStringLiteral("Saved 3"));
+    QSignalSpy changed(adapter.recipients(), &QAbstractItemModel::dataChanged);
+
+    // The address alone, as the page's field commits it: the label's role is
+    // named, so its field shows the label.
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)}}));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Saved 1"));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(changed.at(0).at(2).value<QList<int>>().contains(Role::LabelRole));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("amount"), QStringLiteral("1")}}));
+
+    // With the page's empty label field in the same map.
+    QVERIFY(adapter.addRecipient());
+    QVERIFY(adapter.updateRecipient(1, QVariantMap{{QStringLiteral("recipient"), Address(2)},
+                                                   {QStringLiteral("label"), QString()},
+                                                   {QStringLiteral("amount"), QStringLiteral("2")}}));
+
+    // As pasted, with white space that the wallet ignores.
+    QVERIFY(adapter.addRecipient());
+    QVERIFY(Fill(adapter, 2, QStringLiteral(" ") + Address(3) + QStringLiteral("\n")));
+
+    // The labels came from the table's rows: the wallet was not asked.
+    QCOMPARE(h.m.wallet.m_address_label_calls.load(), 0);
+
+    h.m.wallet.scriptSend({Ok()});
+    QVERIFY(SendAndConfirm(adapter) != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return s.finished.count() == 1; }, 2s));
+    QCOMPARE(OutcomeOf(s.finished, 0), SendAdapter::Sent);
+    const std::vector<qt_test::ScriptedWallet::Call> sends = CallsOf(h.m.wallet, Method::SendCoins);
+    QCOMPARE(sends.size(), size_t{1});
+    QCOMPARE(sends[0].recipients.size(), size_t{3});
+    QCOMPARE(sends[0].recipients[0].label, std::string("Saved 1"));
+    QCOMPARE(sends[0].recipients[1].label, std::string("Saved 2"));
+    QCOMPARE(sends[0].recipients[2].label, std::string("Saved 3"));
+}
+
+void QmlSendAdapterTests::clearedLabelStaysCleared()
+{
+    Harness h;
+    Spies s(h);
+    SendAdapter& adapter = h.adapter();
+    Book(h.m.model, Address(1), QStringLiteral("Alice"));
+
+    QVERIFY(Fill(adapter, 0, Address(1)));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Alice"));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("label"), QString()}}));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+
+    // The page commits every field again before a send. The address is the same
+    // one, also with white space around it.
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)},
+                                                   {QStringLiteral("label"), QString()}}));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1) + QStringLiteral(" ")},
+                                                   {QStringLiteral("label"), QString()}}));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+
+    h.m.wallet.scriptSend({Ok()});
+    QVERIFY(SendAndConfirm(adapter) != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return s.finished.count() == 1; }, 2s));
+    const std::vector<qt_test::ScriptedWallet::Call> sends = CallsOf(h.m.wallet, Method::SendCoins);
+    QCOMPARE(sends.size(), size_t{1});
+    QCOMPARE(sends[0].recipients[0].label, std::string());
+}
+
+void QmlSendAdapterTests::labelFollowsTheAddress()
+{
+    Harness h;
+    SendAdapter& adapter = h.adapter();
+    Book(h.m.model, Address(1), QStringLiteral("Alice"));
+    Book(h.m.model, Address(2), QStringLiteral("Bob"));
+    Book(h.m.model, Address(3), QString());
+
+    // From one saved address to another, alone and with the first one's label
+    // still in the page's field.
+    QVERIFY(Fill(adapter, 0, Address(1)));
+    QVERIFY(Fill(adapter, 0, Address(2)));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Bob"));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)},
+                                                   {QStringLiteral("label"), QStringLiteral("Bob")}}));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Alice"));
+
+    // A label that was filled in does not move to an address saved without
+    // one, nor to one that is not saved; its field is told.
+    QSignalSpy changed(adapter.recipients(), &QAbstractItemModel::dataChanged);
+    QVERIFY(Fill(adapter, 0, Address(3)));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(changed.at(0).at(2).value<QList<int>>().contains(Role::LabelRole));
+    QVERIFY(Fill(adapter, 0, Address(1)));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(4)},
+                                                   {QStringLiteral("label"), QStringLiteral("Alice")}}));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+
+    // Also when the address book changed after the label was filled in.
+    QVERIFY(Fill(adapter, 0, Address(1)));
+    h.m.model.getAddressTableModel()->updateEntry(Address(1), QStringLiteral("Alicia"), false, CT_UPDATED);
+    QVERIFY(Fill(adapter, 0, Address(4)));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+
+    // A label the user typed stays with the row for an address without a saved
+    // one. A saved label replaces it, and goes again with its address.
+    QVERIFY(Fill(adapter, 0, Address(2)));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("label"), QStringLiteral("Carol")}}));
+    QVERIFY(Fill(adapter, 0, Address(5)));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Carol"));
+    QVERIFY(Fill(adapter, 0, Address(2)));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Bob"));
+    QVERIFY(Fill(adapter, 0, Address(4)));
+    QCOMPARE(RowLabel(adapter, 0), QString());
+
+    // A label typed in the same edit as the address wins; one cleared there
+    // does not.
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(2)},
+                                                   {QStringLiteral("label"), QStringLiteral("Robert")}}));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Robert"));
+    QVERIFY(adapter.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)},
+                                                   {QStringLiteral("label"), QString()}}));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Alicia"));
+}
+
+void QmlSendAdapterTests::uriTakesTheSavedLabel()
+{
+    qml_test::QueuingFrontEnd bridge_fe;
+    QmlProvider bridge_provider(bridge_fe);
+    QmlCoreBridge bridge(bridge_provider.shell());
+    Harness h;
+    SendAdapter& adapter = h.adapter();
+    Book(h.m.model, Address(1), QStringLiteral("Alice"));
+    Book(h.m.model, Address(2), QStringLiteral("Bob"));
+    Wire(adapter, bridge);
+
+    // Into the empty row, then as a new row.
+    bridge.handleURI(Uri(Address(1), QStringLiteral("amount=1")));
+    QCOMPARE(RowAddress(adapter, 0), Address(1));
+    QCOMPARE(RowLabel(adapter, 0), QStringLiteral("Alice"));
+    bridge.handleURI(Uri(Address(2), QStringLiteral("amount=1")));
+    QCOMPARE(Rows(adapter), 2);
+    QCOMPARE(RowLabel(adapter, 1), QStringLiteral("Bob"));
+
+    // The URI's own label wins.
+    bridge.handleURI(Uri(Address(2), QStringLiteral("label=Shop&amount=1")));
+    QCOMPARE(Rows(adapter), 3);
+    QCOMPARE(RowLabel(adapter, 2), QStringLiteral("Shop"));
+
+    // It stays when the row's address changes; one filled in does not.
+    QVERIFY(Fill(adapter, 2, Address(4)));
+    QCOMPARE(RowLabel(adapter, 2), QStringLiteral("Shop"));
+    QVERIFY(Fill(adapter, 1, Address(5)));
+    QCOMPARE(RowLabel(adapter, 1), QString());
 }
