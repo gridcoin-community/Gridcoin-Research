@@ -28,6 +28,7 @@
 #include <functional>
 #include <list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -726,6 +727,30 @@ BOOST_AUTO_TEST_CASE(a_long_retention_does_not_wrap)
     removed.clear();
     BOOST_CHECK(GRC::MaintainBackups(dir.m_path, ALL_TYPES, 0, 0, removed));
     BOOST_CHECK_EQUAL(removed.size(), 0U);
+}
+
+// What the help of the two settings says: one set alone decides, both count as 7 when no
+// setting given is 7 or more, and a negative value is no limit to keep by.
+BOOST_AUTO_TEST_CASE(one_retention_setting_alone_decides)
+{
+    grc_test::ForcedArgGuard retention_arg("maintainbackupretention", "1");
+
+    const auto removed_with = [](const std::vector<std::pair<std::string, std::string>>& settings) {
+        const BackupDir dir;
+        std::list<grc_test::ForcedArgGuard> guards;
+        for (const auto& [key, value] : settings) guards.emplace_back(key, value);
+
+        NineBackups(dir.m_path, "wallet.dat", 60);
+        std::vector<std::string> removed;
+        BOOST_CHECK(GRC::MaintainBackups(dir.m_path, ALL_TYPES, 0, 0, removed));
+        return removed.size();
+    };
+
+    BOOST_CHECK_EQUAL(removed_with({}), 0U);
+    BOOST_CHECK_EQUAL(removed_with({{"walletbackupretainnumdays", "30"}}), 9U);
+    BOOST_CHECK_EQUAL(removed_with({{"walletbackupretainnumfiles", "7"}}), 2U);
+    BOOST_CHECK_EQUAL(removed_with({{"walletbackupretainnumfiles", "3"}}), 2U);
+    BOOST_CHECK_EQUAL(removed_with({{"walletbackupretainnumfiles", "7"}, {"walletbackupretainnumdays", "-1"}}), 2U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
