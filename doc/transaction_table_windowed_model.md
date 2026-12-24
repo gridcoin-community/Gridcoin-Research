@@ -49,7 +49,9 @@ This effort delivers, **in-process**:
 - Startup freeze elimination — decomposition moves off the Qt main thread; the
   table paints progressively.
 - Per-block confirmation refresh reduced from O(N) to O(viewport).
-- The Qt thread comes off `cs_main`/`cs_wallet` entirely on the render path.
+- The Qt thread comes off `cs_main` on the render path, and off `cs_wallet`
+  except for the address-book label lookup of a row being painted
+  (`labelForAddress`).
 - The accessibility-tree churn of issue #2952 fixed (viewport-scoped refresh,
   no full-table proxy remap).
 

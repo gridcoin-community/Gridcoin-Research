@@ -390,7 +390,9 @@ it was explicitly built for this boundary. What exists today (see the companion 
 producer handlers decompose and status-stamp transactions *on core threads under core
 locks*, push into a seqno/viewId/epoch MPSC event queue, a store worker maintains
 ordered records and per-view cursors without core locks, and the GUI drains on its own
-timer — the render path takes no core locks at all. The Qt-free cores (`txfilter`,
+timer. Painting a row takes no `cs_main`; the one core lock it can take is `cs_wallet`,
+when a Widgets view asks the wallet for the row's address-book label
+(`AddressTableModel::labelForAddress`). The Qt-free cores (`txfilter`,
 `txorder`, `cursor`, `windowcache`) already compile without Qt.
 
 Phase 1c work items to formalize it as `interfaces::WalletTxSource`:
