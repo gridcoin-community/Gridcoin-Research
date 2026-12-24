@@ -128,6 +128,13 @@ if(APPLE)
     )
 endif()
 
+if(UNIX AND NOT APPLE)
+    include(GNUInstallDirs)
+    install(TARGETS gridcoinresearch-qml COMPONENT gui
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
+
 if(ENABLE_TESTS)
     add_subdirectory(test)
 endif()
