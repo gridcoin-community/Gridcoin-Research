@@ -381,10 +381,13 @@ void SendCoinsDialog::on_sendButton_clicked()
 
 void SendCoinsDialog::clear()
 {
-    // Remove entries until only one left
+    // Remove every entry; addEntry() below puts one empty entry back.
     while(ui->entries->count())
     {
-        delete ui->entries->takeAt(0)->widget();
+        // takeAt() hands over the item as well as the widget in it.
+        QLayoutItem* const item = ui->entries->takeAt(0);
+        delete item->widget();
+        delete item;
     }
     addEntry();
 
@@ -444,7 +447,11 @@ void SendCoinsDialog::updateRemoveEnabled()
 
 void SendCoinsDialog::removeEntry(SendCoinsEntry* entry)
 {
-    delete entry;
+    // This can run inside the click handler of the entry's own remove button, so take
+    // the entry off the page now and let the event loop delete it.
+    ui->entries->removeWidget(entry);
+    entry->hide();
+    entry->deleteLater();
     updateRemoveEnabled();
 }
 
