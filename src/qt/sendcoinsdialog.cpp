@@ -20,6 +20,7 @@
 #include "qt/decoration.h"
 
 #include <QCoreApplication>
+#include <QLayoutItem>
 #include <QMessageBox>
 #include <QLocale>
 #include <QTextDocument>
@@ -377,7 +378,11 @@ void SendCoinsDialog::clear()
     // Remove entries until only one left
     while(ui->entries->count())
     {
-        delete ui->entries->takeAt(0)->widget();
+        // takeAt() gives the item to the caller; deleting its widget does not
+        // free it.
+        QLayoutItem* item = ui->entries->takeAt(0);
+        delete item->widget();
+        delete item;
     }
     addEntry();
 
