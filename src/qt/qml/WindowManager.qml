@@ -94,6 +94,12 @@ Item {
         id: securityHost
     }
 
+    // The windows of a wallet backup, by the same rule. Each is modal, so
+    // Shell.raiseModalWindow() keeps it above the main window.
+    BackupHost {
+        id: backupHost
+    }
+
     SystemTrayIcon {
         id: trayIcon
         objectName: "trayIcon"
@@ -116,7 +122,12 @@ Item {
     MenuBar {
         Menu {
             title: qsTr("File")
-            MenuItem { text: qsTr("Backup Wallet/Config")}
+            MenuItem {
+                objectName: "backupMenuItem"
+                text: qsTranslate("BitcoinGUI", "&Back Up Wallet and Settings...")
+                enabled: WalletSummary.encryptionStatusKnown
+                onTriggered: WalletBackup.start()
+            }
             MenuItem {
                 text: qsTr("Export")
                 enabled: false

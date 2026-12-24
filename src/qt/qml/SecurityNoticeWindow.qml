@@ -1,8 +1,8 @@
 /*
-    One wallet security notice: how an encryption or a passphrase change
-    ended, a failure, or a busy wallet. SecurityHost.qml creates one instance
-    per notice and shows it; closing it, by OK or by the window's own close,
-    emits dismissed() once.
+    One message about the wallet, in one instance. SecurityHost.qml shows how
+    an encryption or a passphrase change ended, a failure, or a busy wallet;
+    BackupHost.qml shows how a backup ended, or a busy wallet. Closing it, by
+    OK or by the window's own close, emits dismissed() once.
 */
 import QtQuick
 import QtQuick.Controls

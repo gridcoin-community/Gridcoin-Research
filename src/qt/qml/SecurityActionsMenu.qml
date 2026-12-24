@@ -1,9 +1,10 @@
 /*
     The wallet's security actions, as BitcoinGUI's Settings menu offers them
     for the wallet's state: Encrypt while unencrypted; Unlock and Change
-    Passphrase while locked; Lock and Change Passphrase while unlocked. Each
-    item's text is its BitcoinGUI twin's, so the existing translations apply;
-    the "&" marks the item's mnemonic.
+    Passphrase while locked; Lock and Change Passphrase while unlocked. The
+    wallet's backup comes last in each state. Each item's text is its
+    BitcoinGUI twin's, so the existing translations apply; the "&" marks the
+    item's mnemonic.
 */
 import QtQuick
 import QtQuick.Controls
@@ -17,9 +18,9 @@ Menu {
 
     // The items for the wallet's state, none while it is not known yet.
     readonly property var actions: !WalletSummary.encryptionStatusKnown ? []
-        : WalletSummary.encryptionStatus === WalletSummary.Unencrypted ? ["encrypt"]
-        : WalletSummary.encryptionStatus === WalletSummary.Locked ? ["unlock", "changePassphrase"]
-        : ["lock", "changePassphrase"]
+        : WalletSummary.encryptionStatus === WalletSummary.Unencrypted ? ["encrypt", "backup"]
+        : WalletSummary.encryptionStatus === WalletSummary.Locked ? ["unlock", "changePassphrase", "backup"]
+        : ["lock", "changePassphrase", "backup"]
 
     function actionText(action) {
         switch (action) {
@@ -29,6 +30,8 @@ Menu {
             return qsTranslate("BitcoinGUI", "&Unlock Wallet...")
         case "changePassphrase":
             return qsTranslate("BitcoinGUI", "&Change Passphrase...")
+        case "backup":
+            return qsTranslate("BitcoinGUI", "&Back Up Wallet and Settings...")
         }
         return qsTranslate("BitcoinGUI", "&Lock Wallet")
     }
@@ -44,6 +47,9 @@ Menu {
         case "changePassphrase":
             Security.requestChangePassphrase()
             break
+        case "backup":
+            WalletBackup.start()
+            break
         default:
             Security.lock()
         }
@@ -57,7 +63,7 @@ Menu {
     palette.highlight: MMPTheme.ternaryBodyColor
 
     background: Rectangle {
-        implicitWidth: 220
+        implicitWidth: 250
         color: MMPTheme.headerColor
         border {
             color: MMPTheme.borderColor

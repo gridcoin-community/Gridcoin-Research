@@ -470,6 +470,8 @@ install_deps() {
                 append_qt qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
                     qml6-module-qttest
                 append_qt qml6-module-qt5compat-graphicaleffects libqt6shadertools6
+                # The folder button of the backup's form.
+                append_qt qml6-module-qtquick-dialogs qml6-module-qt-labs-folderlistmodel
                 # Qt reads SVG images only through its svg image-format plugin
                 # (imageformats/libqsvg.so). Where the archive ships Qt's svg
                 # plugins as a package of their own (qt6-svg-plugins: Debian
