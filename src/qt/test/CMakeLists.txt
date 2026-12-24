@@ -14,6 +14,7 @@ add_executable(test_gridcoin-qt
     researchermodeltests.cpp
     autostarttests.cpp
     optionsmodeltests.cpp
+    polltabtests.cpp
     guiutiltests.cpp
     rpcconsoletests.cpp
     bitcoinguitests.cpp

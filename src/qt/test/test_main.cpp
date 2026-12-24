@@ -21,6 +21,7 @@
 #include "guiipcworkertests.h"
 #include "guiutiltests.h"
 #include "optionsmodeltests.h"
+#include "polltabtests.h"
 #include "psgttoastdamptests.h"
 #include "researchermodeltests.h"
 #include "researcherwizardpagetests.h"
@@ -288,6 +289,10 @@ int main(int argc, char *argv[])
 
     SplashScreenTests test26;
     if (QTest::qExec(&test26) != 0)
+        fInvalid = true;
+
+    PollTabTests test27;
+    if (QTest::qExec(&test27) != 0)
         fInvalid = true;
 
     return fInvalid;
