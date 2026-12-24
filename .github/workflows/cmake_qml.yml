@@ -13,6 +13,11 @@ name: CMake QML Module
 # the QML app bundle's DMG with the deploy_qml target, checks that the bundle
 # loads its QML and its libraries from itself, and uploads the DMG as an
 # artifact.
+#
+# qml-flatpak builds the QML variant of the Flatpak, whose manifest
+# contrib/devtools/flatpak-qml-manifest.py writes, as CMake Production Builds
+# builds the default one, checks its menu entry, starts the installed bundle
+# once, and uploads it.
 
 on:
   # Trigger on any push/PR to any branch (matches production/compatibility workflows)
@@ -400,4 +405,130 @@ jobs:
         with:
           name: gridcoinresearch-qml-macos-arm64
           path: build/gridcoinresearch-qml-*.dmg
+          retention-days: 5
+
+  qml-flatpak:
+    needs: ci-gate
+    if: ${{ !cancelled() && needs.ci-gate.outputs.run != 'false' }}
+    name: QML front end, Flatpak (x86_64)
+    runs-on: ubuntu-24.04
+    env:
+      APP_ID: us.gridcoin.GridcoinResearch.qml
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Flatpak and flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder desktop-file-utils
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Write the QML manifest
+        run: python3 contrib/devtools/flatpak-qml-manifest.py
+
+      - name: Install KDE SDK and Runtime
+        run: |
+          VERSION=$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "contrib/flatpak/$APP_ID.yml")
+          if [ -z "$VERSION" ]; then echo "::error::no runtime-version in the manifest"; exit 1; fi
+          sudo flatpak install -y --noninteractive flathub "org.kde.Platform//$VERSION" "org.kde.Sdk//$VERSION"
+
+      # The production workflow's builder cache, for the sources it holds: the
+      # variant's app id is another one, so the modules are built again. This
+      # job saves nothing.
+      - name: Restore flatpak-builder sources
+        uses: actions/cache/restore@v5
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-qml-${{ github.sha }}
+          restore-keys: flatpak-builder-
+
+      # In two runs, as in the production workflow, so that the warning check
+      # sees the tree's own build and not its dependencies'.
+      - name: Build Flatpak dependencies
+        run: |
+          flatpak-builder --force-clean --stop-at=gridcoin flatpak-build "contrib/flatpak/$APP_ID.yml"
+
+      - name: Build Flatpak
+        run: |
+          ./contrib/devtools/check-build-warnings.sh -- \
+            flatpak-builder --force-clean --repo=flatpak-repo flatpak-build "contrib/flatpak/$APP_ID.yml"
+
+      # The variant also ships the Widgets program, so a menu entry that still
+      # names it would open the Widgets wallet.
+      - name: Verify Menu Entry and Metainfo
+        run: |
+          share=${SHARE:-flatpak-build/files/share}
+          desktop="$share/applications/$APP_ID.desktop"
+          metainfo="$share/metainfo/$APP_ID.metainfo.xml"
+          fail() { echo "::error::$1"; exit 1; }
+          [ -f "$desktop" ] || fail "no $desktop"
+          [ -f "$metainfo" ] || fail "no $metainfo"
+          grep '^Exec=' "$desktop" || fail "no Exec line in $desktop"
+          if grep '^Exec=' "$desktop" | grep -vE '[="]gridcoinresearch-qml( |$)'; then fail "an Exec line does not start the QML program"; fi
+          grep -qx 'StartupWMClass=gridcoinresearch-qml' "$desktop" || fail "StartupWMClass is not the QML program's"
+          desktop-file-validate "$desktop" || fail "desktop-file-validate failed"
+          for line in "<id>$APP_ID</id>" "<launchable type=\"desktop-id\">$APP_ID.desktop</launchable>" "<binary>gridcoinresearch-qml</binary>"; do
+            grep -qF "$line" "$metainfo" || fail "the metainfo has no $line"
+          done
+          if [ -e "$share/metainfo/${APP_ID%.qml}.metainfo.xml" ]; then fail "the default metainfo is still there"; fi
+
+      - name: Create Flatpak Bundle
+        run: |
+          VERSION=$(sed -n 's/^[[:space:]]*VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not extract project version from CMakeLists.txt"
+            exit 1
+          fi
+          BUNDLE="gridcoin-qml-${VERSION}-x86_64.flatpak"
+          flatpak build-bundle flatpak-repo "$BUNDLE" "$APP_ID"
+          echo "FLATPAK_BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
+      # Starts the bundle as a user's installation does, on the KDE Platform
+      # and through its own command, and stops it through its own daemon.
+      - name: Smoke (the installed bundle)
+        timeout-minutes: 10
+        run: |
+          sudo flatpak install -y --noninteractive "./$FLATPAK_BUNDLE"
+          flatpak info --show-metadata "$APP_ID" | grep -x 'command=gridcoinresearch-qml'
+          export DD="$HOME/.var/app/$APP_ID/data/smoke"
+          mkdir -p "$DD"
+          LOG="$DD/regtest/debug.log"
+          dbus-run-session -- flatpak run --env=QT_QPA_PLATFORM=offscreen "$APP_ID" -regtest -datadir="$DD" -server -debug=qt 2> qml.stderr &
+          GUI=$!
+          loaded=no
+          for i in $(seq 1 180); do
+            if grep -q 'GUI loaded\.' "$LOG" 2>/dev/null; then loaded=yes; break; fi
+            if ! kill -0 "$GUI" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          rc=0
+          if [ "$loaded" = yes ]; then
+            dbus-run-session -- flatpak run --command=gridcoinresearchd "$APP_ID" -regtest -datadir="$DD" stop || rc=1
+            for i in $(seq 1 60); do
+              if ! kill -0 "$GUI" 2>/dev/null; then break; fi
+              sleep 1
+            done
+          else
+            echo "::error::the QML Flatpak did not start"
+            rc=1
+          fi
+          if kill -0 "$GUI" 2>/dev/null; then
+            echo "::error::the QML Flatpak is still running"
+            flatpak kill "$APP_ID" || true
+            rc=1
+          else
+            wrc=0
+            wait "$GUI" || wrc=$?
+            echo "exit status: $wrc"
+            if [ "$wrc" -ne 0 ]; then rc=1; fi
+          fi
+          grep 'GUI: ' "$LOG" 2>/dev/null || true
+          cat qml.stderr
+          exit "$rc"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: gridcoin-qml-flatpak-x86_64
+          path: ${{ env.FLATPAK_BUNDLE }}
           retention-days: 5
