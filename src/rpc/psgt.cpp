@@ -5,6 +5,7 @@
 #include <psgt.h>
 
 #include <chainparams.h>
+#include <gridcoin/contract/message.h>
 #include <key_io.h>
 #include <net_processing.h>
 #include <node/psgt_pool.h>
@@ -760,7 +761,11 @@ static const RPCHelpMan walletcreatefundedpsgt_help{
     "If the wallet is encrypted, it must be unlocked with walletpassphrase first (not for staking only), or the request must carry the passphrase (the client's -stdinelevate option).",
     {
         {"inputs", RPCArg::Type::ARR, RPCArg::Optional::NO,
-            "A JSON array of inputs (empty array allows auto-selection from wallet UTXOs).",
+            "A JSON array of inputs. When it is empty, the wallet selects the inputs; when it is not, the PSGT spends "
+            "exactly these inputs, in this order, and no others: each must be an unspent output this wallet can sign "
+            "for and spend now (a coin needs 3 confirmations unless this wallet sent it from its own coins and "
+            "-confchange is off, and a coin cannot be newer than the transaction), and together they must cover the "
+            "outputs and the fee.",
             {
                 {"input", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "",
                     {
@@ -811,6 +816,9 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
     CMutableTransaction mtx;
     mtx.nVersion = CTransaction::CURRENT_VERSION;
 
+    // The inputs the caller named. When there are any, the PSGT spends exactly these, in this order, and no others.
+    set<COutPoint> requested;
+
     for (unsigned int idx = 0; idx < inputs.size(); idx++)
     {
         const UniValue& input = inputs[idx];
@@ -822,7 +830,13 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
         if (nOutput < 0)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, vout must be positive");
 
-        mtx.vin.push_back(CTxIn(COutPoint(txid, nOutput)));
+        const COutPoint outpoint(txid, nOutput);
+
+        if (!requested.insert(outpoint).second)
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               strprintf("Invalid parameter, duplicated input: %s:%d", txid.GetHex(), nOutput));
+
+        mtx.vin.push_back(CTxIn(outpoint));
     }
 
     vector<string> addrList = outputs.getKeys();
@@ -861,15 +875,95 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
         }
     }
 
-    // Use CreateTransaction to fund it.
+    // With a selection, coin selection adds no other coin.
+    for (const CTxIn& txin : mtx.vin) {
+        coinControl.Select(txin.prevout);
+    }
+
+    // The transaction's time is set here, when it is constructed.
     CWalletTx wtxNew;
+
+    // The wallet's coins for the named inputs.
+    set<pair<const CWalletTx*, unsigned int>> coins;
+
+    if (!requested.empty())
+    {
+        // SelectCoins spends the selected coins that AvailableCoins returns and drops any other selected coin without
+        // a word, so refuse such an input here, by name.
+        vector<COutput> vCoins;
+        pwalletMain->AvailableCoins(vCoins, true, &coinControl, false);
+
+        set<COutPoint> available;
+        for (const COutput& out : vCoins)
+            available.insert(COutPoint(out.tx->GetHash(), out.i));
+
+        for (const CTxIn& txin : mtx.vin)
+        {
+            if (!available.count(txin.prevout))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
+                    "Invalid parameter, input not available to spend: %s:%u (not a spendable output of this wallet, "
+                    "watch-only, already spent, immature, below -mininput, or not yet trusted: a coin needs 3 "
+                    "confirmations unless this wallet sent it, every unconfirmed transaction it depends on is also "
+                    "this wallet's, and -confchange is off)",
+                    txin.prevout.hash.GetHex(), txin.prevout.n));
+        }
+
+        // Automatic selection skips a coin newer than the transaction, because consensus refuses such a spend. A
+        // selected coin is not checked there, so it is checked here.
+        for (const COutput& out : vCoins)
+        {
+            if (out.tx->nTime > wtxNew.nTime)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
+                    "Invalid parameter, input is newer than this transaction's time: %s:%d",
+                    out.tx->GetHash().GetHex(), out.i));
+
+            coins.emplace(out.tx, out.i);
+        }
+    }
+
+    // Use CreateTransaction to fund it.
     if (!pwalletMain->CreateTransaction(vecSend, wtxNew, reservekey,
                                          nFeeRequired, &coinControl))
     {
         throw JSONRPCError(RPC_WALLET_ERROR, "CreateTransaction failed");
     }
 
+    if (coins.size() > 1)
+    {
+        // CreateTransaction took the fee from the size it signed to in its own input order. The inputs are signed again
+        // below in the order requested, and a signature can then be longer, so the fee has to cover the largest size.
+        const optional<CAmount> largest_size_fee = GRC::RenewalMinimumFee(CMutableTransaction(wtxNew), *pwalletMain);
+
+        if (largest_size_fee && *largest_size_fee > nFeeRequired)
+        {
+            int change_pos = -1;
+
+            if (!pwalletMain->CreateTransaction(vecSend, coins, wtxNew, reservekey, nFeeRequired, change_pos, &coinControl,
+                                                /*change_back_to_input_address=*/false,
+                                                /*nEnforcedMinFee=*/largest_size_fee.value()))
+            {
+                throw JSONRPCError(RPC_WALLET_ERROR, "CreateTransaction failed");
+            }
+        }
+    }
+
     CMutableTransaction fundedTx(static_cast<const CTransaction&>(wtxNew));
+
+    if (!requested.empty())
+    {
+        // The checks above leave CreateTransaction no input to add or drop. The PSGT goes to other signers as it is
+        // built, so that is checked rather than assumed.
+        set<COutPoint> funded;
+        for (const CTxIn& txin : fundedTx.vin)
+            funded.insert(txin.prevout);
+
+        if (funded != requested || fundedTx.vin.size() != requested.size())
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "funded inputs differ from the requested inputs");
+
+        // CreateTransaction orders the inputs its own way; give them in the order requested. The scriptSigs are
+        // cleared below and each input is signed afterwards.
+        fundedTx.vin = mtx.vin;
+    }
 
     // Clear scriptSigs for unsigned PSGT.
     for (auto& vin : fundedTx.vin)
@@ -918,6 +1012,10 @@ UniValue walletcreatefundedpsgt(const UniValue& params)
     vector<unsigned char> data = SerializePSGT(psgt);
     result.pushKV("psgt", EncodeBase64(data.data(), data.size()));
     result.pushKV("fee", ValueFromAmount(nFeeRequired));
+
+    // The PSGT pays its change to the key reserved above, so keep that key out of the key pool: returned there, it
+    // would be handed out again, for other change or as a receiving address.
+    reservekey.KeepKey();
 
     return result;
 }
