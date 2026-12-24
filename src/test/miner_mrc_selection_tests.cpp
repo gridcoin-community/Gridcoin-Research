@@ -24,6 +24,7 @@
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "random.h"
+#include "serialize.h"
 #include "sync.h"
 #include "test/chain_setup.h"
 #include "test/state_guard.h"
@@ -31,6 +32,7 @@
 #include "txmempool.h"
 #include "uint256.h"
 #include "validation.h"
+#include "version.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -262,6 +264,14 @@ struct Offered
         m_reason = state.GetRejectReason();
     }
 };
+
+//! Puts the -mintxfee floor (nMinerMinTxFee) back when a case that sets it ends.
+struct MinTxFeeRestorer
+{
+    const CAmount m_saved{nMinerMinTxFee};
+
+    ~MinTxFeeRestorer() { nMinerMinTxFee = m_saved; }
+};
 } // anonymous namespace
 
 BOOST_AUTO_TEST_SUITE(miner_mrc_selection_tests, *boost::unit_test::fixture<grc_test::RegtestChainSetup>())
@@ -283,6 +293,33 @@ BOOST_AUTO_TEST_CASE(a_valid_mrc_in_the_pool_is_bound)
     BOOST_CHECK_EQUAL(assembled.m_mrc_map.size(), 1U);
     BOOST_CHECK(assembled.Binds(cpid, tx));
     BOOST_CHECK(assembled.Holds(tx));
+}
+
+// The miner ranks an MRC transaction by its fee plus the staker's part of the MRC fee, the fee less the
+// foundation's share. With the -mintxfee floor at that rate, rounded down to a whole Halford per kB, the miner
+// still takes the transaction. The transaction is at most 1000 bytes, so one Halford less in the staker's part
+// would put its rate below the floor.
+BOOST_AUTO_TEST_CASE(an_mrc_at_the_mintxfee_floor_with_the_staker_s_part_of_its_fee_is_bound)
+{
+    Researchers researchers;
+
+    CKey key;
+    key.MakeNewKey(false);
+
+    const GRC::Cpid cpid = researchers.Add(key);
+    const CTransaction tx = researchers.SendMRC(cpid, key, 0, COIN);
+
+    const unsigned int size = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+    BOOST_REQUIRE(size <= 1000);
+
+    // The transaction's fee of a coin, and the staker's part of the MRC fee: FEE, 4000, less the foundation's
+    // 4000 * 4 / 5 = 3200.
+    const CAmount total_fee = COIN + 4000 - 3200;
+
+    MinTxFeeRestorer restorer;
+    nMinerMinTxFee = total_fee * 1000 / size;
+
+    BOOST_CHECK(Assemble().Holds(tx));
 }
 
 // An MRC whose fee leaves the foundation no share is left in the pool, and takes no place from another.

@@ -17,7 +17,11 @@ coinstake carries an output for the request's research subsidy minus its fee to
 node1's beacon address, node1's wallet sees that output, and the block minted
 block subsidy plus the whole research subsidy (payout plus the fee split between
 staker and foundation). Before the request the same node's block carried no
-such output, which is what the comparison is against.
+such output, which is what the comparison is against. getblock's
+mrc_foundation_fees and mrc_staker_fees for that block, and getmrcinfo's
+mrc_total_foundation_fees and mrc_total_staker_fees for node1's CPID, give the
+fee split: the foundation's share is the request's fee times 4/5, truncated to
+whole Halfords, and the staker has the rest.
 
 With --v15 both nodes run the block version 15 rules from block 1. From block
 version 15 block validation also requires that a block's MRCs not include its
@@ -35,6 +39,7 @@ run.
 
 from decimal import Decimal
 
+from test_framework.messages import COIN
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
@@ -231,6 +236,20 @@ class MrcTest(GridcoinTestFramework):
         request_fee = abs(Decimal(str(node1.gettransaction(txid)["fee"])))
         assert_greater_than(request_fee, 0)
         assert_equal(Decimal(str(paid["mint"])), block_subsidy + research_subsidy + request_fee)
+
+        self.log.info("getblock and getmrcinfo give the fee split of the request")
+        # The foundation's share is the request's MRC fee (not the network fee
+        # of its transaction) times 4/5, truncated to whole Halfords; the
+        # staker has the rest.
+        fee_sat = int(fee * COIN)
+        foundation_fees = Decimal(fee_sat * 4 // 5) / COIN
+        staker_fees = Decimal(fee_sat - fee_sat * 4 // 5) / COIN
+        assert_equal(Decimal(str(paid["mrc_foundation_fees"])), foundation_fees)
+        assert_equal(Decimal(str(paid["mrc_staker_fees"])), staker_fees)
+        # With no CPID given, getmrcinfo reports on node1's own, its -forcecpid.
+        info = node1.getmrcinfo(False)
+        assert_equal(Decimal(str(info["mrc_total_foundation_fees"])), foundation_fees)
+        assert_equal(Decimal(str(info["mrc_total_staker_fees"])), staker_fees)
 
         self.log.info("node1's wallet sees the payout as a spendable output")
         # Coinstake outputs are mature at once under -regtest
