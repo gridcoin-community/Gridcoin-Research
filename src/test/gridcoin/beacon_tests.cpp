@@ -655,7 +655,7 @@ public:
 
             auto right = m_beacons_init.find(left.first);
 
-            if (right == m_beacons_reinit.end())
+            if (right == m_beacons_init.end())
             {
                 BOOST_TEST_CHECKPOINT("MISSING: beacon in reinit not found in init for cpid "
                                       << left.first.ToString());
