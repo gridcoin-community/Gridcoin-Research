@@ -39,6 +39,22 @@ Build-Depends:
  libqt6svg6-dev,
 # systemctl --version decides whether the autounlock units are built (debian/rules).
  systemd,
+# The QML front end (debian/rules.qml): its headers and tools, and the modules
+# its tests load.
+ qt6-declarative-dev <pkg.gridcoinresearch.qml>,
+ qt6-declarative-dev-tools <pkg.gridcoinresearch.qml>,
+ qml6-module-qtqml <pkg.gridcoinresearch.qml>,
+ qml6-module-qtqml-models <pkg.gridcoinresearch.qml>,
+ qml6-module-qtqml-workerscript <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick-controls <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick-layouts <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick-shapes <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick-templates <pkg.gridcoinresearch.qml>,
+ qml6-module-qtquick-window <pkg.gridcoinresearch.qml>,
+ qml6-module-qt-labs-platform <pkg.gridcoinresearch.qml>,
+ qml6-module-qt5compat-graphicaleffects <pkg.gridcoinresearch.qml>,
+ libqt6shadertools6 <pkg.gridcoinresearch.qml>,
  debhelper-compat (= 13)
 
 Homepage: https://gridcoin.us
@@ -66,6 +82,7 @@ Architecture: any
 Depends:
  ${shlibs:Depends},
  ${misc:Depends},
+ ${qml:Depends},
  qt6-qpa-plugins,
  qt6-svg-plugins | libqt6svg6
 Recommends:
