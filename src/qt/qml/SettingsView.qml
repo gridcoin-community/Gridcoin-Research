@@ -1024,7 +1024,7 @@ Rectangle{
                     id: minimiseToTrayCheckbox
                     objectName: "minimiseToTrayCheckbox"
                     text: qsTr("Minimise to tray instead of the taskbar")
-                    enabled: Settings.trayAvailable
+                    enabled: Settings.minimizeToTrayAvailable
                     checked: Settings.minimizeToTray
                     onToggled: Settings.minimizeToTray = checked
                     KeyNavigation.tab: minimiseOnCloseCheckbox

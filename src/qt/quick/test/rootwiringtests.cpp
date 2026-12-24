@@ -593,87 +593,160 @@ void QmlRootWiringTests::coreMessages()
     FifoAcrossModality();
 }
 
-void QmlRootWiringTests::closeQuitsOrHidesToTray()
+void QmlRootWiringTests::closeQuitsWithoutTray()
 {
-    const bool old_quit = qApp->quitOnLastWindowClosed();
-    qApp->setQuitOnLastWindowClosed(false);
-    qml_test::ScopeExit restore_quit([old_quit] { qApp->setQuitOnLastWindowClosed(old_quit); });
-
+    NoQuitOnLastWindow no_quit;
     std::atomic<int> disconnects{0};
+    qml_test::ForwardingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([] { return false; });
+    // Neither option may keep the window: nothing could bring it back.
+    shell.setWindowOptions(/*minimize_to_tray=*/true, /*minimize_on_close=*/true, /*confirm_on_close=*/false);
+    QVERIFY2(Start(fe), "the root did not load");
+    QQuickWindow* main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
 
-    // No tray: closing the main window quits, inside the event loop.
+    // The event loop's bound: a close that does not quit ends it with 2.
+    QTimer bound;
+    bound.setSingleShot(true);
+    bound.setInterval(qml_test::WAIT_BOUND);
+    QObject::connect(&bound, &QTimer::timeout, &bound, [] { QCoreApplication::exit(2); });
+    bound.start();
+    QMetaObject::invokeMethod(main, "close", Qt::QueuedConnection);
+    int rc = -1;
     {
-        qml_test::ForwardingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
-        fe.provider().shell().setTrayAvailableProbe([] { return false; });
+        qml_test::Watchdog dog("closeQuitsWithoutTray");
+        rc = qApp->exec();
+    }
+    bound.stop();
+    QCOMPARE(fe.quits, 1);
+    QVERIFY(fe.provider().shell().quitRequested());
+    QCOMPARE(rc, 0);
+}
+
+// Minimize-on-close minimizes the window, with minimize-to-tray it hides the
+// window at once, and a tray click brings the same window back, maximized.
+void QmlRootWiringTests::closeMinimizesThenHides()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::ForwardingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([] { return true; });
+    QVERIFY2(Start(fe), "the root did not load");
+    QPointer<QQuickWindow> main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
+    Maximize(main);
+    if (QTest::currentTestFailed()) return;
+    const auto comes_back = [&] {
+        ClickTray(fe);
+        return qml_test::PumpUntil([&] { return main && main->isVisible() && main->visibility() == QWindow::Maximized; }, qml_test::WAIT_BOUND);
+    };
+
+    shell.setWindowOptions(/*minimize_to_tray=*/false, /*minimize_on_close=*/true, /*confirm_on_close=*/false);
+    main->close();
+    QVERIFY(qml_test::PumpThrough(200ms));
+    QVERIFY2(main && main->isVisible() && main->visibility() == QWindow::Minimized,
+             "a close with minimize-on-close did not minimize the main window");
+    QCOMPARE(fe.quits, 0);
+    QVERIFY2(comes_back(), "the tray did not restore the minimized main window maximized");
+
+    shell.setWindowOptions(/*minimize_to_tray=*/true, /*minimize_on_close=*/true, /*confirm_on_close=*/false);
+    main->close();
+    QVERIFY2(!main->isVisible(), "a close with both minimize options did not hide the main window");
+    QVERIFY2(!(main->windowStates() & Qt::WindowMinimized), "the window was minimized before it was hidden");
+    QCOMPARE(fe.quits, 0);
+
+    // A core message shown while the main window is hidden leaves it hidden.
+    Notify(fe, "t5", "x", false);
+    QVERIFY2(qml_test::PumpUntil([&] {
+                 return Showing(fe, "t5") && QGuiApplication::focusWindow() == MessageWindow(fe);
+             }, qml_test::WAIT_BOUND),
+             "the core message was not shown and activated");
+    QVERIFY2(!main->isVisible(), "showing a core message brought the hidden main window back");
+
+    QVERIFY2(comes_back(), "the tray did not restore the hidden main window maximized");
+    QCOMPARE(RootWindow(fe, "mainWindow"), main.data());
+
+    // Once a quit was requested the tray restores nothing.
+    main->hide();
+    shell.setQuitRequested();
+    ClickTray(fe);
+    QVERIFY(qml_test::PumpThrough(200ms));
+    QVERIFY2(!main->isVisible(), "the tray restored the main window after a quit was requested");
+}
+
+// Minimizing hides the window only while a tray can bring it back.
+void QmlRootWiringTests::minimizeHidesOnlyWithTray()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    {
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        ShellAdapter& shell = fe.provider().shell();
+        shell.setMacCloseRule(false);
+        shell.setWindowOptions(/*minimize_to_tray=*/true, /*minimize_on_close=*/false, /*confirm_on_close=*/false);
+        bool tray = false;
+        shell.setTrayAvailableProbe([&tray] { return tray; });
         QVERIFY2(Start(fe), "the root did not load");
         QQuickWindow* main = RootWindow(fe, "mainWindow");
         QVERIFY(main);
 
-        // The event loop's bound: a close that does not quit ends it with 2.
-        QTimer bound;
-        bound.setSingleShot(true);
-        bound.setInterval(2000);
-        QObject::connect(&bound, &QTimer::timeout, &bound, [] { QCoreApplication::exit(2); });
-        bound.start();
-        QMetaObject::invokeMethod(main, "close", Qt::QueuedConnection);
-        int rc = -1;
-        {
-            qml_test::Watchdog dog("closeQuitsOrHidesToTray");
-            rc = qApp->exec();
-        }
-        bound.stop();
-        QCOMPARE(fe.quits, 1);
-        QVERIFY(fe.provider().shell().quitRequested());
-        QCOMPARE(rc, 0);
+        main->showMinimized();
+        QVERIFY(qml_test::PumpThrough(200ms));
+        QVERIFY2(main->isVisible() && main->visibility() == QWindow::Minimized, "the window was hidden with no tray");
+
+        // Qt 6.7 and later tell QML of a new visibility inside the call that
+        // makes it, Qt 6.4 to 6.6 from the event loop. So the signal is sent
+        // here as the later ones do, for a window that is minimized already.
+        const auto report_minimized = [main] {
+            return QMetaObject::invokeMethod(main, "visibilityChanged", Qt::DirectConnection,
+                                             Q_ARG(QWindow::Visibility, QWindow::Minimized));
+        };
+
+        // Restored between the signal and the hide: it stays.
+        tray = true;
+        QVERIFY(report_minimized());
+        main->showNormal();
+        QVERIFY(qml_test::PumpThrough(200ms));
+        QVERIFY2(main->isVisible(), "a window that was restored at once was hidden");
+
+        main->showMinimized();
+        QVERIFY2(qml_test::PumpUntil([&] { return !main->isVisible(); }, qml_test::WAIT_BOUND), "the minimized window was not hidden to the tray");
+
+        // The signal alone hides the window, but not before it returns.
+        tray = false;
+        main->showNormal();
+        main->showMinimized();
+        QVERIFY(qml_test::PumpThrough(200ms));
+        QVERIFY(main->isVisible() && main->visibility() == QWindow::Minimized);
+        tray = true;
+        QVERIFY(report_minimized());
+        QVERIFY2(main->isVisible(), "the window was hidden inside the signal");
+        QVERIFY2(qml_test::PumpUntil([&] { return !main->isVisible(); }, qml_test::WAIT_BOUND), "the signal did not hide the minimized window");
     }
 
-    // A tray and minimize-on-close: the close hides the window, and the tray
-    // brings the same window back.
+    // The -min start.
     {
-        qml_test::ForwardingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
         ShellAdapter& shell = fe.provider().shell();
-        QVERIFY2(Start(fe), "the root did not load");
-        QPointer<QQuickWindow> main = RootWindow(fe, "mainWindow");
-        QVERIFY(main);
-
+        shell.setMacCloseRule(false);
+        shell.setWindowOptions(/*minimize_to_tray=*/true, /*minimize_on_close=*/false, /*confirm_on_close=*/false);
         shell.setTrayAvailableProbe([] { return true; });
-        shell.setMinimizeOnClose(true);
-        QString error;
-        Evaluate(fe, QStringLiteral("mainWindow.showMaximized()"), error);
-        QVERIFY2(error.isEmpty(), qPrintable(error));
-        QVERIFY2(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Maximized; }, 2s),
-                 "the main window was not maximized");
-        main->close();
-        QVERIFY2(qml_test::PumpUntil([&] { return !main->isVisible(); }, 2s),
-                 "a close with a tray and minimize-on-close did not hide the main window");
-        QCOMPARE(fe.quits, 0);
-
-        // A core message shown while the main window is hidden leaves it hidden.
-        Notify(fe, "t5", "x", false);
-        QVERIFY2(qml_test::PumpUntil([&] {
-                     return Showing(fe, "t5") && QGuiApplication::focusWindow() == MessageWindow(fe);
-                 }, 2s),
-                 "the core message was not shown and activated");
-        QVERIFY2(!main->isVisible(), "showing a core message brought the hidden main window back");
-
-        Evaluate(fe, QStringLiteral("trayIcon.activated(SystemTrayIcon.Trigger)"), error);
-        QVERIFY2(error.isEmpty(), qPrintable(error));
-        QVERIFY2(qml_test::PumpUntil([&] {
-                     return main && main->isVisible() && main->visibility() == QWindow::Maximized;
-                 }, 2s),
-                 "the tray did not restore the main window maximized");
-        QCOMPARE(RootWindow(fe, "mainWindow"), main.data());
-
-        fe.showMain(false);
-        QCOMPARE(RootWindow(fe, "mainWindow"), main.data());
-
-        // Once a quit was requested the tray restores nothing.
-        main->hide();
-        shell.setQuitRequested();
-        Evaluate(fe, QStringLiteral("trayIcon.activated(SystemTrayIcon.Trigger)"), error);
-        QVERIFY2(error.isEmpty(), qPrintable(error));
-        qml_test::PumpFor(200ms);
-        QVERIFY2(!main->isVisible(), "the tray restored the main window after a quit was requested");
+        Construct(fe);
+        QVERIFY2(fe.rootObject(), "the root did not load");
+        fe.showMain(true);
+        QQuickWindow* main = RootWindow(fe, "mainWindow");
+        QVERIFY(main);
+        QVERIFY2(!main->isVisible(), "a -min start with minimize-to-tray showed the window");
+        QVERIFY2(!(main->windowStates() & Qt::WindowMinimized), "a -min start minimized the window it did not show");
+        QVERIFY(qml_test::PumpThrough(100ms));
+        QVERIFY2(!main->isVisible(), "a -min start with minimize-to-tray showed the window later");
+        ClickTray(fe);
+        QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible() && main->visibility() == QWindow::Windowed; }, qml_test::WAIT_BOUND),
+                 "a tray click did not show the window after a -min start");
     }
 }
 

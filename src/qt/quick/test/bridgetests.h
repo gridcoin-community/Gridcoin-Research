@@ -17,7 +17,10 @@ private Q_SLOTS:
     void splashParsesInitMessages();
     void splashMessageArrivesOnGuiThread();
     void showMainSetsShellShown();
-    void requestCloseDecidesQuitOrHide();
+    void requestCloseDecides_data();
+    void requestCloseDecides();
+    void macCloseRuleUnchanged();
+    void hidesWhenMinimizedDecides();
     void throwingHideMainStillClosesRunner();
     void nativeWindowIdIsAHiddenWindow();
     void destroyMainClosesRunner();

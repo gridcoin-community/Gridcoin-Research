@@ -59,6 +59,7 @@ private Q_SLOTS:
     void seedReadsCoalesce();
     void otherWriterUnitFollowed();
     void windowOptionsPushedOnApply();
+    void detachClearsWindowOptions();
     void sideStakesRefreshOnAttach();
     void sideStakesForwardsLayoutChange();
     void languageListFromResource();

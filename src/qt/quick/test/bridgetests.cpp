@@ -274,71 +274,101 @@ void QmlBridgeTests::showMainSetsShellShown()
              "shownChanged was not emitted after showMainRequested");
 }
 
-void QmlBridgeTests::requestCloseDecidesQuitOrHide()
+void QmlBridgeTests::requestCloseDecides_data()
+{
+    QTest::addColumn<bool>("minimize");
+    QTest::addColumn<bool>("to_tray");
+    QTest::addColumn<bool>("tray");
+    QTest::addColumn<bool>("quitting");
+    QTest::addColumn<QString>("outcome");
+    const QString quit = QStringLiteral("quit");
+    QTest::newRow("no option") << false << false << true << false << quit;
+    QTest::newRow("no option, no tray") << false << false << false << false << quit;
+    QTest::newRow("to the tray only when minimized") << false << true << true << false << quit;
+    QTest::newRow("minimize") << true << false << true << false << QStringLiteral("minimize");
+    QTest::newRow("minimize to the tray") << true << true << true << false << QStringLiteral("hide");
+    // Without a tray the option does nothing.
+    QTest::newRow("minimize, no tray") << true << true << false << false << quit;
+    QTest::newRow("quit requested") << true << true << true << true << QStringLiteral("close");
+}
+
+// What a close of the main window does for each set of options.
+void QmlBridgeTests::requestCloseDecides()
+{
+    QFETCH(bool, minimize);
+    QFETCH(bool, to_tray);
+    QFETCH(bool, tray);
+    QFETCH(bool, quitting);
+    QFETCH(QString, outcome);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([tray] { return tray; });
+    shell.setWindowOptions(to_tray, minimize, /*confirm_on_close=*/false);
+    if (quitting) shell.setQuitRequested();
+    QSignalSpy minimized(&shell, &ShellAdapter::minimizeRequested);
+    QSignalSpy hidden(&shell, &ShellAdapter::hideToTrayRequested);
+
+    const bool closes = shell.requestClose();
+
+    QCOMPARE(closes, outcome == QLatin1String("quit") || outcome == QLatin1String("close"));
+    QCOMPARE(fe.quits, outcome == QLatin1String("quit") ? 1 : 0);
+    QCOMPARE(minimized.count(), outcome == QLatin1String("minimize") ? 1 : 0);
+    QCOMPARE(hidden.count(), outcome == QLatin1String("hide") ? 1 : 0);
+}
+
+// macOS keeps its rule: the close hides to the tray, or quits.
+void QmlBridgeTests::macCloseRuleUnchanged()
 {
     std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(true);
+    bool tray = true;
+    shell.setTrayAvailableProbe([&tray] { return tray; });
+    shell.setWindowOptions(/*minimize_to_tray=*/false, /*minimize_on_close=*/true, /*confirm_on_close=*/true);
+    QSignalSpy minimized(&shell, &ShellAdapter::minimizeRequested);
+    QSignalSpy hidden(&shell, &ShellAdapter::hideToTrayRequested);
 
-    // Minimize-on-close off, tray available: the close quits.
-    {
+    QVERIFY(!shell.requestClose());
+    QCOMPARE(hidden.count(), 1);
+    QCOMPARE(fe.quits, 0);
+
+    tray = false;
+    QVERIFY(shell.requestClose());
+    QCOMPARE(fe.quits, 1);
+
+    QCOMPARE(hidden.count(), 1);
+    QCOMPARE(minimized.count(), 0);
+}
+
+// A minimized window is hidden only when every condition holds.
+void QmlBridgeTests::hidesWhenMinimizedDecides()
+{
+    enum Flipped { Nothing, Quit, Mac, Option, Tray };
+    for (const Flipped flipped : {Nothing, Quit, Mac, Option, Tray}) {
+        std::atomic<int> disconnects{0};
         qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
         ShellAdapter& shell = fe.provider().shell();
-        shell.setTrayAvailableProbe([] { return true; });
-        shell.setMinimizeOnClose(false);
-        QSignalSpy spy(&shell, &ShellAdapter::hideToTrayRequested);
-
-        const bool closes = shell.requestClose();
-
-        QVERIFY2(closes, "a close with minimize-on-close off did not go ahead");
-        QCOMPARE(fe.quits, 1);
-        QCOMPARE(spy.count(), 0);
+        if (flipped == Quit) shell.setQuitRequested();
+        shell.setMacCloseRule(flipped == Mac);
+        shell.setWindowOptions(/*minimize_to_tray=*/flipped != Option, /*minimize_on_close=*/false, /*confirm_on_close=*/false);
+        shell.setTrayAvailableProbe([flipped] { return flipped != Tray; });
+        QVERIFY2(shell.hidesWhenMinimized() == (flipped == Nothing), qPrintable(QString::number(flipped)));
     }
 
-    // Minimize-on-close on, tray available: the window hides to the tray.
-    {
-        qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
-        ShellAdapter& shell = fe.provider().shell();
-        shell.setTrayAvailableProbe([] { return true; });
-        shell.setMinimizeOnClose(true);
-        QSignalSpy spy(&shell, &ShellAdapter::hideToTrayRequested);
-
-        const bool closes = shell.requestClose();
-
-        QVERIFY2(!closes, "a close with a tray and minimize-on-close did not hide");
-        QCOMPARE(fe.quits, 0);
-        QCOMPARE(spy.count(), 1);
-    }
-
-    // Minimize-on-close on, no tray: a hidden window could not be restored, so
-    // the close quits.
-    {
-        qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
-        ShellAdapter& shell = fe.provider().shell();
-        shell.setTrayAvailableProbe([] { return false; });
-        shell.setMinimizeOnClose(true);
-        QSignalSpy spy(&shell, &ShellAdapter::hideToTrayRequested);
-
-        const bool closes = shell.requestClose();
-
-        QVERIFY2(closes, "a close with no tray did not go ahead");
-        QCOMPARE(fe.quits, 1);
-        QCOMPARE(spy.count(), 0);
-    }
-
-    // A quit already requested: the close goes ahead and asks for nothing more.
-    {
-        qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
-        ShellAdapter& shell = fe.provider().shell();
-        shell.setQuitRequested();
-        shell.setTrayAvailableProbe([] { return true; });
-        shell.setMinimizeOnClose(true);
-        QSignalSpy spy(&shell, &ShellAdapter::hideToTrayRequested);
-
-        const bool closes = shell.requestClose();
-
-        QVERIFY2(closes, "a close after a quit request did not go ahead");
-        QCOMPARE(fe.quits, 0);
-        QCOMPARE(spy.count(), 0);
-    }
+    // The close rule that no test has replaced is the platform's.
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setWindowOptions(/*minimize_to_tray=*/true, /*minimize_on_close=*/false, /*confirm_on_close=*/false);
+    shell.setTrayAvailableProbe([] { return true; });
+#ifdef Q_OS_MACOS
+    QVERIFY(!shell.hidesWhenMinimized());
+#else
+    QVERIFY(shell.hidesWhenMinimized());
+#endif
 }
 
 void QmlBridgeTests::throwingHideMainStillClosesRunner()

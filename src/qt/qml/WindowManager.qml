@@ -68,6 +68,9 @@ Item {
         function onHideToTrayRequested() {
             if (mainWindow) mainWindow.hide()
         }
+        function onMinimizeRequested() {
+            Shell.minimizeWindow()
+        }
         function onCoreMessage(caption, message, modal) {
             // The front end wrote a modal message to the log when it was
             // posted; a non-modal one is logged here, so each is logged once.
@@ -222,6 +225,8 @@ Item {
 
     function showMainWindowMinimized() {
         createMainWindow()
+        // Straight to the tray, never minimized: see ShellAdapter::requestClose().
+        if (Shell.hidesWhenMinimized()) return
         Shell.minimizeWindow()
         mainWindow.setVisible(true)
     }

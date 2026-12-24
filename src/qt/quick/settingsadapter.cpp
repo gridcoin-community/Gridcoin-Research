@@ -595,6 +595,15 @@ bool SettingsAdapter::trayAvailable() const
     return QSystemTrayIcon::isSystemTrayAvailable();
 }
 
+bool SettingsAdapter::minimizeToTrayAvailable() const
+{
+#ifdef Q_OS_MACOS
+    return false;
+#else
+    return trayAvailable();
+#endif
+}
+
 bool SettingsAdapter::updateCheckOptionAvailable() const
 {
     // OptionsDialog shows the box on mainnet only. Read with the seed: a call

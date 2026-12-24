@@ -11,6 +11,7 @@
 #include <QString>
 #include <QSystemTrayIcon>
 #include <QWindow>
+#include <QtGlobal>
 
 #include <qt/guiipcinfo.h>
 
@@ -59,10 +60,15 @@ public:
     //! can be held: it is then made when the hold ends.
     Q_INVOKABLE void requestQuit();
     //! QML calls it from the main window's close handler: true means the window
-    //! may close and the application quits, false that it was hidden to the tray
-    //! instead, or that the quit is held and is made later; a hidden window with
-    //! no tray could not be restored, so there is no hide without a tray.
+    //! may close and the application quits, as always once quitRequested is set.
+    //! False: with minimize-on-close and a tray the window was minimized, or
+    //! hidden if minimize-to-tray is on or on macOS; or the quit is held and is
+    //! made later.
     Q_INVOKABLE bool requestClose();
+    //! Whether a minimized main window belongs in the tray: minimize-to-tray is
+    //! on, there is a tray to bring it back from and quitRequested is false.
+    //! Never on macOS.
+    Q_INVOKABLE bool hidesWhenMinimized() const;
     //! Raises and activates the application's modal window, if one is open, and
     //! restores it first when it is minimized. Of several it is the one opened
     //! last, which blocks the others. A dialog open on top of that window, as
@@ -95,22 +101,19 @@ public:
 
     //! setShown, setStartMinimized and setQuitRequested emit their NOTIFY
     //! signal only when the value changes; setIpcInfo always emits;
-    //! setMinimizeOnClose, setTrayAvailableProbe, setUserQuit and
+    //! setWindowOptions, setTrayAvailableProbe, setMacCloseRule, setUserQuit and
     //! setWindowKeeper emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
     //! Sets quitRequested to true.
     void setQuitRequested();
-    //! Whether closing the main window hides it to the tray instead of quitting.
-    //! Sets only that option; see setWindowOptions().
-    void setMinimizeOnClose(bool minimize_on_close);
-    //! Stores the three window options. Only minimize-on-close is read today,
-    //! by requestClose(); the other two are kept for the window behaviour that
-    //! reads them.
+    //! Stores the three window options. Confirm-on-close is not read yet.
     void setWindowOptions(bool minimize_to_tray, bool minimize_on_close, bool confirm_on_close);
-    //! Replaces the live system-tray check that requestClose() makes (the
-    //! default); an empty function restores the default.
+    //! Replaces the live system-tray check (the default); an empty function
+    //! restores the default.
     void setTrayAvailableProbe(std::function<bool()> probe);
+    //! For tests: replaces the platform's own rule, macOS's or the others'.
+    void setMacCloseRule(bool mac) { m_mac_close_rule = mac; }
     //! Sets what a quit the user asks for calls; it returns whether the quit was
     //! made, and false when it is held. With none set, the default, or an empty
     //! function, the front end's requestQuit() is called and the quit counts as
@@ -139,6 +142,7 @@ signals:
     void showMainRequested(bool minimized);
     void hideMainRequested();
     void hideToTrayRequested();
+    void minimizeRequested();
 
 private:
     //! Asks for the user's quit; true when it was made.
@@ -152,6 +156,11 @@ private:
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
     bool m_confirm_on_close{false};
+#ifdef Q_OS_MACOS
+    bool m_mac_close_rule{true};
+#else
+    bool m_mac_close_rule{false};
+#endif
     //! Whether a system tray is available; see setTrayAvailableProbe().
     std::function<bool()> m_tray_available{&QSystemTrayIcon::isSystemTrayAvailable};
     std::function<bool()> m_user_quit; //!< See setUserQuit().

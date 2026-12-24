@@ -1920,6 +1920,32 @@ void QmlSettingsAdapterTests::windowOptionsPushedOnApply()
     }
 }
 
+// The detach clears every window option, so none of them keeps the window from
+// closing while the program ends.
+void QmlSettingsAdapterTests::detachClearsWindowOptions()
+{
+    qml_test::ModelHarness harness;
+    for (const OptionsModel::OptionID option : {OptionsModel::MinimizeToTray, OptionsModel::MinimizeOnClose}) {
+        harness.options.setData(harness.options.index(option), true, Qt::EditRole);
+    }
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([] { return true; });
+    {
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        fe.attachModels(harness.bundle());
+        QVERIFY(shell.hidesWhenMinimized());
+        QVERIFY(!shell.requestClose());
+        QCOMPARE(fe.quits, 0);
+    }
+
+    QVERIFY(!shell.hidesWhenMinimized());
+    QVERIFY(shell.requestClose());
+    QCOMPARE(fe.quits, 1);
+}
+
 void QmlSettingsAdapterTests::sideStakesRefreshOnAttach()
 {
     qml_test::ModelHarness harness;

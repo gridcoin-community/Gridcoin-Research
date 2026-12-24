@@ -49,10 +49,21 @@ bool ShellAdapter::requestClose()
 {
     if (m_quit_requested) return true;
     if (m_minimize_on_close && m_tray_available()) {
-        emit hideToTrayRequested();
+        if (m_mac_close_rule || m_minimize_to_tray) {
+            // Hidden without being minimized first: on X11 the window could
+            // then come back from the tray minimized.
+            emit hideToTrayRequested();
+        } else {
+            emit minimizeRequested();
+        }
         return false;
     }
     return userQuit();
+}
+
+bool ShellAdapter::hidesWhenMinimized() const
+{
+    return !m_quit_requested && !m_mac_close_rule && m_minimize_to_tray && m_tray_available();
 }
 
 bool ShellAdapter::raiseModalWindow()
@@ -109,11 +120,6 @@ void ShellAdapter::setQuitRequested()
     if (m_quit_requested) return;
     m_quit_requested = true;
     emit quitRequestedChanged();
-}
-
-void ShellAdapter::setMinimizeOnClose(bool minimize_on_close)
-{
-    m_minimize_on_close = minimize_on_close;
 }
 
 void ShellAdapter::setWindowOptions(bool minimize_to_tray, bool minimize_on_close, bool confirm_on_close)

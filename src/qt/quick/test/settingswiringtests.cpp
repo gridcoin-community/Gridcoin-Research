@@ -515,6 +515,12 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
         QVERIFY(SelectTab(view, "windowSettingsTabButton"));
         QObject* tray = Find(view, "minimiseToTrayCheckbox");
         QVERIFY(tray);
+        QCOMPARE(tray->property("enabled").toBool(), settings.minimizeToTrayAvailable());
+#ifdef Q_OS_MACOS
+        QVERIFY(!settings.minimizeToTrayAvailable());
+#else
+        QCOMPARE(settings.minimizeToTrayAvailable(), settings.trayAvailable());
+#endif
         QVERIFY(!harness.options.getMinimizeToTray());
         QVERIFY(Toggle(tray));
         before = settings.seedGeneration();

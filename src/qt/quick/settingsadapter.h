@@ -89,6 +89,7 @@ class SettingsAdapter : public QObject
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(QString appliedTheme READ appliedTheme NOTIFY appliedThemeChanged)
     Q_PROPERTY(bool trayAvailable READ trayAvailable NOTIFY loadedChanged)
+    Q_PROPERTY(bool minimizeToTrayAvailable READ minimizeToTrayAvailable NOTIFY loadedChanged)
     Q_PROPERTY(bool startupOptionsAvailable READ startupOptionsAvailable CONSTANT)
     Q_PROPERTY(bool updateCheckOptionAvailable READ updateCheckOptionAvailable NOTIFY loadedChanged)
     Q_PROPERTY(bool upnpAvailable READ upnpAvailable CONSTANT)
@@ -218,6 +219,7 @@ public:
     QString lastError() const { return m_last_error; }
     QString appliedTheme() const { return m_applied_theme; }
     bool trayAvailable() const;
+    bool minimizeToTrayAvailable() const;
     bool startupOptionsAvailable() const { return false; }
     bool updateCheckOptionAvailable() const;
     bool upnpAvailable() const;

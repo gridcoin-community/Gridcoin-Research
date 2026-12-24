@@ -313,7 +313,7 @@ void QmlFrontEnd::detachClient()
 {
     m_client = nullptr;
     m_window_keeper->setSettingsReady(false);
-    shell().setMinimizeOnClose(false);
+    shell().setWindowOptions(false, false, false);
     m_provider->settings().detach();
     m_provider->clientStatus().detach();
     m_provider->aboutInfo().detach();
