@@ -42,9 +42,8 @@ void AddQmlImportPaths(QQmlEngine& engine);
 //! created.
 [[nodiscard]] QStringList ProbeQmlComponent(const QByteArray& source);
 
-//! ProbeQmlComponent of a source that creates the two Qt5Compat effects the
-//! carried QML uses, ColorOverlay and DropShadow. An empty list means both can
-//! be created.
+//! ProbeQmlComponent of a source that creates the Qt5Compat effect the carried
+//! QML uses, DropShadow. An empty list means it can be created.
 [[nodiscard]] QStringList ProbeQmlEffects();
 
 #endif // BITCOIN_QT_QUICK_QMLENGINE_H

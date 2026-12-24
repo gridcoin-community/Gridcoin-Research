@@ -57,7 +57,7 @@ std::unique_ptr<GuiFrontEnd> MakeQmlFrontEnd()
                                  "(qrc:/qt/qml/Gridcoin/App/WindowManager.qml) did not compile; the errors below "
                                  "name the file or import that failed.")
                 : QStringLiteral("gridcoinresearch-qml: the QML front end could not create the "
-                                 "Qt5Compat.GraphicalEffects types it needs (ColorOverlay, DropShadow); the errors "
+                                 "Qt5Compat.GraphicalEffects type it needs (DropShadow); the errors "
                                  "below name what is missing. On Debian and Ubuntu the module is "
                                  "qml6-module-qt5compat-graphicaleffects (it needs libqt6shadertools6).");
             std::cerr << sentence.toStdString() << std::endl;

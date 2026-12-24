@@ -154,7 +154,7 @@ void QmlModuleTests::singletonIsProviderInstance()
 void QmlModuleTests::effectsProbeMatchesTheModule()
 {
     // The oracle is this test's own source, not the module's: it creates a
-    // ColorOverlay and a DropShadow directly.
+    // DropShadow directly.
     bool can_create = false;
     QString oracle_errors;
     {
@@ -164,7 +164,6 @@ void QmlModuleTests::effectsProbeMatchesTheModule()
         component.setData("import QtQuick\nimport Qt5Compat.GraphicalEffects\n"
                           "Item {\n"
                           "    Rectangle { id: oracleSource; width: 2; height: 2 }\n"
-                          "    ColorOverlay { source: oracleSource; color: \"blue\" }\n"
                           "    DropShadow { source: oracleSource }\n"
                           "}\n",
                           QUrl(QStringLiteral("qrc:/qmltest/effectsoracle.qml")));
@@ -177,7 +176,7 @@ void QmlModuleTests::effectsProbeMatchesTheModule()
 
     const QStringList probe = ProbeQmlEffects();
     QVERIFY2(probe.isEmpty() == can_create,
-             qPrintable(QStringLiteral("the effects probe and a direct ColorOverlay/DropShadow creation disagree: "
+             qPrintable(QStringLiteral("the effects probe and a direct DropShadow creation disagree: "
                                        "direct creation %1, probe %2: %3; direct errors: %4")
                             .arg(can_create ? QStringLiteral("succeeded") : QStringLiteral("failed"),
                                  probe.isEmpty() ? QStringLiteral("passed") : QStringLiteral("failed"),
@@ -186,11 +185,11 @@ void QmlModuleTests::effectsProbeMatchesTheModule()
         bool named = false;
         for (const QString& error : probe) {
             if (error.contains(QLatin1String("Qt5Compat.GraphicalEffects")) ||
-                error.contains(QLatin1String("ColorOverlay")) || error.contains(QLatin1String("DropShadow"))) {
+                error.contains(QLatin1String("DropShadow"))) {
                 named = true;
             }
         }
-        QVERIFY2(named, qPrintable(QStringLiteral("the probe's error names neither the module nor an effect type: ") +
+        QVERIFY2(named, qPrintable(QStringLiteral("the probe's error names neither the module nor the effect type: ") +
                                    probe.join(QLatin1Char(' '))));
     }
 }

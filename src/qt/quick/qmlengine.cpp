@@ -17,17 +17,16 @@
 
 namespace {
 
-//! The effects probe's source uses both types instead of only importing the
-//! module. A bare import or a qmldir check passes where neither type can be
-//! used: ColorOverlay and DropShadow are QML files that import the module's
-//! private part, whose plugin needs Qt Shader Tools, and that import is
-//! resolved only when a component using one of the types is compiled.
+//! The effects probe's source uses the type instead of only importing the
+//! module. A bare import or a qmldir check passes where the type cannot be
+//! used: DropShadow is a QML file that imports the module's private part, whose
+//! plugin needs Qt Shader Tools, and that import is resolved only when a
+//! component using the type is compiled.
 const char* const EFFECTS_PROBE_SOURCE =
     "import QtQuick\n"
     "import Qt5Compat.GraphicalEffects\n"
     "Item {\n"
     "    Rectangle { id: probeSource; width: 1; height: 1 }\n"
-    "    ColorOverlay { source: probeSource; color: \"red\" }\n"
     "    DropShadow { source: probeSource }\n"
     "}\n";
 

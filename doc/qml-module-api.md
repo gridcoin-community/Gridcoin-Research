@@ -30,7 +30,7 @@ names later changes will add.
   own (`install_deps` installs it there). Five carried files import
   `QtQml`, among them the root `WindowManager.qml` that `gridcoinresearch-qml` loads, the theme
   and the clock, so the executable and `test_gridcoin-qml` (which loads them) need
-  `qml6-module-qtqml-models`. Three carried files import `Qt5Compat.GraphicalEffects`
+  `qml6-module-qtqml-models`. Two carried files import `Qt5Compat.GraphicalEffects`
   (section 8), whose types do not load without Qt Shader Tools.
 - `install_dependencies.sh` with `ENABLE_QML=true` installs the Qt5Compat GraphicalEffects
   module only on Debian, Ubuntu, Linux Mint and macOS (Homebrew's `qt5compat`, which brings
@@ -299,9 +299,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   GraphicalEffects module (section 1). Without it `gridcoinresearch-qml` stops at start with
   a message naming the module (section 1). A root that compiles but cannot be created ends
   the GUI with a "could not start" message box and EXIT_FAILURE, and the GUI log (debug.log,
-  or debug_gui.log under `-multiprocess`) holds the QML errors. Three files import the
-  module: `ColorizableImage.qml`
-  tints the tab menu's icons with its `ColorOverlay`, and `InfoPopup.qml` and
-  `MMPControls/GroupBox.qml` draw their shadows with `DropShadow`. Under Qt Quick's software
-  adaptation the tinted icons and the shadows draw nothing.
+  or debug_gui.log under `-multiprocess`) holds the QML errors. Two files import the
+  module: `InfoPopup.qml` and
+  `MMPControls/GroupBox.qml` draw their shadows with its `DropShadow`. Under Qt Quick's software
+  adaptation the shadows draw nothing. `ColorizableImage.qml` tints the tab menu's icons with
+  `ColorImage` from `QtQuick.Controls.impl`, which needs no GPU; that module is Qt's own and may
+  change between Qt versions.
 - The translation scan skips the carried tree for now.
