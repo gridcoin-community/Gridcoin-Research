@@ -19,6 +19,7 @@ class SettingsAdapter;
 class ShellAdapter;
 class SplashAdapter;
 class VotingSummary;
+class WalletBackup;
 class WalletOpGate;
 class WalletPromptLatch;
 class WalletSummary;
@@ -57,6 +58,7 @@ public:
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
     SecurityAdapter& security();
+    WalletBackup& walletBackup();
     int marker() const;
 
 private:
@@ -75,6 +77,7 @@ private:
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;
     std::unique_ptr<SecurityAdapter> m_security;
+    std::unique_ptr<WalletBackup> m_wallet_backup;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H

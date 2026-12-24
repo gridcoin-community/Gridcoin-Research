@@ -46,10 +46,10 @@ struct ModelBundle
     interfaces::VotingManager& voting_manager;
     interfaces::PSGTPoolContext* psgt;
     //! The wallet interface WalletModel reads. Shared, so that a passphrase
-    //! check still running on the modal GuiIpcWorker when the front end detaches
-    //! keeps the wallet it uses. Once the models are detached nothing else in
-    //! the front end may own it: in the split build a proxy that is still alive
-    //! when the connection is destroyed would hang the quit.
+    //! check or a wallet backup still running on the modal GuiIpcWorker when the
+    //! front end detaches keeps the wallet it uses. Once the models are detached
+    //! nothing else in the front end may own it: in the split build a proxy that
+    //! is still alive when the connection is destroyed would hang the quit.
     std::shared_ptr<interfaces::Wallet> wallet_interface;
 };
 

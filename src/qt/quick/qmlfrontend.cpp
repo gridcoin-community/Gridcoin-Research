@@ -18,10 +18,12 @@
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 #include <qt/quick/votingsummary.h>
+#include <qt/quick/walletbackup.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/quick/walletsummary.h>
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlEngine>
 #include <QWindow>
@@ -194,6 +196,10 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
     m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
                                   m_callbacks.is_disconnect);
+    // Flatpak puts that file into every sandbox it makes.
+    m_provider->walletBackup().attach(models.client.node(), models.wallet_interface, *m_runner,
+                                      m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
+                                      /*folder_only=*/QFileInfo::exists(QStringLiteral("/.flatpak-info")));
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.
     if (m_bridge) {
@@ -309,10 +315,11 @@ void QmlFrontEnd::detachWallet()
     m_provider->recentTransactions().detach();
     // After the drain, so that no serial call uses the wallet. The gate and the
     // security adapter each cancel a passphrase check, or a change, still
-    // running, and do not wait for it.
+    // running, and do not wait for it; nor is a backup's copy waited for.
     m_provider->walletOps().detach();
     m_provider->sendAdapter().detach();
     m_provider->security().detach();
+    m_provider->walletBackup().detach();
 }
 
 void QmlFrontEnd::detachMRC()

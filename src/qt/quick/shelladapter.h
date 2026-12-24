@@ -63,8 +63,10 @@ public:
     Q_INVOKABLE bool requestClose();
     //! Raises and activates the application's modal window, if one is open, and
     //! restores it first when it is minimized. Of several it is the one opened
-    //! last, which blocks the others. False when none is open: the caller then
-    //! activates its own window.
+    //! last, which blocks the others. A dialog open on top of that window, as
+    //! Qt's own folder dialog, is raised after it and activated in its place: it
+    //! is not modal itself, and the window under it takes no input. False when
+    //! no modal window is open: the caller then activates its own window.
     Q_INVOKABLE bool raiseModalWindow();
 
     int marker() const { return m_marker; }

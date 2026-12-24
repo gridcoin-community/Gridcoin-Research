@@ -1814,8 +1814,9 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // dereferencing null below (assert alone compiles out under
                 // NDEBUG).
                 //
-                // Shared with the front end, whose passphrase checks run on the
-                // modal worker and may still be running when it detaches.
+                // Shared with the front end, whose passphrase checks and wallet
+                // backup run on the modal worker and may still be running when it
+                // detaches.
                 std::shared_ptr<interfaces::Wallet> wallet = interface_init->makeWallet();
                 if (!wallet) {
                     // Throw rather than return: the enclosing catch funnels
@@ -1912,7 +1913,7 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
 
                 // Declared before frontend_detach_guard, so it runs after the
                 // detach on every path out of this block, and before Shutdown()
-                // below destroys the wallet a check may still be using.
+                // below destroys the wallet a check or a backup may still be using.
                 const ModalWorkerDrainGuard modal_worker_drain_guard{
                     GuiIpcWorker::Current(GuiIpcWorker::Role::Modal), /*armed=*/!multiprocess};
 

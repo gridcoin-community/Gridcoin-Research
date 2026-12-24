@@ -64,7 +64,13 @@ bool ShellAdapter::raiseModalWindow()
         window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
     }
     window->raise();
-    window->requestActivate();
+    QWindow* top = window;
+    for (QWindow* const dialog : QGuiApplication::topLevelWindows()) {
+        if (dialog->transientParent() != window || !dialog->isVisible() || dialog->type() != Qt::Dialog) continue;
+        dialog->raise();
+        top = dialog;
+    }
+    top->requestActivate();
     return true;
 }
 

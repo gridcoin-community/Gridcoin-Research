@@ -15,6 +15,7 @@
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 #include <qt/quick/votingsummary.h>
+#include <qt/quick/walletbackup.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/quick/walletpromptlatch.h>
 #include <qt/quick/walletsummary.h>
@@ -50,6 +51,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
+    m_wallet_backup = std::make_unique<WalletBackup>(m_marker, *m_shell, *m_wallet_ops);
 }
 
 QmlProvider::~QmlProvider()
@@ -135,6 +137,11 @@ SettingsAdapter& QmlProvider::settings()
 SecurityAdapter& QmlProvider::security()
 {
     return *m_security;
+}
+
+WalletBackup& QmlProvider::walletBackup()
+{
+    return *m_wallet_backup;
 }
 
 int QmlProvider::marker() const
