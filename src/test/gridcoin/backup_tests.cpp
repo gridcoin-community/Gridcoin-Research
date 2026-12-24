@@ -753,4 +753,27 @@ BOOST_AUTO_TEST_CASE(one_retention_setting_alone_decides)
     BOOST_CHECK_EQUAL(removed_with({{"walletbackupretainnumfiles", "7"}, {"walletbackupretainnumdays", "-1"}}), 2U);
 }
 
+// The maintainbackups RPC prunes the settings backups too, as backupwallet does.
+BOOST_AUTO_TEST_CASE(maintainbackups_prunes_settings_backups)
+{
+    const BackupDir dir;
+    grc_test::ForcedArgGuard retention_arg("maintainbackupretention", "1");
+    grc_test::ForcedArgGuard backupdir_arg("backupdir", dir.m_path.string());
+    CWallet wallet;
+    grc_test::SwapMainWallet swap{&wallet};
+
+    const std::vector<std::string> names = NineBackups(dir.m_path, "gridcoinsettings.json", 60);
+
+    UniValue params(UniValue::VARR);
+    params.push_back(7);
+    params.push_back(30);
+    const UniValue result = tableRPC.execute("maintainbackups", params);
+
+    BOOST_CHECK_EQUAL(result["Number of files removed"].get_int(), 2);
+    BOOST_REQUIRE_EQUAL(result["Files removed"].size(), 2U);
+    BOOST_CHECK_EQUAL(result["Files removed"][0].get_str(), names[7]);
+    BOOST_CHECK_EQUAL(result["Files removed"][1].get_str(), names[8]);
+    BOOST_CHECK_EQUAL(NamesIn(dir.m_path).size(), 7U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
