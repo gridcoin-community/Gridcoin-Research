@@ -322,19 +322,28 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `ipcNodeIdentity` | property | The node's raw identity token; empty means unavailable. |
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
 | `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
-| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the message about how that ended is closed, or, while a change runs, when the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
-| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; and the About window after opening its version window. |
+| `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits, false when the close is refused. Once `quitRequested` is true it always returns true. Before that, with minimise-on-close on and a system tray, it emits `minimizeRequested` and returns false; with minimise-to-tray on too, and on macOS, it emits `hideToTrayRequested` instead. In every other case it is a `requestExit()`. Without a tray there is no minimise and no hide. |
+| `requestExit()` | invokable | The tray's Quit, and a close that neither minimises nor hides. With confirm-on-close on it emits `exitConfirmationRequested` and returns false; a further call while the question is open emits it again. It asks nothing on macOS, or when the program is going to end anyway: `quitRequested` is true, a held quit waits, or closing an open notice ends it (section 6). When it asks nothing it makes the user's quit, as `requestQuit()`: true when the quit was made or had been requested before, false when it is held. |
+| `answerExitConfirmation(yes)` | invokable | Answers the open question and emits `exitConfirmationClosed`. Yes makes the user's quit, which can still be held. Ignored while no question is open. |
+| `hidesWhenMinimized()` | invokable | True when a minimised main window belongs in the tray: minimise-to-tray is on, there is a tray and `quitRequested` is false. The main window then hides itself when it is minimised, and a `-min` start does not show it. Always false on macOS. |
+| `prepareWindow(window)` | invokable | Gives the main window its saved position, size and maximised state, before it is first shown, and starts to follow it. The front end stores them in `hideMain()`, the first step of the detach, under the settings key `QmlMainWindowGeometry` of the node's group; on Wayland without the position, which a program does not learn there. Without models attached nothing is read or stored. |
+| `minimizeWindow()`, `restoreWindow()` | invokables | Minimise the prepared window, or show it un-minimised. It comes back in its place, and a maximised window maximised, also when it was hidden; on Wayland the compositor chooses the place. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message, the exit question or the About window, for a further exit while the question is open, and when the last core message or the question is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; and the About window after opening its version window. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
 | `showMainRequested(minimized)` | signal | The root should show its main window. |
 | `hideMainRequested()` | signal | The first step of the detach: the root hides every window it shows, not only the main window. Qt's quit closes none of them, and the GUI thread pumps no events for the rest of the teardown. `QmlFrontEnd::hideMain()` then hides any top-level window still visible. |
-| `hideToTrayRequested()` | signal | Emitted by `requestClose()` when it hides to the tray. |
+| `minimizeRequested()` | signal | Emitted by `requestClose()`: the root minimises the main window. |
+| `hideToTrayRequested()` | signal | Emitted by `requestClose()`: the root hides the main window, which is not minimised first, because on X11 it could then come back minimised. |
+| `exitConfirmationRequested()` | signal | The root should ask whether to exit, in a `ConfirmExitWindow`, or raise the question that is open. If the window cannot be created it answers Yes, since nobody could answer the question. |
+| `exitConfirmationClosed()` | signal | The question was answered, or `quitRequested` became true, or a held quit or an open notice is going to end the program: the root destroys its window. |
 
 On the C++ side, `ShellAdapter::setWindowOptions(minimizeToTray, minimizeOnClose,
 confirmOnClose)` stores the three window options; `Settings` calls it at attach and after
-each Apply. Only minimise-on-close is read today, by `requestClose()`.
+each Apply, and the detach clears them. `requestClose()` reads the two minimise
+options, `requestExit()` confirm-on-close and `hidesWhenMinimized()` minimise-to-tray.
 
 ### `Settings` (singleton)
 
@@ -366,7 +375,7 @@ previous seed. A value that `apply()` stored is its property's seed at once.
 | `restartRequired` | property, bool | A proxy or language change was saved; it takes effect after a restart. |
 | `lastError` | property, string | The first refusal of the last Apply, or why it submitted nothing: a value that fails its check, a cancelled passphrase prompt, or another wallet operation under way. |
 | `appliedTheme` | property, string | The stored theme, set at attach and when the stored theme changes; the root's `MMPTheme` follows it. Empty before the first attach. |
-| `trayAvailable`, `startupOptionsAvailable`, `updateCheckOptionAvailable`, `upnpAvailable`, `confirmOnCloseAvailable`, `configFileAvailable` | properties, bool | Whether each control applies here: a system tray; the login item (always false in this front end); mainnet, read with the seed and false before it; UPnP compiled in; not macOS; the core has told its config file path. |
+| `trayAvailable`, `minimizeToTrayAvailable`, `startupOptionsAvailable`, `updateCheckOptionAvailable`, `upnpAvailable`, `confirmOnCloseAvailable`, `configFileAvailable` | properties, bool | Whether each control applies here: a system tray; the same, but never on macOS; the login item (always false in this front end); mainnet, read with the seed and false before it; UPnP compiled in; not macOS; the core has told its config file path. |
 | `languages`, `displayUnits` | properties, constant | Lists of `{value, text}`: the default and each translation the resources hold, as `OptionsDialog` lists them; the display units. |
 | `sideStakes` | property, constant | The sidestake list model, below. |
 | `apply()` | invokable | Checks every staged value; when a check fails it submits nothing, sets `lastError` and returns false. Otherwise it submits each staged value that differs from its seed through `OptionsModel::setData`, in the options model's order: a row the model refuses keeps its text in `lastError`, the rest are still submitted, and the call returns false. Then it drops the staged values and reads the seed again. A Save that changes UPnP, the proxy or side staking first asks `WalletOps`, which asks for the passphrase if the wallet needs one; a cancel submits nothing and keeps the staged values. It returns true: saved, or started; `saving` tells when it has ended, `lastError` how. While another wallet operation runs, such a Save submits nothing and returns false with a text; while `saving`, every call returns false. Lane: none (the GUI thread), but for the gate's own wallet calls (section 6). |
@@ -660,7 +669,7 @@ The prompts' phases. A `Security` prompt is `Reading` while its lock-state read 
 Quits that wait. Some endings must be read before the application goes: which passphrase opens the wallet, and which old backups still hold unencrypted keys. `SecurityAdapter` knows whether one of them holds a quit, and `QmlFrontEnd` remembers the quit. When the notice of a passphrase change is closed and nothing else holds the quit, `QmlFrontEnd` makes it, once. Closing the notice of an encryption that succeeded, or of a change that lost the connection, quits whether or not a quit was remembered; after an encryption that threw, the remembered quit is dropped, and the runner's policy, which gets the error then, ends the application.
 
 - The core's stop (`requestQuitForCoreStop`) waits only under `-multiprocess`: while a change runs, from an encryption that succeeded or threw until its notice is closed, and while a change's notice is open. A change that was refused, and whose window waits for another answer, finishes as `NotChanged` then. While the quit waits, `ClientModel::stopPolling()` has stopped the poll of the core, and `NetworkAdapter::stopPolling()` the peer table's refresh and the traffic sampler. In one process the core's stop is the application's, and is never held.
-- The user's quit (`Shell.requestQuit()`, `Shell.requestClose()`, `Qt.quit()`) waits in both builds: while a change runs, which it also cancels, and between an encryption and its notice. While it waits for a change, the passphrase window says so, and "Close now" (`quitNow()`) quits. A user's quit while a notice is open is made at once, since the user has the message in front of them.
+- The user's quit (`Shell.requestQuit()`, `Shell.requestClose()`, `Shell.requestExit()`, `Qt.quit()`) waits in both builds: while a change runs, which it also cancels, and between an encryption and its notice. While it waits for a change, the passphrase window says so, and "Close now" (`quitNow()`) quits. A user's quit while a notice is open is made at once, since the user has the message in front of them.
 - `QmlFrontEnd::requestQuit()`, unlike `Shell.requestQuit()`, is never held: a termination signal, a session end and, on macOS, the quits that Qt cannot tell from a logout (Cmd+Q, the application menu's and the Dock's Quit) go there or straight to the application.
 - A notice that cannot be shown is acknowledged at once, so nothing is held for a window that never opened.
 
@@ -727,8 +736,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
   (`UnlockDialog.qml`) and the new
-  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
-  `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
+  `BuildMismatchBanner.qml`, `ConfirmExitWindow.qml`, `VersionInfoWindow.qml`,
+  `WalletPromptDialog.qml`, `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) and the debug window
   (`DebugConsoleWindow.qml`) bind
@@ -745,7 +754,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `WindowManager.qml`, `SecurityHost.qml` or `BackupHost.qml` assigns to a `.visible` or `.visibility` property,
   as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
-  change that writes a window's state from another file follows the same rule.
+  change that writes a window's state from another file follows the same rule. The root
+  minimises and restores the main window through `Shell.minimizeWindow()` and
+  `Shell.restoreWindow()`: `show()`, `showNormal()` and `showMinimized()` would forget that
+  it is maximised.
 - Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
   accepted URI too. It then raises an open core message, the wallet's notices and, last, the
   application's modal window, and requests activation only for the window it raised last: X11
@@ -765,6 +777,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   theirs themselves.
 - A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
   URIs only once the main window exists.
+- The exit question is stacked by the same rule. When it closes, the modal window it covered is
+  raised again, unless `quitRequested` is true.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
   GraphicalEffects module (section 1). Without it `gridcoinresearch-qml` stops at start with
   a message naming the module (section 1). A root that compiles but cannot be created ends
