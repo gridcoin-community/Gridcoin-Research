@@ -55,6 +55,16 @@ UNITDIR := debian/tmp/usr/lib/systemd/system
 %:
 	dh $@ --buildsystem=cmake
 
+# DEB_BUILD_OPTIONS=qml adds the QML front end to the GUI package. Its build
+# packages carry a build profile, so such a build names both:
+# DEB_BUILD_OPTIONS=qml dpkg-buildpackage -Ppkg.gridcoinresearch.qml
+ifneq (,$(filter qml,$(DEB_BUILD_OPTIONS)))
+include debian/rules.qml
+endif
+
+override_dh_gencontrol:
+	dh_gencontrol -- -Vqml:Depends="$(QML_RUNTIME_DEPENDS)"
+
 # Install the upstream CHANGELOG.md as changelog.gz.
 override_dh_installchangelogs:
 	dh_installchangelogs CHANGELOG.md
@@ -74,7 +84,8 @@ override_dh_auto_configure:
 		-DGRC_UNIT_NETWORK=main \
 		-DINSTALL_SYSTEMD_AUTOUNLOCK=$(AUTOUNLOCK) \
 		-DGRC_UNIT_PRIVATE_PIDS=$(PRIVATE_PIDS) \
-		$(CMAKE_ARCH_FLAGS)
+		$(CMAKE_ARCH_FLAGS) \
+		$(CMAKE_QML_FLAGS)
 
 ifeq ($(DEB_HOST_ARCH),armhf)
 override_dh_auto_test:
