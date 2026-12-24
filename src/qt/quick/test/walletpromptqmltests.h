@@ -30,6 +30,7 @@ private Q_SLOTS:
     void unlockDialogBinds();
     void unlockDialogCloseCancels();
     void unlockDialogWaitsForACancelledAnswer();
+    void unlockDialogLabelsAreTheWidgetsOnes();
     void promptsAnswerEveryClose();
     void resultPromptOpenRule();
     void sendViewBinds();

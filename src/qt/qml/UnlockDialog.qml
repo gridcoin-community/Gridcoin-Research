@@ -6,7 +6,7 @@ import Gridcoin.Qml
 Dialog {
     id: unlockDialog
     objectName: "unlockDialog"
-    title: qsTr("Unlock Wallet")
+    title: qsTranslate("AskPassphraseDialog", "Unlock wallet")
     modal: true
     // While an answer runs, Escape cancels it (see cancel()) and the dialog
     // stays open until the answer has ended.
@@ -25,6 +25,12 @@ Dialog {
     property bool cancelling: false
     // The request was accepted or finished, so closing does not cancel it.
     property bool settled: false
+
+    // The OK and Cancel labels reuse OptionsDialog's "&OK" and "&Cancel", as
+    // WalletPromptDialog's do, and lose their mnemonic marker the same way.
+    function mnemonicFree(s) {
+        return s.replace(/\s*\(&([^&])\)/g, "").replace(/&(&?)/g, "$1")
+    }
 
     // Sends the passphrase and empties the field at once: no passphrase is
     // kept in QML.
@@ -149,7 +155,8 @@ Dialog {
 
             Text {
                 id: passphraseLabel
-                text: qsTr("Enter passphrase")
+                objectName: "unlockPassphraseLabel"
+                text: qsTranslate("AskPassphraseDialog", "Enter passphrase")
                 color: MMPTheme.textColor
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -179,7 +186,7 @@ Dialog {
             objectName: "unlockStatus"
             width: parent.width - 20
             visible: unlockDialog.answering
-            text: unlockDialog.cancelling ? qsTr("Cancelling...") : qsTr("Checking the passphrase...")
+            text: unlockDialog.cancelling ? qsTranslate("AskPassphraseDialog", "Cancelling...") : qsTranslate("AskPassphraseDialog", "Checking the passphrase...")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: MMPTheme.textColor
@@ -193,13 +200,13 @@ Dialog {
         Keys.onEscapePressed: unlockDialog.cancel()
         Button {
             objectName: "unlockOk"
-            text: qsTr("OK")
+            text: unlockDialog.mnemonicFree(qsTranslate("OptionsDialog", "&OK"))
             enabled: !unlockDialog.answering
             onClicked: unlockDialog.submit()
         }
         Button {
             objectName: "unlockCancel"
-            text: qsTr("Cancel")
+            text: unlockDialog.mnemonicFree(qsTranslate("OptionsDialog", "&Cancel"))
             enabled: !unlockDialog.cancelling
             onClicked: unlockDialog.cancel()
         }

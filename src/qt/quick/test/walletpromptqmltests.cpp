@@ -788,6 +788,78 @@ void QmlWalletPromptTests::unlockDialogWaitsForACancelledAnswer()
     }
 }
 
+// The dialog's own labels are looked up in the contexts of their Widgets twins,
+// so they have the translations those have. All six are read before the test
+// fails, and each that differs is named.
+void QmlWalletPromptTests::unlockDialogLabelsAreTheWidgetsOnes()
+{
+    qml_test::Watchdog watchdog("QmlWalletPromptTests::unlockDialogLabelsAreTheWidgetsOnes");
+    NoQuitOnLastWindow no_quit;
+    struct Expected {
+        QString title;
+        QString passphrase;
+        QString checking;
+        QString cancelling;
+        QString ok;
+        QString cancel;
+    };
+
+    // Opens a dialog that no request has named yet, with `translator` installed.
+    const auto check = [](QTranslator& translator, const Expected& expected) {
+        QCoreApplication::installTranslator(&translator);
+        qml_test::ScopeExit remove_translator([&translator] { QCoreApplication::removeTranslator(&translator); });
+        UnlockHarness h;
+        QQmlEngine engine;
+        QString errors;
+        std::unique_ptr<QObject> window =
+            LoadWrapper(engine, QStringLiteral("unlockwrapper"), "    UnlockDialog { }", errors);
+        QVERIFY2(window, qPrintable(errors));
+        QQuickWindow* quick_window = qobject_cast<QQuickWindow*>(window.get());
+        QVERIFY(quick_window);
+        QVERIFY(qml_test::PumpUntil([&] { return quick_window->isExposed(); }, 2s));
+        QObject* dialog = Child(window.get(), "unlockDialog");
+        QVERIFY(dialog);
+        QVERIFY(OpenPopup(dialog));
+        QVERIFY(qml_test::PumpUntil([&] { return Visible(dialog); }, 2s));
+
+        QStringList wrong;
+        const auto compare = [&wrong](const char* label, const QString& actual, const QString& wanted) {
+            if (actual == wanted) return;
+            wrong << QStringLiteral("%1 reads \"%2\", not \"%3\"").arg(QString::fromLatin1(label), actual, wanted);
+        };
+        const auto text = [dialog](const char* name) {
+            QObject* item = Child(dialog, name);
+            return item ? Text(item) : QStringLiteral("(no such item)");
+        };
+        compare("the title", dialog->property("title").toString(), expected.title);
+        compare("the passphrase label", text("unlockPassphraseLabel"), expected.passphrase);
+        compare("the status of a check", text("unlockStatus"), expected.checking);
+        QVERIFY(dialog->setProperty("cancelling", true));
+        compare("the status of a cancel", text("unlockStatus"), expected.cancelling);
+        compare("OK", text("unlockOk"), expected.ok);
+        compare("Cancel", text("unlockCancel"), expected.cancel);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QStringLiteral("; "))));
+    };
+
+    MarkingTranslator marking({QStringLiteral("AskPassphraseDialog"), QStringLiteral("OptionsDialog")});
+    check(marking, {QStringLiteral("[AskPassphraseDialog] Unlock wallet"),
+                    QStringLiteral("[AskPassphraseDialog] Enter passphrase"),
+                    QStringLiteral("[AskPassphraseDialog] Checking the passphrase..."),
+                    QStringLiteral("[AskPassphraseDialog] Cancelling..."),
+                    QStringLiteral("[OptionsDialog] OK"),
+                    QStringLiteral("[OptionsDialog] Cancel")});
+    if (QTest::currentTestFailed()) return;
+
+    // A translation's "(&X)" group goes, with the space before it.
+    MnemonicTranslator mnemonic;
+    check(mnemonic, {QStringLiteral("Unlock wallet"),
+                     QStringLiteral("Enter passphrase"),
+                     QStringLiteral("Checking the passphrase..."),
+                     QStringLiteral("Cancelling..."),
+                     QString::fromUtf8("确定"),
+                     QString::fromUtf8("キャンセル")});
+}
+
 void QmlWalletPromptTests::promptsAnswerEveryClose()
 {
     qml_test::Watchdog watchdog("QmlWalletPromptTests::promptsAnswerEveryClose");
