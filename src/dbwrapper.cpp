@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -50,27 +51,9 @@ static leveldb::Options GetOptions() {
     return options;
 }
 
-void init_blockindex(leveldb::Options& options, bool fRemoveOld = false) {
+void init_blockindex(leveldb::Options& options) {
     // First time init.
     fs::path directory = GetDataDir() / "txleveldb";
-
-    if (fRemoveOld) {
-        fs::remove_all(directory); // remove directory
-        unsigned int nFile = 1;
-
-        while (true)
-        {
-            fs::path strBlockFile = GetDataDir() / strprintf("blk%04u.dat", nFile);
-
-            // Break if no such file
-            if( !fs::exists( strBlockFile ) )
-                break;
-
-            fs::remove(strBlockFile);
-
-            nFile++;
-        }
-    }
 
     fs::create_directory(directory);
     LogPrintf("Opening LevelDB in %s", directory.string());
@@ -107,26 +90,26 @@ CTxDB::CTxDB(const char* pszMode)
 
     if (Exists(string("version")))
     {
-        ReadVersion(nVersion);
+        // Refuse a database that cannot be read, and leave it and the block files
+        // as they are: the error may be temporary, and -reindex rebuilds the
+        // database from the block files. Close it first, because every later CTxDB
+        // would use the open txdb without this check.
+        if (!ReadVersion(nVersion))
+        {
+            Close();
+            throw runtime_error(strprintf("the database in %s could not be read; the block files were not changed",
+                                          (GetDataDir() / "txleveldb").string()));
+        }
+
         LogPrintf("Transaction index version is %d", nVersion);
 
+        // No Gridcoin release wrote a lower version, so this one is damage.
         if (nVersion < DATABASE_VERSION)
         {
-            LogPrintf("Required index version is %d, removing old database", DATABASE_VERSION);
-
-            // LevelDB instance destruction
-            delete txdb;
-            txdb = pdb = nullptr;
-            delete activeBatch;
-            activeBatch = nullptr;
-
-            init_blockindex(options, true); // Remove directory and create new database
-            pdb = txdb;
-
-            bool fTmp = fReadOnly;
-            fReadOnly = false;
-            WriteVersion(DATABASE_VERSION); // Save transaction index version
-            fReadOnly = fTmp;
+            Close();
+            throw runtime_error(strprintf("the database in %s holds version %d, which is lower than %d; the block files "
+                                          "were not changed",
+                                          (GetDataDir() / "txleveldb").string(), nVersion, DATABASE_VERSION));
         }
     }
     else if (fCreate)
@@ -520,15 +503,51 @@ bool ReadBlockHeight(CTxDB& txdb, const uint256 hash, int& height)
 }
 } // anonymous namespace
 
+bool CTxDB::HoldsNoChain()
+{
+    if (Exists(string("hashBestChain"))) {
+        return error("%s: the hashBestChain record could not be read", __func__);
+    }
+
+    std::unique_ptr<leveldb::Iterator> iterator(pdb->NewIterator(leveldb::ReadOptions()));
+    CDataStream ssStartKey(SER_DISK, CLIENT_VERSION);
+    ssStartKey << make_pair(string("blockindex"), uint256());
+
+    int records = 0;
+
+    for (iterator->Seek(ssStartKey.str()); iterator->Valid() && records < 2; iterator->Next()) {
+        CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+        ssKey.write(MakeByteSpan(iterator->key()));
+        string strType;
+        ssKey >> strType;
+
+        if (strType != "blockindex") break;
+
+        ++records;
+    }
+
+    if (!iterator->status().ok()) {
+        return error("%s: LevelDB read failure: %s", __func__, iterator->status().ToString());
+    }
+
+    if (records > 1) {
+        return error("%s: the database holds block index records but no hashBestChain record", __func__);
+    }
+
+    return true;
+}
+
 bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     // Load hashBestChain pointer to end of best chain
     if (!ReadHashBestChain(hashBestChain)) {
-        if (pindexGenesisBlock == nullptr) {
-            return true;
+        if (pindexGenesisBlock != nullptr) {
+            return error("%s: hashBestChain not found", __func__);
         }
 
-        return error("%s: hashBestChain not found", __func__);
+        // The caller starts a new chain in an empty database, so a database that
+        // only looks empty because a read failed must not pass for one.
+        return HoldsNoChain();
     }
 
     int64_t nStart = GetTimeMillis();
@@ -551,7 +570,7 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     // The block index is an in-memory structure that maps hashes to on-disk
     // locations where the contents of the block can be found. Here, we scan it
     // out of the DB and into mapBlockIndex.
-    leveldb::Iterator *iterator = pdb->NewIterator(leveldb::ReadOptions());
+    std::unique_ptr<leveldb::Iterator> iterator(pdb->NewIterator(leveldb::ReadOptions()));
     // Seek to start key.
     CDataStream ssStartKey(SER_DISK, CLIENT_VERSION);
     ssStartKey << make_pair(string("blockindex"), uint256());
@@ -622,7 +641,13 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 
         iterator->Next();
     }
-    delete iterator;
+
+    // The iterator steps past a table or a block that it cannot read, and only its
+    // status says so.
+    if (!iterator->status().ok()) {
+        return error("%s: LevelDB read failure in the block index scan: %s", __func__, iterator->status().ToString());
+    }
+    iterator.reset();
 
     // The entries come out of the database in the order of their hashes, so an entry can come before its parent. The
     // skip pointers are built from the lowest height up, when every parent is in place.
@@ -652,11 +677,7 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 
     // Load hashBestChain pointer to end of best chain
     if (!ReadHashBestChain(hashBestChain))
-    {
-        if (pindexGenesisBlock == nullptr)
-            return true;
         return error("CTxDB::LoadBlockIndex() : hashBestChain not loaded");
-    }
     if (!mapBlockIndex.count(hashBestChain))
         return error("CTxDB::LoadBlockIndex() : hashBestChain not found in the block index");
     pindexBest = mapBlockIndex[hashBestChain];
@@ -692,9 +713,9 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
             //
             // The legacy behaviour was to return error() here, which
             // propagates up to AppInit2 in init.cpp and surfaces the modal
-            // "Error loading blkindex.dat" -- aborting init BEFORE the
-            // Phase 2 hook gets a chance to run. That made Phase 2 a no-op
-            // for the very condition it was designed to handle.
+            // block index load error -- aborting init BEFORE the Phase 2 hook
+            // gets a chance to run. That made Phase 2 a no-op for the very
+            // condition it was designed to handle.
             //
             // Break out of the verification loop and leave the tip alone.
             // Phase 2 walks back from pindexBest, identifies the last coherent

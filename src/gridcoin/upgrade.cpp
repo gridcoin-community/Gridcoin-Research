@@ -261,7 +261,7 @@ void Upgrade::CleanupBlockchainData(bool include_blockchain_data_files)
         {
             if (fs::is_directory(Iter->path()))
             {
-                if (fs::relative(Iter->path(), CleanupPath) == (fs::path) "txleveldb")
+                if (Iter->path().filename() == "txleveldb")
                 {
                     for (fs::recursive_directory_iterator it(Iter->path());
                          it != fs::recursive_directory_iterator();
@@ -271,7 +271,7 @@ void Upgrade::CleanupBlockchainData(bool include_blockchain_data_files)
                     }
                 }
 
-                if (fs::relative(Iter->path(), CleanupPath) == (fs::path) "accrual")
+                if (Iter->path().filename() == "accrual")
                 {
                     for (fs::recursive_directory_iterator it(Iter->path());
                          it != fs::recursive_directory_iterator();
@@ -330,7 +330,7 @@ void Upgrade::CleanupBlockchainData(bool include_blockchain_data_files)
         {
             if (fs::is_directory(Iter->path()))
             {
-                if (fs::relative(Iter->path(), CleanupPath) == (fs::path) "txleveldb")
+                if (Iter->path().filename() == "txleveldb")
                 {
                     for (fs::recursive_directory_iterator it(Iter->path());
                          it != fs::recursive_directory_iterator();)
@@ -351,7 +351,7 @@ void Upgrade::CleanupBlockchainData(bool include_blockchain_data_files)
                     }
                 }
 
-                if (fs::relative(Iter->path(), CleanupPath) == (fs::path) "accrual")
+                if (Iter->path().filename() == "accrual")
                 {
                     for (fs::recursive_directory_iterator it(Iter->path());
                          it != fs::recursive_directory_iterator();)

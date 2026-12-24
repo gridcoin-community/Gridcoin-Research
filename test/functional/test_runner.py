@@ -385,6 +385,10 @@ BASE_SCRIPTS = [
     # feature_reindex_loadblock.py: -reindex together with -loadblock is
     # refused at startup, before any block data file is renamed.
     'feature_reindex_loadblock.py',
+    # feature_unreadable_index.py: a block index database that cannot be read
+    # stops the start and leaves the block files alone, and a -reindex, also of a
+    # linked txleveldb, restores the chain from them.
+    'feature_unreadable_index.py',
     # feature_no_update_check_on_regtest.py: the GitHub release check must not be
     # armed on regtest. Pins the decision rather than the request, because
     # CScheduler runs on the real clock and setmocktime cannot reach the
