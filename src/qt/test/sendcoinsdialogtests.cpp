@@ -6,8 +6,14 @@
 
 #include "qt/bitcoinunits.h"
 #include "qt/sendcoinsdialog.h"
+#include "qt/sendcoinsentry.h"
 #include "qt/walletmodel.h"
 
+#include <QAbstractButton>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QLayout>
+#include <QLineEdit>
 #include <QList>
 #include <QString>
 
@@ -32,6 +38,14 @@ QList<SendCoinsRecipient> MakeRecipients()
     return {a, b};
 }
 } // namespace
+
+void SendCoinsDialogTests::initTestCase()
+{
+    // SendCoinsDialog processes pending events when it adds a recipient. Drop a quit
+    // that an earlier test left queued: delivered there, it would mark the application
+    // as quitting for the tests that follow.
+    QCoreApplication::removePostedEvents(QCoreApplication::instance(), QEvent::Quit);
+}
 
 void SendCoinsDialogTests::confirmationShowsEveryFullAddressAndTheFeeRate()
 {
@@ -69,4 +83,31 @@ void SendCoinsDialogTests::confirmationEscapesMarkupInTheAddresses()
     QVERIFY(!text.contains(QStringLiteral("<i>recipient")));
     QVERIFY(text.contains(QStringLiteral("S7rQ&lt;img src=x&gt;change")));
     QVERIFY(!text.contains(QStringLiteral("<img")));
+}
+
+void SendCoinsDialogTests::clearLeavesOneEmptyRecipient()
+{
+    // If clear() drops the layout items, only the leak checker reports it.
+    SendCoinsDialog dialog;
+    for (const SendCoinsRecipient& recipient : MakeRecipients()) {
+        dialog.addEntry()->setValue(recipient);
+    }
+
+    const auto* const entries = dialog.findChild<QLayout*>(QStringLiteral("entries"));
+    QVERIFY(entries);
+    QCOMPARE(entries->count(), 3);
+
+    dialog.clear();
+
+    QCOMPARE(entries->count(), 1);
+    const QList<SendCoinsEntry*> rows = dialog.findChildren<SendCoinsEntry*>();
+    QCOMPARE(rows.size(), 1);
+
+    const auto* const pay_to = rows.first()->findChild<QLineEdit*>(QStringLiteral("payTo"));
+    QVERIFY(pay_to);
+    QVERIFY(pay_to->text().isEmpty());
+
+    const auto* const remove = rows.first()->findChild<QAbstractButton*>(QStringLiteral("deleteButton"));
+    QVERIFY(remove);
+    QVERIFY(!remove->isEnabled());
 }

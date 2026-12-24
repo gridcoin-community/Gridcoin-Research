@@ -13,9 +13,11 @@ class SendCoinsDialogTests : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void confirmationShowsEveryFullAddressAndTheFeeRate();
     void confirmationShowsACustomChangeAddress();
     void confirmationEscapesMarkupInTheAddresses();
+    void clearLeavesOneEmptyRecipient();
 };
 
 #endif // BITCOIN_QT_TEST_SENDCOINSDIALOGTESTS_H
