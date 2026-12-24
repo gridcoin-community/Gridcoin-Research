@@ -407,12 +407,12 @@ private:
 //! How many ModelHarnessIsolation objects are alive (at most one).
 inline int g_live_harnesses = 0;
 
-//! Points the settings and the datadir at temporary directories for the life
-//! of a harness, so OptionsModel and GetDataDir never reach the user's own. It
-//! is the harness's first member: it runs before OptionsModel::Init opens
-//! QSettings, and is undone after every model is gone. At most one is alive:
-//! QSettings::setPath has no getter, so an inner harness could not put back an
-//! outer harness's path.
+//! Points the settings and the datadir at temporary directories while it lives,
+//! so OptionsModel and GetDataDir never reach the user's own. A test that needs
+//! no model makes one by itself. In a harness it is the first member: it runs
+//! before OptionsModel::Init opens QSettings, and is undone after every model is
+//! gone. At most one is alive: QSettings::setPath has no getter, so an inner one
+//! could not put back the outer one's path.
 class ModelHarnessIsolation
 {
 public:

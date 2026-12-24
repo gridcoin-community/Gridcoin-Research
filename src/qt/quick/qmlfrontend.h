@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 
+class MainWindowKeeper;
 class QQmlEngine;
 class QWindow;
 class ShellAdapter;
@@ -134,10 +135,10 @@ public:
     QObject* rootObject() const;
 
 protected:
-    //! Tells QML to hide its windows, hides any top-level window still visible,
-    //! then cancels the runner's queued calls and waits for its in-flight
-    //! serial call; pooled calls are reaped by the composition root's
-    //! global-pool waits.
+    //! Stores the main window's position, size and state, tells QML to hide its
+    //! windows, hides any top-level window still visible, then cancels the
+    //! runner's queued calls and waits for its in-flight serial call; pooled
+    //! calls are reaped by the composition root's global-pool waits.
     void hideMain() override;
     void detachClient() override;
     void detachWallet() override;
@@ -155,6 +156,7 @@ private:
     QUrl m_root_url;
     Callbacks m_callbacks;
     std::unique_ptr<QmlProvider> m_provider;   // destroyed after the runner, the engine, the root and the bridge
+    std::unique_ptr<MainWindowKeeper> m_window_keeper; // the provider's shell points to it
     std::unique_ptr<QmlCallRunner> m_runner;    // destroyed before the provider
     std::unique_ptr<QWindow> m_anchor;          // never shown; see nativeWindowId()
     std::unique_ptr<QQmlEngine> m_engine;

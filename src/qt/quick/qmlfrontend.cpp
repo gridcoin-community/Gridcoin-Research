@@ -10,6 +10,7 @@
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/debuginfo.h>
+#include <qt/quick/mainwindowkeeper.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
@@ -84,10 +85,12 @@ QmlFrontEnd::QmlFrontEnd(QUrl root_url, Callbacks callbacks)
     : m_root_url(std::move(root_url)),
       m_callbacks(ValidateCallbacks(std::move(callbacks))),
       m_provider(std::make_unique<QmlProvider>(*this)),
+      m_window_keeper(std::make_unique<MainWindowKeeper>()),
       m_runner(std::make_unique<QmlCallRunner>(
           QmlCallRunner::DisconnectPolicy{m_callbacks.is_disconnect, m_callbacks.on_disconnect,
                                           m_callbacks.on_failure}))
 {
+    shell().setWindowKeeper(m_window_keeper.get());
     shell().setUserQuit([this] { return requestUserQuit(); });
     m_provider->security().setHoldEnded([this](bool may_quit) {
         // The quit is forgotten either way, so it is made once at most.
@@ -187,6 +190,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_researcher = &models.researcher;
     m_voting = &models.voting;
     m_psgt = models.psgt;
+    m_window_keeper->setSettingsReady(true);
 
     m_provider->clientStatus().attach(models.client, *m_runner);
     m_provider->walletSummary().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
@@ -291,6 +295,7 @@ QObject* QmlFrontEnd::rootObject() const
 
 void QmlFrontEnd::hideMain()
 {
+    m_window_keeper->save();
     // Hide first: the drain can wait for a long serial call, and no event loop
     // runs here. Drain cancels queued calls on both lanes and waits only for the
     // in-flight serial call; pooled calls are reaped by the composition root's
@@ -307,6 +312,7 @@ void QmlFrontEnd::hideMain()
 void QmlFrontEnd::detachClient()
 {
     m_client = nullptr;
+    m_window_keeper->setSettingsReady(false);
     shell().setMinimizeOnClose(false);
     m_provider->settings().detach();
     m_provider->clientStatus().detach();

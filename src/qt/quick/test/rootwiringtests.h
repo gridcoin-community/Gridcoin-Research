@@ -21,6 +21,11 @@ private Q_SLOTS:
     void quitBeforeTheLoopStillQuits();
     void hideMainHidesTheRootsWindows();
     void hideMainHidesAViewsWindow();
+    void restoreKeepsMaximized();
+    void geometryRoundTrip();
+    void geometryNotReadAfterDetach();
+    void minStartKeepsMaximized();
+    void hiddenWindowKeepsItsState();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_ROOTWIRINGTESTS_H

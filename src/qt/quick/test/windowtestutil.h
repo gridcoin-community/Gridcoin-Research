@@ -12,6 +12,7 @@
 #include <qt/quick/qmlfrontend.h>
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QObject>
@@ -191,6 +192,34 @@ inline bool LoopReturns(const std::function<void()>& act, std::chrono::milliseco
 inline void ReapPool()
 {
     QThreadPool::globalInstance()->waitForDone();
+}
+
+//! Processes events until none has moved or resized a window for `span`, by a
+//! timer, and then for five turns of the event loop more, since what one turn
+//! handles can queue something for the next. PumpFor ends by the clock: after a
+//! stall it can leave a timer that is overdue, or such a second event, for later.
+inline bool PumpThrough(std::chrono::milliseconds span)
+{
+    struct Restarter : QObject {
+        bool eventFilter(QObject*, QEvent* event) override
+        {
+            if (event->type() == QEvent::Move || event->type() == QEvent::Resize) restart();
+            return false;
+        }
+        void restart()
+        {
+            timer.start();
+            turns = 0;
+        }
+        QTimer timer;
+        int turns{0};
+    } waiting;
+    waiting.timer.setSingleShot(true);
+    waiting.timer.setTimerType(Qt::PreciseTimer);
+    waiting.timer.setInterval(span);
+    qApp->installEventFilter(&waiting);
+    waiting.restart();
+    return PumpUntil([&] { return !waiting.timer.isActive() && ++waiting.turns > 5; }, std::chrono::seconds(10));
 }
 
 //! What the root tests do before their checks: the splash, the root, the

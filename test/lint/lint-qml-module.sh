@@ -60,10 +60,14 @@
 # that binds a file to Gridcoin.Qml removes it from the list. A listed
 # file that binds none of them fails too, so the list never outgrows the tree.
 #
-# The root, src/qt/qml/WindowManager.qml, restores its main window only from
-# the tray: it binds no Qt.application state. It changes a window's state only
-# through the QWindow methods, never by assigning visible or visibility: Qt 6.7
-# and later defer that assignment for a window whose parent is the root Item.
+# The root, src/qt/qml/WindowManager.qml, restores its main window only on a
+# tray click or an accepted URI: it binds no Qt.application state. It changes a
+# window's state only through the QWindow methods, never by assigning visible or
+# visibility: Qt 6.7 and later defer that assignment for a window whose parent
+# is the root Item. It minimizes and restores its main window through
+# Shell.minimizeWindow() and Shell.restoreWindow(), because show(), showNormal()
+# and showMinimized() forget that the window is maximized; that is left to
+# review.
 # Rule (iv): src/qt/qml/SecurityHost.qml, which the root holds and which shows
 # the wallet's passphrase window and notices, follows the same rule, and so does
 # src/qt/qml/BackupHost.qml, which shows a backup's windows.
@@ -280,7 +284,7 @@ done
 OUTPUT=$(git grep -n 'Qt\.application' -- src/qt/qml/WindowManager.qml)
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -eq 0 ]; then
-    echo "WindowManager.qml binds Qt.application; the root restores its main window from the tray only:"
+    echo "WindowManager.qml binds Qt.application; the root restores its main window only on a tray click or an accepted URI:"
     echo "${OUTPUT}"
     EXIT_CODE=1
 elif [ ${RC} -ne 1 ]; then
@@ -291,7 +295,7 @@ fi
 OUTPUT=$(git grep -n -E '\.(visible|visibility)[[:space:]]*=([^=]|$)' -- src/qt/qml/WindowManager.qml)
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -eq 0 ]; then
-    echo "WindowManager.qml assigns visible or visibility on a window; Qt 6.7+ defers that assignment for a window parented to the root Item (doc/qml-module-api.md section 8), so call show(), showNormal(), showMinimized(), showMaximized(), setVisible() or hide() instead:"
+    echo "WindowManager.qml assigns visible or visibility on a window; Qt 6.7+ defers that assignment for a window parented to the root Item (doc/qml-module-api.md section 8), so call Shell.restoreWindow(), Shell.minimizeWindow() or hide() for the main window, and show(), showNormal(), showMinimized(), showMaximized(), setVisible() or hide() for another one instead:"
     echo "${OUTPUT}"
     EXIT_CODE=1
 elif [ ${RC} -ne 1 ]; then

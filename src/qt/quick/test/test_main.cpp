@@ -9,6 +9,7 @@
 #include "debuginfotests.h"
 #include "debugwindowwiringtests.h"
 #include "fonttests.h"
+#include "mainwindowkeepertests.h"
 #include "moduletests.h"
 #include "networkadaptertests.h"
 #include "overviewwiringtests.h"
@@ -133,6 +134,9 @@ int main(int argc, char* argv[])
 
     QmlDebugWindowWiringTests test20;
     if (QTest::qExec(&test20) != 0) fInvalid = true;
+
+    QmlMainWindowKeeperTests test21;
+    if (QTest::qExec(&test21) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

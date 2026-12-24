@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QString>
 #include <QSystemTrayIcon>
+#include <QWindow>
 
 #include <qt/guiipcinfo.h>
 
@@ -17,6 +18,7 @@
 #include <type_traits>
 
 class GuiFrontEnd;
+class MainWindowKeeper;
 class QQmlEngine;
 class QJSEngine;
 
@@ -68,6 +70,10 @@ public:
     //! is not modal itself, and the window under it takes no input. False when
     //! no modal window is open: the caller then activates its own window.
     Q_INVOKABLE bool raiseModalWindow();
+    //! The MainWindowKeeper functions of these names.
+    Q_INVOKABLE void prepareWindow(QWindow* window);
+    Q_INVOKABLE void minimizeWindow();
+    Q_INVOKABLE void restoreWindow();
 
     int marker() const { return m_marker; }
     bool shown() const { return m_shown; }
@@ -89,7 +95,8 @@ public:
 
     //! setShown, setStartMinimized and setQuitRequested emit their NOTIFY
     //! signal only when the value changes; setIpcInfo always emits;
-    //! setMinimizeOnClose, setTrayAvailableProbe and setUserQuit emit nothing.
+    //! setMinimizeOnClose, setTrayAvailableProbe, setUserQuit and
+    //! setWindowKeeper emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
     //! Sets quitRequested to true.
@@ -109,6 +116,8 @@ public:
     //! function, the front end's requestQuit() is called and the quit counts as
     //! made.
     void setUserQuit(std::function<bool()> user_quit);
+    //! `keeper` must outlive every engine.
+    void setWindowKeeper(MainWindowKeeper* keeper);
     //! Emits ipcInfoChanged() once.
     void setIpcInfo(const GuiIpcInfo& info);
 
@@ -146,6 +155,7 @@ private:
     //! Whether a system tray is available; see setTrayAvailableProbe().
     std::function<bool()> m_tray_available{&QSystemTrayIcon::isSystemTrayAvailable};
     std::function<bool()> m_user_quit; //!< See setUserQuit().
+    MainWindowKeeper* m_window_keeper{nullptr};
     GuiIpcInfo m_ipc;
 };
 

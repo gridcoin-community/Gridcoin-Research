@@ -12,7 +12,6 @@ ApplicationWindow {
     height: minimumHeight
     minimumHeight: 640
     minimumWidth: 720
-    visible: true
     title: qsTr("Gridcoin Wallet") + (ClientStatus.isTestNet ? " " + qsTranslate("BitcoinGUI", "[testnet]") : "")
     opacity: 1
 

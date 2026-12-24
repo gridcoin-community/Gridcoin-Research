@@ -12,6 +12,8 @@ qt_add_qml_module(gridcoinqml
     RESOURCE_PREFIX /qt/qml
     PLUGIN_TARGET gridcoinqmlplugin
     SOURCES
+        mainwindowkeeper.cpp
+        mainwindowkeeper.h
         qmlcallrunner.cpp
         qmlcallrunner.h
         qmlengine.cpp

@@ -202,13 +202,7 @@ Item {
     // window whose parent is this Item, which is in no window itself.
     function showMainWindow() {
         createMainWindow()
-        // setVisible(true) keeps a maximized window maximized; show() would
-        // restore it to its normal size.
-        if (mainWindow.visibility === Window.Minimized) {
-            mainWindow.showNormal()
-        } else {
-            mainWindow.setVisible(true)
-        }
+        Shell.restoreWindow()
         mainWindow.raise()
         // Three stay above it: the core message on screen, restored if it was
         // minimized, the wallet's notices and, last, the modal window that
@@ -228,13 +222,15 @@ Item {
 
     function showMainWindowMinimized() {
         createMainWindow()
-        mainWindow.showMinimized()
+        Shell.minimizeWindow()
+        mainWindow.setVisible(true)
     }
 
     function createMainWindow() {
         if (!mainWindow) {
             var component = Qt.createComponent("MainWindow.qml")
             mainWindow = component.createObject(root, { objectName: "mainWindow" })
+            Shell.prepareWindow(mainWindow)
         }
     }
 

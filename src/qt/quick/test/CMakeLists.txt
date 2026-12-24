@@ -12,6 +12,8 @@ add_executable(test_gridcoin-qml
     carriedqmltests.h
     fonttests.cpp
     fonttests.h
+    mainwindowkeepertests.cpp
+    mainwindowkeepertests.h
     moduletests.cpp
     moduletests.h
     pumptests.cpp

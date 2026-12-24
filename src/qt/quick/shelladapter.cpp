@@ -5,6 +5,7 @@
 #include <qt/quick/shelladapter.h>
 
 #include <qt/guifrontend.h>
+#include <qt/quick/mainwindowkeeper.h>
 #include <qt/quick/qmlprovider.h>
 
 #include <QGuiApplication>
@@ -74,6 +75,21 @@ bool ShellAdapter::raiseModalWindow()
     return true;
 }
 
+void ShellAdapter::prepareWindow(QWindow* window)
+{
+    if (m_window_keeper) m_window_keeper->prepareWindow(window);
+}
+
+void ShellAdapter::minimizeWindow()
+{
+    if (m_window_keeper) m_window_keeper->minimizeWindow();
+}
+
+void ShellAdapter::restoreWindow()
+{
+    if (m_window_keeper) m_window_keeper->restoreWindow();
+}
+
 void ShellAdapter::setShown(bool shown)
 {
     if (m_shown == shown) return;
@@ -119,6 +135,11 @@ void ShellAdapter::setTrayAvailableProbe(std::function<bool()> probe)
 void ShellAdapter::setUserQuit(std::function<bool()> user_quit)
 {
     m_user_quit = std::move(user_quit);
+}
+
+void ShellAdapter::setWindowKeeper(MainWindowKeeper* keeper)
+{
+    m_window_keeper = keeper;
 }
 
 void ShellAdapter::setIpcInfo(const GuiIpcInfo& info)

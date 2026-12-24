@@ -5,11 +5,14 @@
 #include "rootwiringtests.h"
 
 #include "interfacefakes_qml.h"
+#include "modelharness.h"
 #include "qmltestutil.h"
+#include "windowtestutil.h"
 
 #include <qt/guifrontend.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/sendadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 
@@ -23,6 +26,7 @@
 #include <QQmlError>
 #include <QQmlExpression>
 #include <QQuickWindow>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -34,6 +38,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <thread>
 #include <utility>
 
@@ -49,6 +54,8 @@
 namespace {
 
 using namespace std::chrono_literals;
+using qml_test::NoQuitOnLastWindow;
+using qml_test::ReapPool;
 
 //! The carried root, as gridcoinresearch-qml loads it.
 const QUrl ROOT_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/WindowManager.qml")};
@@ -366,6 +373,53 @@ void FifoAcrossModality()
              "the modal message was not shown after the non-modal one");
     QVERIFY2(QGuiApplication::modalWindow() == MessageWindow(fe),
              "the modal message's window is not the application's modal window");
+}
+
+//! A click on the tray icon.
+void ClickTray(QmlFrontEnd& fe)
+{
+    QString error;
+    Evaluate(fe, QStringLiteral("trayIcon.activated(SystemTrayIcon.Trigger)"), error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+}
+
+//! One run of the program with the models attached: shows the main window,
+//! minimized when asked, hands it to `act` and detaches at once, which stores
+//! the window's position. `harness` outlives the run and holds the settings.
+void Session(qml_test::ModelHarness& harness, bool minimized,
+             const std::function<void(QmlFrontEnd&, QQuickWindow*)>& act)
+{
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    Construct(fe);
+    QVERIFY2(fe.rootObject(), "the root did not load");
+    fe.attachModels(harness.bundle());
+    fe.showMain(minimized);
+    QQuickWindow* main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
+    QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible(); }, qml_test::WAIT_BOUND), "the main window was not shown");
+    act(fe, main);
+}
+
+//! Longer than the time MainWindowKeeper lets a new rectangle settle.
+constexpr std::chrono::milliseconds SETTLED{600};
+
+//! Maximizes `main` as its title bar does.
+void Maximize(QQuickWindow* main)
+{
+    main->showMaximized();
+    QVERIFY(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Maximized; }, qml_test::WAIT_BOUND));
+}
+
+//! Checks that `main` is maximized and goes back to `normal`.
+void CheckMaximizedOver(QQuickWindow* main, const QRect& normal)
+{
+    QVERIFY2(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Maximized; }, qml_test::WAIT_BOUND),
+             "the main window did not come back maximized");
+    main->showNormal();
+    QVERIFY(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Windowed; }, qml_test::WAIT_BOUND));
+    QCOMPARE(main->geometry(), normal);
 }
 
 } // namespace
@@ -731,4 +785,203 @@ void QmlRootWiringTests::hideMainHidesAViewsWindow()
     fe.detachModels();
 
     QVERIFY2(!console->isVisible(), "a window a view opened stayed visible after hideMain");
+}
+
+// A window minimized while it was maximized comes back maximized.
+void QmlRootWiringTests::restoreKeepsMaximized()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    for (const bool uri : {true, false}) {
+        Session(harness, /*minimized=*/false, [uri](QmlFrontEnd& fe, QQuickWindow* main) {
+            Maximize(main);
+            if (QTest::currentTestFailed()) return;
+            fe.showMain(true);
+            QVERIFY(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Minimized; }, qml_test::WAIT_BOUND));
+            if (uri) {
+                emit fe.provider().sendAdapter().uriAccepted();
+            } else {
+                ClickTray(fe);
+            }
+            QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible() && main->visibility() == QWindow::Maximized; }, qml_test::WAIT_BOUND),
+                     uri ? "a URI did not bring the window back maximized" : "a tray click did not bring the window back maximized");
+        });
+        if (QTest::currentTestFailed()) return;
+    }
+}
+
+// The main window's rectangle and maximized state survive a restart after a run
+// that ended with the window moved, closed, hidden, minimized or maximized.
+void QmlRootWiringTests::geometryRoundTrip()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    // Each above the window's minimum size and inside the offscreen screen.
+    const QRect a(20, 30, 730, 650);
+    const QRect b(25, 40, 740, 660);
+    const QRect c(30, 50, 750, 670);
+    const QRect d(35, 60, 760, 680);
+    const QRect e(15, 20, 770, 690);
+    const auto opens_at = [&](const QRect& rect) {
+        Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+            QCOMPARE(main->visibility(), QWindow::Windowed);
+            QCOMPARE(main->geometry(), rect);
+        });
+    };
+
+    // (a) Moved, then ended at once, before the new place has settled.
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        main->setGeometry(a);
+    });
+    if (QTest::currentTestFailed()) return;
+    opens_at(a);
+    if (QTest::currentTestFailed()) return;
+
+    // (b) Moved, then closed at once: the accepted close destroys the platform
+    // window before the position is stored.
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        main->setGeometry(b);
+        main->close();
+        QVERIFY2(!main->handle(), "the close did not destroy the platform window");
+    });
+    if (QTest::currentTestFailed()) return;
+    opens_at(b);
+    if (QTest::currentTestFailed()) return;
+
+    // (c) Moved, then hidden, as in the tray.
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        main->setGeometry(c);
+        main->hide();
+    });
+    if (QTest::currentTestFailed()) return;
+    opens_at(c);
+    if (QTest::currentTestFailed()) return;
+
+    // (d) Minimized from maximized when it ended.
+    Session(harness, false, [&](QmlFrontEnd& fe, QQuickWindow* main) {
+        main->setGeometry(d);
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        Maximize(main);
+        if (QTest::currentTestFailed()) return;
+        fe.showMain(true);
+        QVERIFY(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Minimized; }, qml_test::WAIT_BOUND));
+    });
+    if (QTest::currentTestFailed()) return;
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) { CheckMaximizedOver(main, d); });
+    if (QTest::currentTestFailed()) return;
+
+    // (e) Two runs that never leave the maximized state keep the rectangle.
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+        main->setGeometry(e);
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        Maximize(main);
+    });
+    if (QTest::currentTestFailed()) return;
+    for (int run = 0; run < 2; ++run) {
+        Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+            QVERIFY(qml_test::PumpThrough(SETTLED));
+            QCOMPARE(main->visibility(), QWindow::Maximized);
+        });
+        if (QTest::currentTestFailed()) return;
+    }
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) { CheckMaximizedOver(main, e); });
+}
+
+// Once the models are detached the settings are not read any more.
+void QmlRootWiringTests::geometryNotReadAfterDetach()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    const QRect stored(20, 30, 730, 650);
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) { main->setGeometry(stored); });
+    if (QTest::currentTestFailed()) return;
+    // The control: the next run reads it.
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) { QCOMPARE(main->geometry(), stored); });
+    if (QTest::currentTestFailed()) return;
+
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    Construct(fe);
+    QVERIFY2(fe.rootObject(), "the root did not load");
+    fe.attachModels(harness.bundle());
+    fe.detachModels();
+    // The first show makes the main window.
+    QVERIFY(!RootWindow(fe, "mainWindow"));
+    fe.showMain(false);
+    QQuickWindow* main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
+    QVERIFY2(main->geometry() != stored, "the main window took its place from the settings after the detach");
+}
+
+// A minimized start of a window that was maximized is minimized, and it is
+// maximized once it is brought back.
+void QmlRootWiringTests::minStartKeepsMaximized()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    const QRect normal(20, 30, 730, 650);
+    Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) {
+        main->setGeometry(normal);
+        QVERIFY(qml_test::PumpThrough(SETTLED));
+        Maximize(main);
+    });
+    if (QTest::currentTestFailed()) return;
+
+    // The run that ends minimized stores the same again.
+    for (const bool restore : {false, true}) {
+        Session(harness, /*minimized=*/true, [&](QmlFrontEnd& fe, QQuickWindow* main) {
+            QCOMPARE(main->visibility(), QWindow::Minimized);
+            if (!restore) return;
+            ClickTray(fe);
+            if (QTest::currentTestFailed()) return;
+            CheckMaximizedOver(main, normal);
+        });
+        if (QTest::currentTestFailed()) return;
+    }
+}
+
+// On X11 the window manager clears the state of a hidden window, and Qt then
+// reports it as normal with its maximized rectangle. The tray click and the
+// stored position go by the state from before the hide.
+void QmlRootWiringTests::hiddenWindowKeepsItsState()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    const QRect normal(20, 30, 730, 650);
+    for (const bool minimized : {false, true}) {
+        for (const bool comes_back : {true, false}) {
+            Session(harness, false, [&](QmlFrontEnd& fe, QQuickWindow* main) {
+                main->showNormal();
+                main->setGeometry(normal);
+                QVERIFY(qml_test::PumpThrough(SETTLED));
+                Maximize(main);
+                if (QTest::currentTestFailed()) return;
+                const QRect maximized = main->geometry();
+                if (minimized) {
+                    fe.showMain(true);
+                    QVERIFY(qml_test::PumpUntil([&] { return main->visibility() == QWindow::Minimized; }, qml_test::WAIT_BOUND));
+                }
+                main->hide();
+                main->setWindowStates(Qt::WindowNoState);
+                main->setGeometry(maximized);
+                QVERIFY(qml_test::PumpThrough(SETTLED));
+                if (!comes_back) return;
+                ClickTray(fe);
+                QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible() && main->visibility() == QWindow::Maximized; }, qml_test::WAIT_BOUND),
+                         "a tray click did not bring the hidden window back maximized");
+            });
+            if (QTest::currentTestFailed()) return;
+        }
+        Session(harness, false, [&](QmlFrontEnd&, QQuickWindow* main) { CheckMaximizedOver(main, normal); });
+        if (QTest::currentTestFailed()) return;
+    }
 }
