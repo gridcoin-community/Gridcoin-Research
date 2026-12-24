@@ -10,6 +10,7 @@
 
 #include <logging.h>
 #include <qt/quick/qmlfrontend.h>
+#include <qt/quick/shelladapter.h>
 
 #include <QCoreApplication>
 #include <QEvent>
@@ -39,7 +40,8 @@
 #include <utility>
 #include <vector>
 
-//! Helpers of the tests that show the front end's own windows.
+//! Helpers of the tests that show the front end's own windows or follow what the
+//! shell signals for a close.
 namespace qml_test {
 
 //! Keeps a closed QML window from quitting the application for the life of a
@@ -193,6 +195,26 @@ inline void ReapPool()
 {
     QThreadPool::globalInstance()->waitForDone();
 }
+
+//! Records, in their order, the signals that ShellAdapter sends for a close or an
+//! exit.
+class CloseSignals : public QObject
+{
+public:
+    explicit CloseSignals(ShellAdapter& shell)
+    {
+        connect(&shell, &ShellAdapter::exitConfirmationRequested, this, [this] { m_seen << QStringLiteral("ask"); });
+        connect(&shell, &ShellAdapter::exitConfirmationClosed, this, [this] { m_seen << QStringLiteral("closed"); });
+        connect(&shell, &ShellAdapter::minimizeRequested, this, [this] { m_seen << QStringLiteral("minimize"); });
+        connect(&shell, &ShellAdapter::hideToTrayRequested, this, [this] { m_seen << QStringLiteral("hide"); });
+    }
+
+    //! Those since the last call, separated by spaces.
+    QString take() { return std::exchange(m_seen, {}).join(QLatin1Char(' ')); }
+
+private:
+    QStringList m_seen;
+};
 
 //! Processes events until none has moved or resized a window for `span`, by a
 //! timer, and then for five turns of the event loop more, since what one turn

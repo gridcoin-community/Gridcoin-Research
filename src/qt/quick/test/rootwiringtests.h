@@ -23,6 +23,11 @@ private Q_SLOTS:
     void quitBeforeTheLoopStillQuits();
     void hideMainHidesTheRootsWindows();
     void hideMainHidesAViewsWindow();
+    void hideMainHidesTheQuestion();
+    void confirmWindowWiring();
+    void confirmWindowKeys();
+    void nothingCoversTheQuestion();
+    void quitEventIsNotRefused();
     void restoreKeepsMaximized();
     void geometryRoundTrip();
     void geometryNotReadAfterDetach();

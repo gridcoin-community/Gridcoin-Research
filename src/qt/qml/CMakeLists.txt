@@ -64,6 +64,7 @@ qt_add_qml_module(gridcoinqmlapp
         Circle.qml
         ClickableLink.qml
         ColorizableImage.qml
+        ConfirmExitWindow.qml
         CoreMessageWindow.qml
         DebugConsoleWindow.qml
         EditAddressDialog.qml

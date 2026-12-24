@@ -774,12 +774,15 @@ void SecurityAdapter::finish(quint64 id, Result result, const QString& message, 
     if (!m_open_id || *m_open_id != id) return;
     // First, before the request's own hold ends and before anything is
     // emitted: a quit asked for in between would find no hold.
+    const bool notice_quits = ending && ending->closing != Closing::QuitIfRemembered;
     if (ending) m_notices.emplace(id, *std::move(ending));
     const bool was_in_flight = inFlight();
     const bool was_cancelling = m_cancelling;
     const bool was_quit_held = m_quit_held;
     const bool was_encrypting = m_encrypting;
     clearRequest();
+    // Closing the notice ends the program, so an exit is not asked about.
+    if (notice_quits) m_shell.setQuitPending(true);
     if (m_latch) m_latch->release(WalletPromptLatch::Owner::Security);
     emit busyChanged();
     if (was_in_flight) emit inFlightChanged();

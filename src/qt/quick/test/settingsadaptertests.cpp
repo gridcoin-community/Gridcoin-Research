@@ -7,6 +7,7 @@
 #include "interfacefakes_qml.h"
 #include "modelharness.h"
 #include "qmltestutil.h"
+#include "windowtestutil.h"
 
 #include <amount.h>
 #include <interfaces/sidestake.h>
@@ -1920,12 +1921,36 @@ void QmlSettingsAdapterTests::windowOptionsPushedOnApply()
     }
 }
 
+// Each stored window option, alone, does what its name says.
+void QmlSettingsAdapterTests::eachWindowOptionReachesTheShell()
+{
+    for (const OptionsModel::OptionID option : {OptionsModel::MinimizeToTray, OptionsModel::MinimizeOnClose, OptionsModel::ConfirmOnClose}) {
+        qml_test::ModelHarness harness;
+        harness.options.setData(harness.options.index(option), true, Qt::EditRole);
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        ShellAdapter& shell = fe.provider().shell();
+        shell.setMacCloseRule(false);
+        shell.setTrayAvailableProbe([] { return true; });
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        fe.attachModels(harness.bundle());
+        qml_test::CloseSignals seen(shell);
+
+        QCOMPARE(shell.hidesWhenMinimized(), option == OptionsModel::MinimizeToTray);
+        // Minimize-to-tray alone does not keep the window from closing.
+        QCOMPARE(shell.requestClose(), option == OptionsModel::MinimizeToTray);
+        QCOMPARE(seen.take(), option == OptionsModel::MinimizeOnClose ? QStringLiteral("minimize")
+                              : option == OptionsModel::ConfirmOnClose ? QStringLiteral("ask") : QString());
+        QCOMPARE(fe.quits, option == OptionsModel::MinimizeToTray ? 1 : 0);
+    }
+}
+
 // The detach clears every window option, so none of them keeps the window from
 // closing while the program ends.
 void QmlSettingsAdapterTests::detachClearsWindowOptions()
 {
     qml_test::ModelHarness harness;
-    for (const OptionsModel::OptionID option : {OptionsModel::MinimizeToTray, OptionsModel::MinimizeOnClose}) {
+    for (const OptionsModel::OptionID option : {OptionsModel::MinimizeToTray, OptionsModel::MinimizeOnClose, OptionsModel::ConfirmOnClose}) {
         harness.options.setData(harness.options.index(option), true, Qt::EditRole);
     }
     std::atomic<int> disconnects{0};
@@ -1933,17 +1958,22 @@ void QmlSettingsAdapterTests::detachClearsWindowOptions()
     ShellAdapter& shell = fe.provider().shell();
     shell.setMacCloseRule(false);
     shell.setTrayAvailableProbe([] { return true; });
+    qml_test::CloseSignals seen(shell);
     {
         qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
         fe.attachModels(harness.bundle());
         QVERIFY(shell.hidesWhenMinimized());
         QVERIFY(!shell.requestClose());
+        QVERIFY(!shell.requestExit());
+        shell.answerExitConfirmation(false);
         QCOMPARE(fe.quits, 0);
+        QCOMPARE(seen.take(), QStringLiteral("hide ask closed"));
     }
 
     QVERIFY(!shell.hidesWhenMinimized());
     QVERIFY(shell.requestClose());
     QCOMPARE(fe.quits, 1);
+    QCOMPARE(seen.take(), QString());
 }
 
 void QmlSettingsAdapterTests::sideStakesRefreshOnAttach()

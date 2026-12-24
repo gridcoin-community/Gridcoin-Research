@@ -95,6 +95,7 @@ QmlFrontEnd::QmlFrontEnd(QUrl root_url, Callbacks callbacks)
     m_provider->security().setHoldEnded([this](bool may_quit) {
         // The quit is forgotten either way, so it is made once at most.
         if (std::exchange(m_quit_remembered, false) && may_quit) requestQuit();
+        if (!may_quit) shell().setQuitPending(false);
     });
 }
 
@@ -258,6 +259,7 @@ void QmlFrontEnd::requestQuitForCoreStop()
         requestQuit();
         return;
     }
+    shell().setQuitPending(true);
     // The core has gone while the event loop still runs.
     if (m_client) m_client->stopPolling();
     m_provider->network().stopPolling();
@@ -270,6 +272,7 @@ bool QmlFrontEnd::requestUserQuit()
         return true;
     }
     m_quit_remembered = true;
+    shell().setQuitPending(true);
     return false;
 }
 

@@ -6,6 +6,7 @@
 
 #include "interfacefakes_qml.h"
 #include "qmltestutil.h"
+#include "windowtestutil.h"
 
 #include <qt/guifrontend.h>
 #include <qt/quick/qmlcallrunner.h>
@@ -279,25 +280,35 @@ void QmlBridgeTests::requestCloseDecides_data()
     QTest::addColumn<bool>("minimize");
     QTest::addColumn<bool>("to_tray");
     QTest::addColumn<bool>("tray");
+    QTest::addColumn<bool>("confirm");
     QTest::addColumn<bool>("quitting");
     QTest::addColumn<QString>("outcome");
     const QString quit = QStringLiteral("quit");
-    QTest::newRow("no option") << false << false << true << false << quit;
-    QTest::newRow("no option, no tray") << false << false << false << false << quit;
-    QTest::newRow("to the tray only when minimized") << false << true << true << false << quit;
-    QTest::newRow("minimize") << true << false << true << false << QStringLiteral("minimize");
-    QTest::newRow("minimize to the tray") << true << true << true << false << QStringLiteral("hide");
+    const QString minimize = QStringLiteral("minimize");
+    const QString ask = QStringLiteral("ask");
+    QTest::newRow("no option") << false << false << true << false << false << quit;
+    QTest::newRow("no option, no tray") << false << false << false << false << false << quit;
+    QTest::newRow("to the tray only when minimized") << false << true << true << false << false << quit;
+    QTest::newRow("minimize") << true << false << true << false << false << minimize;
+    QTest::newRow("minimize to the tray") << true << true << true << false << false << QStringLiteral("hide");
     // Without a tray the option does nothing.
-    QTest::newRow("minimize, no tray") << true << true << false << false << quit;
-    QTest::newRow("quit requested") << true << true << true << true << QStringLiteral("close");
+    QTest::newRow("minimize, no tray") << true << true << false << false << false << quit;
+    QTest::newRow("confirm") << false << false << true << true << false << ask;
+    QTest::newRow("confirm, no tray") << false << false << false << true << false << ask;
+    // A window that is only minimized or hidden is not asked about.
+    QTest::newRow("all three") << true << true << true << true << false << QStringLiteral("hide");
+    QTest::newRow("minimize and confirm") << true << false << true << true << false << minimize;
+    QTest::newRow("minimize and confirm, no tray") << true << false << false << true << false << ask;
+    QTest::newRow("quit requested") << true << true << true << true << true << QStringLiteral("close");
 }
 
-// What a close of the main window does for each set of options.
+// What a close of the main window does for these sets of options.
 void QmlBridgeTests::requestCloseDecides()
 {
     QFETCH(bool, minimize);
     QFETCH(bool, to_tray);
     QFETCH(bool, tray);
+    QFETCH(bool, confirm);
     QFETCH(bool, quitting);
     QFETCH(QString, outcome);
     std::atomic<int> disconnects{0};
@@ -305,20 +316,117 @@ void QmlBridgeTests::requestCloseDecides()
     ShellAdapter& shell = fe.provider().shell();
     shell.setMacCloseRule(false);
     shell.setTrayAvailableProbe([tray] { return tray; });
-    shell.setWindowOptions(to_tray, minimize, /*confirm_on_close=*/false);
+    shell.setWindowOptions(to_tray, minimize, confirm);
     if (quitting) shell.setQuitRequested();
-    QSignalSpy minimized(&shell, &ShellAdapter::minimizeRequested);
-    QSignalSpy hidden(&shell, &ShellAdapter::hideToTrayRequested);
+    qml_test::CloseSignals seen(shell);
+    const bool closes = outcome == QLatin1String("quit") || outcome == QLatin1String("close");
 
-    const bool closes = shell.requestClose();
+    QCOMPARE(shell.requestClose(), closes);
 
-    QCOMPARE(closes, outcome == QLatin1String("quit") || outcome == QLatin1String("close"));
     QCOMPARE(fe.quits, outcome == QLatin1String("quit") ? 1 : 0);
-    QCOMPARE(minimized.count(), outcome == QLatin1String("minimize") ? 1 : 0);
-    QCOMPARE(hidden.count(), outcome == QLatin1String("hide") ? 1 : 0);
+    // The other outcomes are named after their signal.
+    QCOMPARE(seen.take(), closes ? QString() : outcome);
 }
 
-// macOS keeps its rule: the close hides to the tray, or quits.
+// The question is answered once: No keeps the wallet open and the next exit
+// asks again, Yes quits, and an answer with no question open does nothing.
+void QmlBridgeTests::exitAsksOnce()
+{
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    qml_test::CloseSignals seen(shell);
+
+    // Each request reports, so that the open question is raised.
+    QVERIFY(!shell.requestExit());
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(seen.take(), QStringLiteral("ask ask"));
+
+    shell.answerExitConfirmation(false);
+    QCOMPARE(seen.take(), QStringLiteral("closed"));
+    shell.answerExitConfirmation(true);
+    QCOMPARE(seen.take(), QString());
+    QCOMPARE(fe.quits, 0);
+
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(seen.take(), QStringLiteral("ask"));
+    shell.answerExitConfirmation(true);
+    QCOMPARE(seen.take(), QStringLiteral("closed"));
+    QCOMPARE(fe.quits, 1);
+    shell.answerExitConfirmation(true);
+    QCOMPARE(seen.take(), QString());
+    QCOMPARE(fe.quits, 1);
+}
+
+// An exit is not asked about once a quit is certain, and the question then
+// closes; when the quit is not certain after all, it is asked about again.
+void QmlBridgeTests::certainQuitIsNotAsked()
+{
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    int user_quits = 0;
+    shell.setUserQuit([&user_quits] { ++user_quits; return false; });
+    qml_test::CloseSignals seen(shell);
+
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(seen.take(), QStringLiteral("ask"));
+    shell.setQuitPending(true);
+    QCOMPARE(seen.take(), QStringLiteral("closed"));
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(seen.take(), QString());
+    QCOMPARE(user_quits, 1);
+
+    shell.setQuitPending(false);
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(seen.take(), QStringLiteral("ask"));
+    QCOMPARE(user_quits, 1);
+
+    // The end of a hold leaves the open question, and it is closed once.
+    shell.setQuitPending(false);
+    QCOMPARE(seen.take(), QString());
+    shell.setQuitPending(true);
+    shell.setQuitPending(true);
+    QCOMPARE(seen.take(), QStringLiteral("closed"));
+    QCOMPARE(user_quits, 1);
+    QCOMPARE(fe.quits, 0);
+}
+
+// A quit that sets quitRequested closes the open question, and a late Yes does
+// not quit again.
+void QmlBridgeTests::quitClosesTheQuestion()
+{
+    for (const bool core_stop : {false, true}) {
+        std::atomic<int> disconnects{0};
+        qml_test::ForwardingQuitFrontEnd fe(qml_test::FIXTURE_ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        ShellAdapter& shell = fe.provider().shell();
+        shell.setMacCloseRule(false);
+        shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+        qml_test::CloseSignals seen(shell);
+        QVERIFY(!shell.requestExit());
+        QCOMPARE(seen.take(), QStringLiteral("ask"));
+
+        if (core_stop) {
+            fe.requestQuitForCoreStop();
+        } else {
+            fe.requestQuit();
+        }
+        QCOMPARE(fe.quits, 1);
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+        shell.answerExitConfirmation(true);
+        QCOMPARE(fe.quits, 1);
+        QVERIFY(shell.requestExit());
+        QCOMPARE(fe.quits, 1);
+        QCOMPARE(seen.take(), QString());
+    }
+}
+
+// macOS keeps its rule: the close hides to the tray, or quits, and nothing is
+// asked.
 void QmlBridgeTests::macCloseRuleUnchanged()
 {
     std::atomic<int> disconnects{0};
@@ -328,19 +436,20 @@ void QmlBridgeTests::macCloseRuleUnchanged()
     bool tray = true;
     shell.setTrayAvailableProbe([&tray] { return tray; });
     shell.setWindowOptions(/*minimize_to_tray=*/false, /*minimize_on_close=*/true, /*confirm_on_close=*/true);
-    QSignalSpy minimized(&shell, &ShellAdapter::minimizeRequested);
-    QSignalSpy hidden(&shell, &ShellAdapter::hideToTrayRequested);
+    qml_test::CloseSignals seen(shell);
 
     QVERIFY(!shell.requestClose());
-    QCOMPARE(hidden.count(), 1);
+    QCOMPARE(seen.take(), QStringLiteral("hide"));
     QCOMPARE(fe.quits, 0);
 
     tray = false;
     QVERIFY(shell.requestClose());
     QCOMPARE(fe.quits, 1);
 
-    QCOMPARE(hidden.count(), 1);
-    QCOMPARE(minimized.count(), 0);
+    QVERIFY(shell.requestExit());
+    QCOMPARE(fe.quits, 2);
+
+    QCOMPARE(seen.take(), QString());
 }
 
 // A minimized window is hidden only when every condition holds.

@@ -19,6 +19,9 @@ private Q_SLOTS:
     void showMainSetsShellShown();
     void requestCloseDecides_data();
     void requestCloseDecides();
+    void exitAsksOnce();
+    void certainQuitIsNotAsked();
+    void quitClosesTheQuestion();
     void macCloseRuleUnchanged();
     void hidesWhenMinimizedDecides();
     void throwingHideMainStillClosesRunner();

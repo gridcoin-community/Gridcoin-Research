@@ -26,7 +26,8 @@ class QJSEngine;
 //! The QML singleton `Shell`: the application shell's state and requests. It is
 //! owned by QmlProvider, which hands QML this instance through create(), so it
 //! outlives every engine. Properties are read-only for QML; the C++-side
-//! setters and notify functions are called by QmlFrontEnd.
+//! setters and notify functions are called by QmlFrontEnd and by the module's
+//! other C++ classes.
 class ShellAdapter : public QObject
 {
     Q_OBJECT
@@ -62,9 +63,18 @@ public:
     //! QML calls it from the main window's close handler: true means the window
     //! may close and the application quits, as always once quitRequested is set.
     //! False: with minimize-on-close and a tray the window was minimized, or
-    //! hidden if minimize-to-tray is on or on macOS; or the quit is held and is
-    //! made later.
+    //! hidden if minimize-to-tray is on or on macOS; or requestExit()
+    //! returned false.
     Q_INVOKABLE bool requestClose();
+    //! The tray's Quit, and a close that neither minimizes nor hides. With
+    //! confirm-on-close it emits exitConfirmationRequested(), again on each call
+    //! while the question is open; not on macOS, while setQuitPending() is set,
+    //! or once quitRequested is set. True when the quit was made, now or before;
+    //! false when it waits for the answer or is held.
+    Q_INVOKABLE bool requestExit();
+    //! Closes the open question; yes also makes the user's quit. Ignored while
+    //! no question is open.
+    Q_INVOKABLE void answerExitConfirmation(bool yes);
     //! Whether a minimized main window belongs in the tray: minimize-to-tray is
     //! on, there is a tray to bring it back from and quitRequested is false.
     //! Never on macOS.
@@ -105,9 +115,13 @@ public:
     //! setWindowKeeper emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
-    //! Sets quitRequested to true.
+    //! Sets quitRequested to true and closes an open exit question.
     void setQuitRequested();
-    //! Stores the three window options. Confirm-on-close is not read yet.
+    //! True: the program is going to end whatever the user answers, because a held
+    //! quit waits, or closing an open notice ends it; an open exit question is
+    //! closed. False: exits are asked about again.
+    void setQuitPending(bool pending);
+    //! Stores the three window options.
     void setWindowOptions(bool minimize_to_tray, bool minimize_on_close, bool confirm_on_close);
     //! Replaces the live system-tray check (the default); an empty function
     //! restores the default.
@@ -143,16 +157,21 @@ signals:
     void hideMainRequested();
     void hideToTrayRequested();
     void minimizeRequested();
+    void exitConfirmationRequested();
+    void exitConfirmationClosed();
 
 private:
     //! Asks for the user's quit; true when it was made.
     bool userQuit();
+    void closeExitQuestion();
 
     GuiFrontEnd* m_frontend; //!< Never null: set from the constructor's reference.
     int m_marker;
     bool m_shown{false};
     bool m_start_minimized{false};
     bool m_quit_requested{false};
+    bool m_quit_pending{false};
+    bool m_exit_question_open{false};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
     bool m_confirm_on_close{false};

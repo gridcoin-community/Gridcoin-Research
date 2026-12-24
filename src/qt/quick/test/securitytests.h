@@ -14,7 +14,7 @@
 //! calls. Then SecurityHost and its windows (the passphrase window and the
 //! notices), the root's Lock button and Alt+7, the main window brought back
 //! below what is open, a URI accepted after a quit, and the quits that wait for
-//! a change or for a notice.
+//! a change or for a notice, with the exit question before them.
 class QmlSecurityTests : public QObject
 {
     Q_OBJECT
@@ -89,6 +89,9 @@ private Q_SLOTS:
     void userQuitCanLeave();
     void userQuitLeavesUnlock_data();
     void userQuitLeavesUnlock();
+    void certainQuitIsNotAsked();
+    void exitQuestionTexts();
+    void trayQuitAsksThenHolds();
     void autounlockNote_data();
     void autounlockNote();
     void passphraseWindowShowsItsTexts_data();

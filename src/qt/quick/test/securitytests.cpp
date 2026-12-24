@@ -13,6 +13,7 @@
 #include <interfaces/wallet.h>
 #include <qt/guiipcinfo.h>
 #include <qt/guiipcworker.h>
+#include <qt/optionsmodel.h>
 #include <qt/peertablemodel.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlcallrunner.h>
@@ -75,6 +76,7 @@ using namespace std::chrono_literals;
 using qml_test::ActivationStays;
 using qml_test::Child;
 using qml_test::Click;
+using qml_test::CloseSignals;
 using qml_test::Enabled;
 using qml_test::EvaluateIn;
 using qml_test::LogCapture;
@@ -83,6 +85,7 @@ using qml_test::MarkingTranslator;
 using qml_test::NoQuitOnLastWindow;
 using qml_test::Preamble;
 using qml_test::Press;
+using qml_test::PumpThrough;
 using qml_test::ReapPool;
 using qml_test::TakeFailures;
 using qml_test::Text;
@@ -3598,6 +3601,201 @@ void QmlSecurityTests::userQuitCanLeave()
         b.shell().requestQuit();
         QCOMPARE(b.fe.quits, 1);
     }
+}
+
+// Once a held quit waits, or closing a notice will quit, an exit is not asked
+// about, and a question that was open closes.
+void QmlSecurityTests::certainQuitIsNotAsked()
+{
+    qml_test::Watchdog watchdog("certainQuitIsNotAsked");
+    NoQuitOnLastWindow no_quit;
+    // Turns the question on and asks for an exit; true when it was asked about.
+    const auto ask = [](ShellAdapter& shell) {
+        shell.setMacCloseRule(false);
+        shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+        CloseSignals seen(shell);
+        return !shell.requestExit() && seen.take() == QLatin1String("ask");
+    };
+
+    // (1) A user's quit, then a stop by the core, held by a running change.
+    for (const bool core_stop : {false, true}) {
+        Bench b;
+        b.encrypted();
+        b.fake.hold_change = true;
+        b.attach(/*split=*/true);
+        Spies spies(b.security());
+        QVERIFY(StartCall(b, spies, SecurityAdapter::ChangePassphrase) != 0);
+        QVERIFY(ask(b.shell()));
+        CloseSignals seen(b.shell());
+        if (core_stop) {
+            b.fe.requestQuitForCoreStop();
+        } else {
+            b.shell().requestQuit();
+        }
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+        QVERIFY(!b.shell().requestExit());
+        QVERIFY(PumpThrough(100ms));
+        QCOMPARE(seen.take(), QString());
+        QVERIFY(b.security().quitHeld());
+        QCOMPARE(b.fe.quits, 0);
+    }
+
+    // (2) An encryption has finished; closing its notice quits.
+    {
+        Bench b;
+        b.attach();
+        Spies spies(b.security());
+        QVERIFY(ask(b.shell()));
+        CloseSignals seen(b.shell());
+        const quint64 id = Encrypt(b.security(), spies);
+        QCOMPARE(LastResult(spies.finished, id), SecurityAdapter::Encrypted);
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+        QVERIFY(b.shell().requestExit());
+        QVERIFY(PumpThrough(100ms));
+        QCOMPARE(seen.take(), QString());
+        QCOMPARE(b.fe.quits, 1);
+    }
+
+    // (3) An encryption threw: closing its notice hands the error over instead
+    // of quitting, and the next exit is asked about again.
+    {
+        Bench b;
+        b.fake.encrypt_throw = "disk";
+        b.attach();
+        Spies spies(b.security());
+        QVERIFY(ask(b.shell()));
+        CloseSignals seen(b.shell());
+        const quint64 id = Encrypt(b.security(), spies);
+        QCOMPARE(LastResult(spies.finished, id), SecurityAdapter::Unknown);
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+        b.security().acknowledge(id);
+        QVERIFY(qml_test::PumpUntil([] { return qml_test::g_failed.size() == 1; }, WAIT_BOUND));
+        // The error came over the serial lane; a second one would too.
+        QVERIFY(WaitSerialLane(b.fe));
+        const auto failures = TakeFailures();
+        QCOMPARE(failures.size(), std::size_t{1});
+        QCOMPARE(failures.front().first, std::string("disk"));
+        QCOMPARE(seen.take(), QString());
+        QVERIFY(ask(b.shell()));
+        QCOMPARE(b.fe.quits, 0);
+    }
+
+    // (4) A passphrase change has finished and no quit waits: closing its notice
+    // does not quit, so an exit is asked about.
+    {
+        Bench b;
+        b.encrypted();
+        b.attach();
+        Spies spies(b.security());
+        const quint64 id = StartCall(b, spies, SecurityAdapter::ChangePassphrase);
+        QVERIFY(id != 0);
+        QVERIFY(WaitFinished(spies.finished, id));
+        QCOMPARE(LastResult(spies.finished, id), SecurityAdapter::Changed);
+        QVERIFY(ask(b.shell()));
+        CloseSignals seen(b.shell());
+        QCOMPARE(b.fe.quits, 0);
+        b.shell().answerExitConfirmation(false);
+        b.security().acknowledge(id);
+        QVERIFY(PumpThrough(100ms));
+        QCOMPARE(b.fe.quits, 0);
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+    }
+}
+
+// The exit question's title and text are the Widgets front end's, translated
+// with its translations.
+void QmlSecurityTests::exitQuestionTexts()
+{
+    NoQuitOnLastWindow no_quit;
+    MarkingTranslator marking({QStringLiteral("BitcoinGUI")});
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    fe.construct();
+    QVERIFY2(fe.rootObject(), "the root did not load");
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    QVERIFY(QCoreApplication::installTranslator(&marking));
+    qml_test::ScopeExit remove([&marking] { QCoreApplication::removeTranslator(&marking); });
+
+    QVERIFY(!shell.requestExit());
+    QObject* const question = fe.rootObject()->property("confirmExitWindow").value<QObject*>();
+    QVERIFY(question);
+    QCOMPARE(question->property("title").toString(), QStringLiteral("[BitcoinGUI] Close Confirmation"));
+    QStringList texts;
+    for (const QObject* child : question->findChildren<QObject*>()) texts << child->property("text").toString();
+    // The header repeats the window's title.
+    QVERIFY2(texts.contains(QStringLiteral("[BitcoinGUI] Close Confirmation")), qPrintable(texts.join(QLatin1Char('|'))));
+    QVERIFY2(texts.contains(QStringLiteral("[BitcoinGUI] Exit the Gridcoin wallet?")), qPrintable(texts.join(QLatin1Char('|'))));
+    QCOMPARE(Child(question, "confirmExitYes")->property("text").toString(), QStringLiteral("Yes"));
+    QCOMPARE(Child(question, "confirmExitNo")->property("text").toString(), QStringLiteral("No"));
+    shell.answerExitConfirmation(false);
+}
+
+// The tray's Quit while a change runs: the question first, then, after Yes, the
+// change's window again and the quit that waits for the change, once and with
+// no second question.
+void QmlSecurityTests::trayQuitAsksThenHolds()
+{
+    qml_test::Watchdog watchdog("trayQuitAsksThenHolds");
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness(std::make_unique<qml_test::SecurityFakeWallet>());
+    qml_test::ScopeExit reap(ReapPool);
+    qml_test::SecurityFakeWallet& fake = FakeOf(harness);
+    fake.setPassphrase("old");
+    fake.setLockState(true, true, false);
+    fake.hold_change = true;
+    harness.options.setData(harness.options.index(OptionsModel::ConfirmOnClose), true, Qt::EditRole);
+    GuiIpcWorker worker(GuiIpcWorker::Role::Modal);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&] {
+        fake.releaseAll();
+        fe.detachModels();
+    });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    SecurityAdapter& security = fe.provider().security();
+    Spies spies(security);
+    CloseSignals seen(shell);
+
+    // What StartCall() needs of a bench.
+    struct {
+        qml_test::SecurityFakeWallet& fake;
+        SecurityAdapter& adapter;
+        SecurityAdapter& security() { return adapter; }
+    } bench{fake, security};
+    const quint64 id = StartCall(bench, spies, SecurityAdapter::ChangePassphrase);
+    QVERIFY(id != 0);
+    const QPointer<QQuickWindow> window(WaitWindow(fe.rootObject()));
+    QVERIFY(window);
+
+    QString error;
+    EvaluateIn(fe.rootObject(), QStringLiteral("trayQuit.triggered()"), error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(seen.take(), QStringLiteral("ask"));
+    QObject* const question = fe.rootObject()->property("confirmExitWindow").value<QObject*>();
+    QVERIFY(Visible(question));
+    QVERIFY(!security.quitHeld());
+
+    QVERIFY(Click(Child(question, "confirmExitYes")));
+    QVERIFY(security.quitHeld());
+    QVERIFY(Visible(Child(window, "heldPage")));
+    QVERIFY2(qml_test::PumpUntil([&] { return window && QGuiApplication::focusWindow() == window.data(); }, WAIT_BOUND),
+             "the change's window did not come back after the question");
+    QCOMPARE(fe.quits, 0);
+
+    fake.releaseAll();
+    QVERIFY(WaitFinished(spies.finished, id));
+    QWindow* notice = WaitNotice();
+    QVERIFY(notice);
+    QCOMPARE(fe.quits, 0);
+    QVERIFY(Dismiss(notice));
+    QVERIFY(qml_test::PumpUntil([&] { return fe.quits > 0; }, WAIT_BOUND));
+    QVERIFY(PumpThrough(100ms));
+    QCOMPARE(fe.quits, 1);
+    QCOMPARE(seen.take(), QStringLiteral("closed"));
 }
 
 void QmlSecurityTests::userQuitLeavesUnlock_data()

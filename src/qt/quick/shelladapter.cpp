@@ -58,7 +58,32 @@ bool ShellAdapter::requestClose()
         }
         return false;
     }
+    return requestExit();
+}
+
+bool ShellAdapter::requestExit()
+{
+    if (m_quit_requested) return true;
+    if (m_confirm_on_close && !m_mac_close_rule && !m_quit_pending) {
+        m_exit_question_open = true;
+        emit exitConfirmationRequested();
+        return false;
+    }
     return userQuit();
+}
+
+void ShellAdapter::answerExitConfirmation(bool yes)
+{
+    if (!m_exit_question_open) return;
+    closeExitQuestion();
+    if (yes) userQuit();
+}
+
+void ShellAdapter::closeExitQuestion()
+{
+    if (!m_exit_question_open) return;
+    m_exit_question_open = false;
+    emit exitConfirmationClosed();
 }
 
 bool ShellAdapter::hidesWhenMinimized() const
@@ -120,6 +145,13 @@ void ShellAdapter::setQuitRequested()
     if (m_quit_requested) return;
     m_quit_requested = true;
     emit quitRequestedChanged();
+    closeExitQuestion();
+}
+
+void ShellAdapter::setQuitPending(bool pending)
+{
+    m_quit_pending = pending;
+    if (pending) closeExitQuestion();
 }
 
 void ShellAdapter::setWindowOptions(bool minimize_to_tray, bool minimize_on_close, bool confirm_on_close)

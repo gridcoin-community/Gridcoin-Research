@@ -103,8 +103,9 @@ public:
     using HoldEnded = std::function<void(bool may_quit)>;
 
     //! `marker` identifies the provider that owns this instance. `frontend`
-    //! is asked to quit, and `shell` tells a split (-multiprocess) build; both
-    //! must outlive this object.
+    //! is asked to quit. `shell` tells a split (-multiprocess) build, and is told
+    //! of an ending whose notice ends the program when it is closed. Both must
+    //! outlive this object.
     SecurityAdapter(int marker, GuiFrontEnd& frontend, ShellAdapter& shell);
     //! A change or an unlock still running no longer reports to this object.
     ~SecurityAdapter() override;

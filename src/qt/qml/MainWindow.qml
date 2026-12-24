@@ -17,9 +17,10 @@ ApplicationWindow {
 
     // Shell.requestClose() minimizes the window or hides it to the tray (and
     // refuses the close) or quits the application. It also refuses the close
-    // while the quit is held for a passphrase change or an encryption's
-    // message; once the message about how that ended is closed, the application
-    // quits by itself, and this window goes with it.
+    // while it asks whether to exit, and while the quit is held for a
+    // passphrase change or an encryption's message; once the message about how
+    // that ended is closed, the application quits by itself, and this window
+    // goes with it.
     onClosing: (close) => {
         close.accepted = Shell.requestClose()
     }

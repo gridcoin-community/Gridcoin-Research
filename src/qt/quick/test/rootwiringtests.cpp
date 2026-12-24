@@ -19,16 +19,21 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QEvent>
+#include <QFile>
 #include <QGuiApplication>
+#include <QIODevice>
 #include <QMetaObject>
 #include <QPointer>
+#include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QQmlExpression>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QRect>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
@@ -54,6 +59,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using qml_test::LoopReturns;
 using qml_test::NoQuitOnLastWindow;
 using qml_test::ReapPool;
 
@@ -448,6 +454,14 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
         MessageWindow(fe)->close();
         QVERIFY2(qml_test::PumpUntil([&] { return MessageWindow(fe) == nullptr; }, 2s),
                  "the dismissed message's window was not cleared");
+        ShellAdapter& shell = fe.provider().shell();
+        shell.setMacCloseRule(false);
+        shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+        QVERIFY(!shell.requestExit());
+        QVERIFY2(RootWindow(fe, "confirmExitWindow") && RootWindow(fe, "confirmExitWindow")->isVisible(),
+                 "the exit question was not shown");
+        QVERIFY(qml_test::PumpThrough(50ms));
+        shell.answerExitConfirmation(false);
         // showAboutWindow is the About window's only creator, so the call
         // loads the window's file.
         QMetaObject::invokeMethod(fe.rootObject(), "showAboutWindow");
@@ -468,7 +482,8 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("PassphraseWindow.qml"), QStringLiteral("SecurityNoticeWindow.qml"),
                             QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
-                            QStringLiteral("SaveFolderDialog.qml")};
+                            QStringLiteral("SaveFolderDialog.qml"),
+                            QStringLiteral("ConfirmExitWindow.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {
@@ -858,6 +873,278 @@ void QmlRootWiringTests::hideMainHidesAViewsWindow()
     fe.detachModels();
 
     QVERIFY2(!console->isVisible(), "a window a view opened stayed visible after hideMain");
+}
+
+// The root's own hide takes the exit question too, without the sweep of every
+// window that QmlFrontEnd::hideMain() makes.
+void QmlRootWiringTests::hideMainHidesTheQuestion()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    QVERIFY2(Start(fe), "the root did not load");
+    QVERIFY(!shell.requestExit());
+    const QPointer<QQuickWindow> question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY(question && question->isVisible());
+    shell.notifyHideMain();
+    QVERIFY2(question && !question->isVisible(), "the exit question stayed visible after hideMainRequested");
+}
+
+// The tray's Quit and the close button open one question; Yes quits, and No,
+// Escape and its own close keep the wallet open. It is destroyed each time.
+void QmlRootWiringTests::confirmWindowWiring()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([] { return false; });
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    QVERIFY2(Start(fe), "the root did not load");
+    QQuickWindow* main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
+    qml_test::CloseSignals seen(shell);
+    QPointer<QQuickWindow> question;
+    const auto gone = [&] {
+        if (RootWindow(fe, "confirmExitWindow")) return false;
+        // Past the deferred destroy().
+        if (!qml_test::PumpThrough(100ms)) return false;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return question.isNull() && !RootWindow(fe, "confirmExitWindow");
+    };
+    const auto click = [&](const char* name) {
+        QObject* button = question ? question->findChild<QObject*>(QString::fromLatin1(name)) : nullptr;
+        return button && QMetaObject::invokeMethod(button, "clicked");
+    };
+
+    // The tray's Quit, then the close button: one question.
+    QString error;
+    Evaluate(fe, QStringLiteral("trayQuit.triggered()"), error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY2(question && question->isVisible(), "the tray's Quit did not ask");
+    QCOMPARE(question->modality(), Qt::ApplicationModal);
+    QVERIFY(!shell.requestClose());
+    QCOMPARE(RootWindow(fe, "confirmExitWindow"), question.data());
+    // A further request brings the open question back.
+    question->showMinimized();
+    QVERIFY(!shell.requestExit());
+    QCOMPARE(RootWindow(fe, "confirmExitWindow"), question.data());
+    QVERIFY2(!(question->windowStates() & Qt::WindowMinimized), "a further exit left the question minimized");
+    QVERIFY(click("confirmExitNo"));
+    QVERIFY2(!question || !question->isVisible(), "the answered question stayed on screen");
+    QVERIFY2(gone(), "the question was not destroyed after No");
+
+    // The close button of the main window, then Escape.
+    QVERIFY(!main->close());
+    QVERIFY(main->isVisible());
+    question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY2(question && question->isVisible(), "the close did not ask");
+    question->requestActivate();
+    QVERIFY(qml_test::PumpUntil([&] { return question && question->isActive(); }, qml_test::WAIT_BOUND));
+    QTest::keyClick(question.data(), Qt::Key_Escape);
+    QVERIFY2(gone(), "the question was not destroyed after Escape");
+
+    // The question's own close button.
+    QVERIFY(!shell.requestExit());
+    question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY(question);
+    question->close();
+    QVERIFY2(gone(), "the question was not destroyed after its close");
+    QCOMPARE(fe.quits, 0);
+    QVERIFY2(main->isVisible(), "the main window did not stay open");
+    QCOMPARE(seen.take(), QStringLiteral("ask ask ask closed ask closed ask closed"));
+
+    // Yes.
+    QVERIFY(!shell.requestExit());
+    question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY(click("confirmExitYes"));
+    QCOMPARE(fe.quits, 1);
+    QVERIFY2(gone(), "the question was not destroyed after Yes");
+    QCOMPARE(seen.take(), QStringLiteral("ask closed"));
+
+    // A file that does not load: the close quits, once, without an error in a
+    // handler, and the log names the file.
+    QObject scope;
+    QStringList errors;
+    QObject::connect(QQmlEngine::contextForObject(fe.rootObject())->engine(), &QQmlEngine::warnings, &scope,
+                     [&errors](const QList<QQmlError>& warnings) {
+                         for (const QQmlError& warning : warnings) errors << warning.toString();
+                     });
+    const QVariant file = fe.rootObject()->property("confirmExitFile");
+    QVERIFY(fe.rootObject()->setProperty("confirmExitFile", QStringLiteral("Missing.qml")));
+    g_messages.clear();
+    g_previous_handler = qInstallMessageHandler(CollectMessage);
+    main->close();
+    const bool waited = qml_test::PumpThrough(100ms);
+    qInstallMessageHandler(g_previous_handler);
+    QVERIFY(waited);
+    // The root answers inside the request's signal, which it hears before
+    // `seen` does, so the end of the question is recorded first.
+    QCOMPARE(seen.take(), QStringLiteral("closed ask"));
+    const QStringList logged = g_messages.filter(QStringLiteral("the exit question could not be shown"));
+    QCOMPARE(logged.size(), qsizetype(1));
+    QVERIFY2(logged.front().contains(QStringLiteral("Missing.qml")), qPrintable(logged.front()));
+    QCOMPARE(fe.quits, 2);
+    QVERIFY(!RootWindow(fe, "confirmExitWindow"));
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QLatin1Char('\n'))));
+
+    // A file that loads, but nothing can be created from it: the close quits
+    // here too.
+    QTemporaryDir dir;
+    QFile needs(dir.filePath(QStringLiteral("NeedsAProperty.qml")));
+    QVERIFY(needs.open(QIODevice::WriteOnly));
+    QVERIFY(needs.write("import QtQuick\nItem { required property int neverGiven }\n") > 0);
+    needs.close();
+    QVERIFY(fe.rootObject()->setProperty("confirmExitFile", QUrl::fromLocalFile(needs.fileName()).toString()));
+    g_messages.clear();
+    g_previous_handler = qInstallMessageHandler(CollectMessage);
+    main->close();
+    const bool waited_again = qml_test::PumpThrough(100ms);
+    qInstallMessageHandler(g_previous_handler);
+    QVERIFY(waited_again);
+    QVERIFY2(seen.take() == QLatin1String("closed ask"), "a question that cannot be created was left open");
+    QCOMPARE(g_messages.filter(QStringLiteral("the exit question could not be shown")).size(), qsizetype(1));
+    QCOMPARE(fe.quits, 3);
+    QVERIFY(!RootWindow(fe, "confirmExitWindow"));
+    QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QLatin1Char('\n'))));
+    QVERIFY(fe.rootObject()->setProperty("confirmExitFile", file));
+
+    // A quit from elsewhere takes the question away.
+    QVERIFY(!shell.requestExit());
+    question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY(question);
+    shell.setQuitRequested();
+    QVERIFY2(gone(), "the question was not destroyed by a quit");
+    QCOMPARE(fe.quits, 3);
+    QCOMPARE(seen.take(), QStringLiteral("ask closed"));
+}
+
+// Return and Enter press the button that has the focus, and Yes has it first.
+void QmlRootWiringTests::confirmWindowKeys()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    QVERIFY2(Start(fe), "the root did not load");
+    int quits = 0;
+    for (const bool yes : {true, false}) {
+        for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Enter}) {
+            QVERIFY(!shell.requestExit());
+            const QPointer<QQuickWindow> question = RootWindow(fe, "confirmExitWindow");
+            QVERIFY(question);
+            question->requestActivate();
+            QVERIFY(qml_test::PumpUntil([&] { return question && question->isActive(); }, qml_test::WAIT_BOUND));
+            if (!yes) {
+                QQuickItem* no = question->findChild<QQuickItem*>(QStringLiteral("confirmExitNo"));
+                QVERIFY(no);
+                no->forceActiveFocus();
+            }
+            QTest::keyClick(question.data(), key);
+            if (yes) ++quits;
+            QVERIFY2(!RootWindow(fe, "confirmExitWindow"), "the key did not answer the question");
+            // Past the deferred destroy().
+            QVERIFY(qml_test::PumpThrough(100ms));
+            QCOMPARE(fe.quits, quits);
+        }
+    }
+}
+
+// A URI, a tray click and a core message leave the open question active.
+// Another modal window comes back after it.
+void QmlRootWiringTests::nothingCoversTheQuestion()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setWindowOptions(false, false, /*confirm_on_close=*/true);
+    QVERIFY2(Start(fe), "the root did not load");
+    QQuickWindow* main = RootWindow(fe, "mainWindow");
+    QVERIFY(main);
+    QVERIFY(!shell.requestExit());
+    const QPointer<QQuickWindow> question = RootWindow(fe, "confirmExitWindow");
+    QVERIFY(question);
+    // The offscreen platform reports no stacking; the activation, which goes
+    // with each raise, stands for it.
+    const auto active = [&] {
+        return qml_test::PumpThrough(200ms) && question && QGuiApplication::focusWindow() == question.data();
+    };
+
+    main->hide();
+    emit fe.provider().sendAdapter().uriAccepted();
+    QVERIFY2(active(), "a URI covered the question");
+    QVERIFY(main->isVisible());
+
+    main->hide();
+    ClickTray(fe);
+    QVERIFY2(active(), "a tray click covered the question");
+    QVERIFY(main->isVisible());
+
+    Notify(fe, "c1", "m1", false);
+    QVERIFY(qml_test::PumpUntil([&] { return Showing(fe, "c1"); }, qml_test::WAIT_BOUND));
+    QVERIFY2(active(), "a core message covered the question");
+
+    // A modal message, then the question over it, then the main window between.
+    shell.answerExitConfirmation(false);
+    QVERIFY(MessageWindow(fe)->close());
+    QVERIFY(qml_test::PumpUntil([&] { return MessageWindow(fe) == nullptr; }, qml_test::WAIT_BOUND));
+    Notify(fe, "c2", "m2", true);
+    QVERIFY(qml_test::PumpUntil([&] { return Showing(fe, "c2"); }, qml_test::WAIT_BOUND));
+    QVERIFY(!shell.requestExit());
+    ClickTray(fe);
+    QVERIFY(qml_test::PumpThrough(200ms));
+    QVERIFY(QGuiApplication::focusWindow() == RootWindow(fe, "confirmExitWindow"));
+    shell.answerExitConfirmation(false);
+    QVERIFY2(qml_test::PumpUntil([&] { return QGuiApplication::focusWindow() == MessageWindow(fe); }, qml_test::WAIT_BOUND),
+             "the modal message did not come back after the question");
+
+    // When a quit closes the question, the windows it covered are left alone.
+    MessageWindow(fe)->showMinimized();
+    QVERIFY(!shell.requestExit());
+    shell.setQuitRequested();
+    QVERIFY(qml_test::PumpThrough(200ms));
+    QVERIFY(!RootWindow(fe, "confirmExitWindow"));
+    QVERIFY2(MessageWindow(fe) && (MessageWindow(fe)->windowStates() & Qt::WindowMinimized),
+             "a quit brought a minimized message back");
+}
+
+// Qt's own quit event is neither refused nor asked about with minimize-on-close
+// and confirm-on-close on: a session that ends must not wait for this program.
+void QmlRootWiringTests::quitEventIsNotRefused()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    ShellAdapter& shell = fe.provider().shell();
+    shell.setMacCloseRule(false);
+    shell.setTrayAvailableProbe([] { return true; });
+    shell.setWindowOptions(false, /*minimize_on_close=*/true, /*confirm_on_close=*/true);
+    QVERIFY2(Start(fe), "the root did not load");
+    qml_test::CloseSignals seen(shell);
+
+    bool accepted = false;
+    bool returned = false;
+    {
+        qml_test::Watchdog dog("quitEventIsNotRefused");
+        returned = LoopReturns([&accepted] {
+            QEvent quit(QEvent::Quit);
+            QCoreApplication::sendEvent(qApp, &quit);
+            accepted = quit.isAccepted();
+        }, qml_test::WAIT_BOUND);
+    }
+    QVERIFY(accepted);
+    QVERIFY(returned);
+    QCOMPARE(seen.take(), QString());
+    QCOMPARE(fe.quits, 0);
 }
 
 // A window minimized while it was maximized comes back maximized.

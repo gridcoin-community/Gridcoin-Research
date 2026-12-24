@@ -23,6 +23,10 @@ Item {
     // The window of the current message, or of the last dismissed one until
     // showNextCoreMessage() destroys it.
     property var coreMessageWindow: null
+    // The open exit question, or null. The file is a property so that a test
+    // can name one that does not load.
+    property var confirmExitWindow: null
+    property string confirmExitFile: "ConfirmExitWindow.qml"
 
     // The stored theme. The root loads before the models attach, so this
     // first shows the default and then follows Settings.appliedTheme, at
@@ -62,6 +66,7 @@ Item {
             if (mainWindow) mainWindow.hide()
             if (aboutWindow) aboutWindow.hide()
             if (coreMessageWindow) coreMessageWindow.hide()
+            if (confirmExitWindow) confirmExitWindow.hide()
             if (splashWindow) splashWindow.hide()
             if (onboardingWindow) onboardingWindow.hide()
         }
@@ -70,6 +75,22 @@ Item {
         }
         function onMinimizeRequested() {
             Shell.minimizeWindow()
+        }
+        function onExitConfirmationRequested() {
+            showConfirmExitWindow()
+        }
+        function onExitConfirmationClosed() {
+            // Destroyed as SecurityHost.qml destroys its windows, and after the
+            // window's own closing handler, which can be the caller.
+            const answered = confirmExitWindow
+            if (answered === null) return
+            confirmExitWindow = null
+            answered.hide()
+            Qt.callLater(function() {
+                answered.destroy()
+                // Another modal window it covered may be below the main window.
+                if (!Shell.quitRequested) Shell.raiseModalWindow()
+            })
         }
         function onCoreMessage(caption, message, modal) {
             // The front end wrote a modal message to the log when it was
@@ -118,7 +139,7 @@ Item {
                 // As in the Widgets front end, the tray offers no action until
                 // the main window has been shown.
                 enabled: Shell.shown
-                onTriggered: Qt.quit()
+                onTriggered: Shell.requestExit()
             }
         }
     }
@@ -281,6 +302,25 @@ Item {
     function coreMessageDismissed() {
         currentMessage = null
         Qt.callLater(showNextCoreMessage)
+    }
+
+    // Without its window nobody could answer the question, and the close button
+    // would do nothing, so it is then answered with Yes.
+    function showConfirmExitWindow() {
+        if (confirmExitWindow !== null) {
+            Shell.raiseModalWindow()
+            return
+        }
+        var component = Qt.createComponent(confirmExitFile)
+        confirmExitWindow = component.status === Component.Ready ? component.createObject(root) : null
+        if (confirmExitWindow === null) {
+            console.warn("WindowManager: the exit question could not be shown: " + component.errorString())
+            Shell.answerExitConfirmation(true)
+            return
+        }
+        confirmExitWindow.show()
+        confirmExitWindow.raise()
+        if (!Shell.raiseModalWindow()) confirmExitWindow.requestActivate()
     }
 
     function showOnboardingWindow() {
