@@ -12,10 +12,16 @@ if(COMMAND qt_policy AND QT_KNOWN_POLICY_QTP0004)
     qt_policy(SET QTP0004 NEW)
 endif()
 
+# The libraries here hold no C++ but what Qt generates. The code qmlcachegen
+# writes for a QML file draws -Wrange-loop-bind-reference, part of the tree's
+# -Wloop-analysis, from Clang with Qt 6.12, so each library turns that one
+# warning off.
+
 # MMPTheme: the theme singleton and the controls it styles.
 set_source_files_properties(plugins/MMPTheme/MMPTheme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_library(gridcoinqmltheme STATIC)
 set_target_properties(gridcoinqmltheme PROPERTIES AUTOMOC ON)
+target_compile_options(gridcoinqmltheme PRIVATE "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-range-loop-bind-reference>")
 qt_add_qml_module(gridcoinqmltheme
     URI MMPTheme
     VERSION 1.0
@@ -39,6 +45,7 @@ qt_add_qml_module(gridcoinqmltheme
 set_source_files_properties(plugins/CurrentTime/CurrentTime.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_library(gridcoinqmltime STATIC)
 set_target_properties(gridcoinqmltime PROPERTIES AUTOMOC ON)
+target_compile_options(gridcoinqmltime PRIVATE "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-range-loop-bind-reference>")
 qt_add_qml_module(gridcoinqmltime
     URI CurrentTime
     VERSION 1.0
@@ -51,6 +58,7 @@ qt_add_qml_module(gridcoinqmltime
 # Gridcoin.App: the root (WindowManager.qml) and the screens and components it creates.
 qt_add_library(gridcoinqmlapp STATIC)
 set_target_properties(gridcoinqmlapp PROPERTIES AUTOMOC ON)
+target_compile_options(gridcoinqmlapp PRIVATE "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-range-loop-bind-reference>")
 qt_add_qml_module(gridcoinqmlapp
     URI Gridcoin.App
     VERSION 1.0

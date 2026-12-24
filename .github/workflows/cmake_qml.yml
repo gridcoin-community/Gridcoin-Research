@@ -219,13 +219,10 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       # The bundle, the QML tests and the daemon that deploy_qml copies in.
-      # Not wrapped in check-build-warnings.sh yet: the C++ that Homebrew Qt's
-      # qmlcachegen writes for each QML file draws Apple clang's
-      # -Wrange-loop-bind-reference, and the scan would fail the step on it.
-      # Scanning this step waits on a follow-up change that keeps the
-      # generated code's warnings out of the scan.
       - name: Build
-        run: cmake --build build --target gridcoinresearch-qml test_gridcoin-qml gridcoinresearchd
+        run: |
+          ./contrib/devtools/check-build-warnings.sh -- \
+            cmake --build build --target gridcoinresearch-qml test_gridcoin-qml gridcoinresearchd
 
       # As in qml-linux: the import path variables are cleared, so the module
       # has to resolve through the test binary's own import path.
