@@ -28,10 +28,12 @@ names later changes will add.
   `QtQml`, among them the root `WindowManager.qml` that `gridcoinresearch-qml` loads, the theme
   and the clock, so the executable and `test_gridcoin-qml` (which loads them) need
   `qml6-module-qtqml-models`. Three carried files import `Qt5Compat.GraphicalEffects`
-  (section 8), whose types do not load without Qt Shader Tools.
+  (section 8), whose types do not load without Qt Shader Tools. The backup's folder button
+  needs `qml6-module-qtquick-dialogs` and `qml6-module-qt-labs-folderlistmodel`; without them
+  only that button is missing.
 - `install_dependencies.sh` with `ENABLE_QML=true` installs the Qt5Compat GraphicalEffects
-  module only on Debian, Ubuntu and Linux Mint. On every other system a QML build installs
-  it, with Qt Shader Tools, by hand.
+  module and the folder button's two modules only on Debian, Ubuntu and Linux Mint. On every
+  other system a QML build installs them, with Qt Shader Tools, by hand.
 - `gridcoinresearch-qml` compiles its QML root at start, before it opens its log or connects
   to a daemon, and exits with a message naming what failed when the root does not compile;
   when the Qt5Compat effects module is the cause, the message says so.
@@ -240,6 +242,34 @@ captions are QML's; one with a Widgets twin is in its twin's context.
 | `lock()` | invokable | Locks the wallet on the serial lane and returns an id: `finished(id, Locked)`, or `Failed` when the call returned false or threw. A lost connection finishes nothing: the front end's `on_disconnect` has it. |
 | `busyChanged`, `inFlightChanged`, `cancellingChanged`, `quitHeldChanged`, `encryptingChanged`, `oldBackupsChanged`, `capsLockOnChanged` | signals | The matching property changed. |
 
+`WalletBackup` (singleton): saves the wallet file and the configuration file, or the settings file when the core runs as
+another account, as `BitcoinGUI::backupWallet` does. An existing file is never replaced. Lane: serial for the core's
+paths, the modal `GuiIpcWorker` for the copy, and none for the checks of a path, which look at the disk on the GUI
+thread. It asks for the passphrase through `WalletOps`, and only when the wallet needs one. A backup never holds a quit.
+From an accepted `submit` until `finished`, or until detach when an error keeps `finished` away, the backup holds the
+prompt latch: sends, settings changes that ask the wallet, and `Security`'s encryption, passphrase change and unlock are
+refused as busy; the lock is not. While only the form is open, just a second backup is refused.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `walletPath`, `secondPath` | properties, string | The form's two paths: suggested at `formRequested`, then as the last `setFolder` or `submit` left them. |
+| `settingsInstead` | property, bool | The second file is the settings file: the configuration file is then the administrator's, and the core does not send it. |
+| `folderOnly` | property, bool | The application runs in a Flatpak, where a typed path can lead into the sandbox. The paths start empty, and the form only offers the folder dialog. |
+| `problem` | property, string | Why the last `setFolder` or `submit` was refused. Plain text. |
+| `cancelling` | property, bool | The copy was asked to stop and has not returned yet. |
+| `statusText`, `progress` | properties | What the copy is doing, as plain text, and how much of the current file has arrived: 0 to 1, or -1 when that is not known. |
+| `Result` | enum | `NotReady` (unattached, or the runner, closed at quit, refused the call), `Busy` (a backup is open, the prompt latch is held, or the runner, closed at quit, refused the read before the passphrase), `Cancelled`, `Failed` or `Done`. |
+| `start()` | invokable | Starts a backup and returns its id at once. |
+| `formRequested(id)` | signal | The form is to be shown. |
+| `startFolder(path)`, `localFolder(url)` | invokables | Where a folder dialog starts for a field that holds `path`, and the local folder a dialog's URL names, or an empty string. |
+| `setFolder(id, folder, wallet, second)` | invokable | Moves both paths, given as they are in the fields, to a folder. Each keeps the name the user typed; a path without a name gets the core's, and a suggestion is made again. A name that is taken is numbered. False, with `problem` set, when `folder` is no local folder. |
+| `submit(id, wallet, second)` | invokable | Checks both paths. False, with `problem` set and nothing written, when one is refused; otherwise the form is to be closed, because the passphrase is asked in the main window. |
+| `copyStarted(id)` | signal | The copy runs. |
+| `cancel(id)` | invokable | Finishes the backup while it waits at its form. While the paths are read or the passphrase is asked it returns false; `WalletOps` cancels the latter. During the copy it asks the copy to stop and returns true, and the backup finishes when the copy has returned: `Cancelled`, or as the copy ended when the cancel came too late; after a lost connection it does not finish. The core first makes a copy of the wallet for itself, and that does not see the cancel. At any other time, and for an id that is not open, it returns false and changes nothing; so do `setFolder` and `submit` unless the backup waits at its form. |
+| `finished(id, result, title, text)` | signal | The backup ended. The text is plain: what became of each file that was tried, or why the copy did not begin; it is empty when there is nothing to tell. After a failure or a cancel the files that follow are neither tried nor named. After a lost connection a backup finishes nothing: the front end's `on_disconnect` has it, and the log names the files that were saved. Any other exception from reading the core's paths, or while `WalletOps` asks for the passphrase, goes to `on_failure` in the same way. In both cases the backup stays open until detach. |
+| `formChanged`, `progressChanged` | signals | A matching property changed. |
+
 ### `Shell` (singleton)
 
 | Name | Kind | Meaning |
@@ -260,7 +290,7 @@ captions are QML's; one with a Widgets twin is in its twin's context.
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
 | `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the message about how that ended is closed, or, while a change runs, when the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
-| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host after showing one of its windows; and the About window after opening its version window. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host and the backup host after showing one of their windows; and the About window after opening its version window. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` also emits it, non-modal, on the GUI thread, for a config file it cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
@@ -485,7 +515,9 @@ module has two waits on the GUI thread by design: one inside the event loop,
 `WalletOpGate::detach()`, which `QmlFrontEnd::detachWallet` calls after that drain, does not
 wait for a passphrase check still running on the modal `GuiIpcWorker`: it cancels it, and ends
 a capability already granted. `SecurityAdapter::detach()` cancels a change or an unlock still
-running there, logs its name, and does not wait for it either. In the split build a call still blocked there ends when
+running there, logs its name, and does not wait for it either; nor does `WalletBackup::detach()`
+wait for a backup's copy, which it cancels: a copy of the wallet that the core has begun is
+finished first, and nothing is written after it. In the split build a call still blocked there ends when
 the connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
 `Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
 trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
@@ -578,7 +610,7 @@ The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcW
 
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
-The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a call still running on the modal worker, this check or one of `Security`'s, keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so `Security`'s passphrase prompts are refused too), and a dropped release is posted again by the next request.
+The gate's serial closures capture what they need of the `Wallet&`, the request's lease (a `std::shared_ptr` holding the `Wallet&` and two flags), a result holder, the operation's own closure and a check's exception, never the gate. The check's closure shares ownership of the wallet instead, since it can outlive the detach, and reaches the gate only through a pointer that `detach()` clears. After `detach()` only a call still running on the modal worker, this check, one of `Security`'s or a backup's copy, keeps the wallet for the module, and with it the connection's event loop. The rule above on `QmlCallRunner::bumpGeneration` covers the gate, since `WalletOps.busy` implies attached: for the gate, a dropped delivery leaves the shared prompt latch held until detach (so `Security`'s passphrase prompts are refused too), and a dropped release is posted again by the next request.
 
 The wallet security prompts. `Security` runs the passphrase change and the unlock on the modal `GuiIpcWorker`, for the gate's reason: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. The job shares ownership of the wallet, holds the passphrases in its own closure, and reaches the adapter only through a pointer that `detach()` clears, so it can outlive both. An exception an unlock throws is thrown again on the serial lane, for the runner's policy; the request then stays as it is until detach. An exception a change throws is never handed on: the user is told instead that either passphrase may open the wallet, and which to try first. The lock-state read, the lock and the list of old backups run on the serial lane, and their closures capture the `Wallet&`.
 
@@ -658,7 +690,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`UnlockDialog.qml`) and the new
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
-  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`) bind
+  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`) and the backup's
+  (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) bind
   `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
   properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
@@ -669,7 +702,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `visible: true` and such an initial property are deferred alike. So the root drives its
   windows only through the `QWindow` methods: `show()`, `showNormal()`, `showMinimized()`,
   `showMaximized()`, `setVisible()` and `hide()`. `test/lint/lint-qml-module.sh` fails when
-  `WindowManager.qml` or `SecurityHost.qml` assigns to a `.visible` or `.visibility` property,
+  `WindowManager.qml`, `SecurityHost.qml` or `BackupHost.qml` assigns to a `.visible` or `.visibility` property,
   as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
@@ -694,4 +727,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   tints the tab menu's icons with its `ColorOverlay`, and `InfoPopup.qml` and
   `MMPControls/GroupBox.qml` draw their shadows with `DropShadow`. Under Qt Quick's software
   adaptation the tinted icons and the shadows draw nothing.
+- The folder dialog: only `SaveFolderDialog.qml` imports `QtQuick.Dialogs`, and `BackupWindow.qml`
+  loads it when the form opens, so the program starts and saves without it. Where the platform
+  has no folder dialog of its own, Qt draws one: Qt 6.4 inside the form, 6.9 in a window of its
+  own. That one is not modal, so the form is disabled while it is open. Its Open returns the folder
+  selected in its list, never the one that is open, so after a Cancel in another folder the form
+  offers the open one, if it is a folder on this computer.
 - The translation scan skips the carried tree for now.
