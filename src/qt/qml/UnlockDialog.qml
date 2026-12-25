@@ -14,6 +14,9 @@ Dialog {
     width: 440
     anchors.centerIn: parent
 
+    // Whether this dialog answers the request `id`. Several windows can have
+    // a dialog, and one request must open only one of them.
+    property var accepts: function (id) { return true }
     // The wallet-operation request this dialog answers; 0 while none is open.
     property double requestId: 0
     // The request's text, and the failure text of the last answer.
@@ -58,6 +61,7 @@ Dialog {
     Connections {
         target: WalletOps
         function onUnlockRequested(id, title, text) {
+            if (!unlockDialog.accepts(id)) return
             unlockDialog.requestId = id
             unlockDialog.title = title
             unlockDialog.requestText = text

@@ -29,8 +29,10 @@ ApplicationWindow {
         NumberAnimation { duration: 1000 }
     }
 
+    // A poll window asks for the passphrase itself.
     UnlockDialog {
         id: unlockDialog
+        accepts: function (id) { return id !== PollActions.unlockId }
     }
 
     // The send, fee, result and out-of-sync prompts. They live here, not in a
