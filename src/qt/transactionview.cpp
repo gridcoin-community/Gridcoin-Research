@@ -446,25 +446,25 @@ void TransactionView::contextualMenu(const QPoint &point)
 
 void TransactionView::copyAddress()
 {
-    ensureSelectedRowCached();   // the copied row must not be a placeholder (PR5-B)
+    if (!ensureSelectedRowCached()) return;   // the copied row must not be a placeholder (PR5-B)
     GUIUtil::copyEntryData(transactionView, 0, TransactionTableModel::AddressRole);
 }
 
 void TransactionView::copyLabel()
 {
-    ensureSelectedRowCached();
+    if (!ensureSelectedRowCached()) return;
     GUIUtil::copyEntryData(transactionView, 0, TransactionTableModel::LabelRole);
 }
 
 void TransactionView::copyAmount()
 {
-    ensureSelectedRowCached();
+    if (!ensureSelectedRowCached()) return;
     GUIUtil::copyEntryData(transactionView, 0, TransactionTableModel::FormattedAmountRole);
 }
 
 void TransactionView::copyTxID()
 {
-    ensureSelectedRowCached();
+    if (!ensureSelectedRowCached()) return;
     GUIUtil::copyEntryData(transactionView, 0, TransactionTableModel::TxIDRole);
 }
 
@@ -476,7 +476,7 @@ void TransactionView::editLabel()
     if(!selection.isEmpty())
     {
         // Ensure the row is cached so AddressRole is not an off-window placeholder (PR5-B).
-        if (m_detailedModel) m_detailedModel->ensureRowCached(selection.at(0).row());
+        if (m_detailedModel && !m_detailedModel->ensureRowCached(selection.at(0).row())) return;
         AddressTableModel *addressBook = model->getAddressTableModel();
         if(!addressBook)
             return;
@@ -530,7 +530,8 @@ void TransactionView::showDetails()
         // drift-free: a row coordinate handed to the producer could map to a
         // neighbouring tx if our drain queue lagged the cursor, and same-hash
         // parts scatter under the Amount/Address sorts (windowed-model PR5-C).
-        m_detailedModel->ensureRowCached(row);
+        // With the node gone the application is quitting: no dialog then.
+        if (!m_detailedModel->ensureRowCached(row)) return;
         uint256 hash;
         int idx = -1;
         QString html;
@@ -682,11 +683,11 @@ void TransactionView::restoreAnchor()
     reportViewport();
 }
 
-void TransactionView::ensureSelectedRowCached()
+bool TransactionView::ensureSelectedRowCached()
 {
-    if (!m_detailedModel || !transactionView->selectionModel()) return;
+    if (!m_detailedModel || !transactionView->selectionModel()) return true;
     const QModelIndexList sel = transactionView->selectionModel()->selectedRows();
-    if (!sel.isEmpty()) m_detailedModel->ensureRowCached(sel.at(0).row());
+    return sel.isEmpty() || m_detailedModel->ensureRowCached(sel.at(0).row());
 }
 
 void TransactionView::showEvent(QShowEvent *event)

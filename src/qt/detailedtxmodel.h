@@ -99,9 +99,11 @@ public:
 
     //! Bring \p row into the cached slice if it is not already (a viewport-sized,
     //! row-centred fetch) so the selected/operated row is never a placeholder for
-    //! copy / Show details. No-op if already cached. Called by TransactionView at
-    //! selection time and before a context action.
-    void ensureRowCached(int row);
+    //! copy / Show details. No-op if already cached. Called by TransactionView
+    //! before a copy, label or details action, and on a header click for the row
+    //! it anchors. False when the node connection was lost in the fetch: the
+    //! action is then to be dropped.
+    bool ensureRowCached(int row);
 
 public slots:
     //! TransactionView reports the visible row range [firstVisible, lastVisible]
@@ -132,7 +134,8 @@ private:
     //! Drain the event queue (so structuralSeqno is current), then fetch
     //! [first, first+count) into the cache via fillContent. On a (rare) gate
     //! rejection — a worker push raced the read — re-arm a bounded retry.
-    void fetchWindow(int first, int count);
+    //! False when the node connection was lost on the way.
+    bool fetchWindow(int first, int count);
 
     //! Log a structural delta the cache REJECTED (as opposed to correctly skipping
     //! as already-reflected). A rejection means this replica and the producer

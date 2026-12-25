@@ -17,6 +17,7 @@
 #include "coinselectionmodeltests.h"
 #include "coinselectionviewtests.h"
 #include "coreconnectwaittests.h"
+#include "detailedtxmodeltests.h"
 #include "filetransferdialogtests.h"
 #include "guiipcworkertests.h"
 #include "guiutiltests.h"
@@ -293,6 +294,10 @@ int main(int argc, char *argv[])
 
     PollTabTests test27;
     if (QTest::qExec(&test27) != 0)
+        fInvalid = true;
+
+    DetailedTxModelTests test28;
+    if (QTest::qExec(&test28) != 0)
         fInvalid = true;
 
     return fInvalid;

@@ -22,6 +22,7 @@ add_executable(test_gridcoin-qt
     mrcmodeltests.cpp
     pushedstatetests.cpp
     overviewtxmodeltests.cpp
+    detailedtxmodeltests.cpp
     sendcoinsdialogtests.cpp
     coreconnectwaittests.cpp
     filetransferdialogtests.cpp
