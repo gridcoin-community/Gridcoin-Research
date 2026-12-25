@@ -1122,6 +1122,11 @@ public:
 class FakeCoinSource : public interfaces::WalletCoinSource
 {
 public:
+    explicit FakeCoinSource(int coins = 1, int groups = 1)
+        : m_synthetic(interfaces::MakeSyntheticCoinSource(coins, groups))
+    {
+    }
+
     // Set by the test.
     std::atomic<bool> m_throw{false};
     std::atomic<bool> m_hold{false};
@@ -1210,7 +1215,7 @@ public:
     }
 
 private:
-    const std::shared_ptr<interfaces::WalletCoinSource> m_synthetic{interfaces::MakeSyntheticCoinSource(1, 1)};
+    const std::shared_ptr<interfaces::WalletCoinSource> m_synthetic;
 };
 
 } // namespace qt_test

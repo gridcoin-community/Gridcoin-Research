@@ -261,7 +261,8 @@ private:
     //! through this instead of subscripting m_directory directly.
     const GRC::CoinGroupInfo* groupAt(const QModelIndex& index) const;
 
-    //! Reseed everything from the source (a Reset arrived, or first load).
+    //! Reseed everything from the source (a Reset arrived, or first load). A
+    //! read that throws passes through and leaves the rows as they were.
     void reseedFromSource();
 
     //! Debounced per-scope content fetch (drain-then-fetch retry inside).

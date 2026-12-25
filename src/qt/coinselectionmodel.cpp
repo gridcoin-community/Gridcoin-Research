@@ -15,6 +15,8 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <exception>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -32,6 +34,23 @@ static_assert(static_cast<int>(CoinSelectionModel::COLUMN_AMOUNT) - 1 == GRC::CO
               && static_cast<int>(CoinSelectionModel::COLUMN_DATE) - 1 == GRC::COINCOL_DATE
               && static_cast<int>(CoinSelectionModel::COLUMN_CONFIRMATIONS) - 1 == GRC::COINCOL_CONFS,
               "CoinSelectionModel columns must mirror GRC::CoinSortColumn (offset by the checkbox column)");
+
+//! Runs \p work, which calls the coin source, and returns true when it has run
+//! to its end. False when the node connection was lost on the way: that is
+//! logged with \p what and ends there, because the disconnect hook drives the
+//! quit. Any other exception is passed on.
+template <typename Work>
+bool RunUnlessDisconnected(const char* what, Work&& work)
+{
+    try {
+        work();
+        return true;
+    } catch (const std::exception& e) {
+        if (!WalletModel::isNodeDisconnect(e)) throw;
+        GUILogPrintf("CoinSelectionModel: node connection lost in %s: %s", what, e.what());
+        return false;
+    }
+}
 
 } // anonymous namespace
 
@@ -295,7 +314,12 @@ void CoinSelectionModel::fetchMore(const QModelIndex& parent)
     QElapsedTimer expand_timer;
     expand_timer.start();
 
-    GRC::CoinRowsResult result = m_source.getGroupRows(m_view_id, address, 0, kInitialWindow);
+    GRC::CoinRowsResult result;
+    if (!RunUnlessDisconnected("a group read", [&] {
+            result = m_source.getGroupRows(m_view_id, address, 0, kInitialWindow);
+        })) {
+        return; // the group stays unrealized
+    }
 
     GroupSlot& slot = m_groups[address];
     slot.sink = std::make_unique<CoinCacheSink>(this, address);
@@ -639,43 +663,57 @@ void CoinSelectionModel::sort(int column, Qt::SortOrder order)
 {
     if (column == COLUMN_CHECKBOX) return;
     const int sort_column = column - 1; // the static_assert-pinned mirror offset
-    m_source.setViewSort(m_view_id, sort_column, order == Qt::DescendingOrder ? 1 : 0);
+    RunUnlessDisconnected("a sort", [&] {
+        m_source.setViewSort(m_view_id, sort_column, order == Qt::DescendingOrder ? 1 : 0);
 
-    // Reseed HERE rather than waiting for the store's Reset to come back
-    // through the drain: the drain is capped at one batch and is a no-op while
-    // another drain is in progress, so a backlog would leave the header click
-    // unreflected. The Reset still arrives later and reseeds again — the
-    // duplicate is harmless (idempotent), an unapplied one is not.
-    reseedFromSource();
-    if (m_wallet_model) m_wallet_model->drainCoinEventQueue();
+        // Reseed HERE rather than waiting for the store's Reset to come back
+        // through the drain: the drain is capped at one batch and is a no-op while
+        // another drain is in progress, so a backlog would leave the header click
+        // unreflected. The Reset still arrives later and reseeds again — the
+        // duplicate is harmless (idempotent), an unapplied one is not.
+        reseedFromSource();
+        if (m_wallet_model) m_wallet_model->drainCoinEventQueue();
+    });
 }
 
 void CoinSelectionModel::setDisplayMode(GRC::CoinViewMode mode)
 {
     if (mode == m_mode) return;
-    m_source.setViewMode(m_view_id, mode);
+    RunUnlessDisconnected("a change of the display mode", [&] {
+        m_source.setViewMode(m_view_id, mode);
 
-    // m_mode decides rowCount()/index() shape for the WHOLE model, so it may
-    // only move inside a reset bracket — reseedFromSource() owns one, and the
-    // flip has to land inside it (see the sort() note on why waiting for the
-    // store's Reset is not safe).
-    m_pending_mode = mode;
-    reseedFromSource();
-    if (m_wallet_model) m_wallet_model->drainCoinEventQueue();
+        // m_mode decides rowCount()/index() shape for the WHOLE model, so it may
+        // only move inside a reset bracket — reseedFromSource() owns one, and the
+        // flip has to land inside it (see the sort() note on why waiting for the
+        // store's Reset is not safe).
+        m_pending_mode = mode;
+        reseedFromSource();
+        if (m_wallet_model) m_wallet_model->drainCoinEventQueue();
+    });
 }
 
 // ---- event application --------------------------------------------------
 
 void CoinSelectionModel::reseedFromSource()
 {
+    // Read before the bracket opens: a read throws when the node connection is
+    // lost, and a reset that began and never ended leaves the view without a
+    // usable model. A read that throws leaves this model as it was, a pending
+    // display-mode switch dropped.
+    const GRC::CoinViewMode mode = std::exchange(m_pending_mode, std::nullopt).value_or(m_mode);
+    GRC::CoinGroupsResult directory;
+    GRC::CoinRowsResult rows;
+    if (mode == GRC::CoinViewMode::Tree) {
+        directory = m_source.getGroups(m_view_id, 0, -1);
+    } else {
+        rows = m_source.getRows(m_view_id, 0, kInitialWindow);
+    }
+
     StructureLock lock(m_structure_locked);
     beginResetModel();
     // A pending display-mode switch takes effect inside this bracket — see
     // setDisplayMode().
-    if (m_pending_mode) {
-        m_mode = *m_pending_mode;
-        m_pending_mode.reset();
-    }
+    m_mode = mode;
     m_groups.clear();
     m_dir_row.clear();
     m_addr_id.clear();
@@ -695,17 +733,15 @@ void CoinSelectionModel::reseedFromSource()
     ++m_registry_generation;
 
     if (m_mode == GRC::CoinViewMode::Tree) {
-        GRC::CoinGroupsResult result = m_source.getGroups(m_view_id, 0, -1);
-        m_directory = std::move(result.groups);
+        m_directory = std::move(directory.groups);
         for (std::size_t i = 0; i < m_directory.size(); ++i) {
             m_dir_row.emplace(m_directory[i].address, static_cast<int>(i));
             idForAddress(m_directory[i].address);
         }
-        m_flat.seedInitial({}, 0, 0, result.epoch, result.high_water);
+        m_flat.seedInitial({}, 0, 0, directory.epoch, directory.high_water);
     } else {
-        GRC::CoinRowsResult result = m_source.getRows(m_view_id, 0, kInitialWindow);
-        m_flat.seedInitial(std::move(result.records), 0, result.total_accepted,
-                           result.epoch, result.high_water);
+        m_flat.seedInitial(std::move(rows.records), 0, rows.total_accepted,
+                           rows.epoch, rows.high_water);
     }
     endResetModel();
 }
@@ -953,16 +989,18 @@ void CoinSelectionModel::onFetchTimeout()
 {
     auto pending = std::move(m_pending_fetch);
     m_pending_fetch.clear(); // std::map's moved-from state is unspecified.
-    for (const auto& entry : pending) {
-        const int first = std::max(0, entry.second.first - kInitialWindow);
-        const int count = std::min(kMaxFetch,
-                                   entry.second.second - first + 1 + kInitialWindow);
-        GUILogPrint(GUILogCategory::VERBOSE,
-                    "CoinSelectionModel::onFetchTimeout: scope=%s visible=[%d, %d] fetch=[%d, %d)",
-                    entry.first.empty() ? "<flat>" : entry.first,
-                    entry.second.first, entry.second.second, first, first + count);
-        fetchScope(entry.first, first, count);
-    }
+    RunUnlessDisconnected("a row fetch", [&] {
+        for (const auto& entry : pending) {
+            const int first = std::max(0, entry.second.first - kInitialWindow);
+            const int count = std::min(kMaxFetch,
+                                       entry.second.second - first + 1 + kInitialWindow);
+            GUILogPrint(GUILogCategory::VERBOSE,
+                        "CoinSelectionModel::onFetchTimeout: scope=%s visible=[%d, %d] fetch=[%d, %d)",
+                        entry.first.empty() ? "<flat>" : entry.first,
+                        entry.second.first, entry.second.second, first, first + count);
+            fetchScope(entry.first, first, count);
+        }
+    });
 }
 
 void CoinSelectionModel::fetchScope(const std::string& scope, int first, int count)

@@ -32,6 +32,14 @@ private slots:
     void realRemovalIsNotReported();
     void userCollapseForgetsTheExpansion();
     void reportedIdResolvesToTheMovedRow();
+
+    // The node connection is lost while the model reads: over a source that
+    // throws what a call across IPC throws then.
+    void lostConnectionInTheTimersReadIsKeptIn();
+    void lostConnectionInAGroupReadIsKeptIn();
+    void lostConnectionInASortOrModeSwitchKeepsTheRows();
+    void lostConnectionInAResetEventKeepsTheRows();
+    void anotherExceptionIsPassedOn();
 };
 
 #endif // BITCOIN_QT_TEST_COINSELECTIONMODELTESTS_H
