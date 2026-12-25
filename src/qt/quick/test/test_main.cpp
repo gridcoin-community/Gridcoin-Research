@@ -11,6 +11,7 @@
 #include "debuginfotests.h"
 #include "debugwindowwiringtests.h"
 #include "fonttests.h"
+#include "messagesignertests.h"
 #include "moduletests.h"
 #include "networkadaptertests.h"
 #include "overviewwiringtests.h"
@@ -22,6 +23,7 @@
 #include "sendadaptertests.h"
 #include "settingsadaptertests.h"
 #include "settingswiringtests.h"
+#include "signverifyqmltests.h"
 #include "statusadaptertests.h"
 #include "walletopgatetests.h"
 #include "walletpromptqmltests.h"
@@ -149,6 +151,12 @@ int main(int argc, char* argv[])
 
     QmlAddressBookQmlTests test22;
     if (QTest::qExec(&test22) != 0) fInvalid = true;
+
+    QmlMessageSignerTests test23;
+    if (QTest::qExec(&test23) != 0) fInvalid = true;
+
+    QmlSignVerifyTests test24;
+    if (QTest::qExec(&test24) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
