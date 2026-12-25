@@ -15,7 +15,9 @@
 #include <qt/quick/researchersetup.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/shelladapter.h>
+#include <qt/researcher/projecttablemodel.h>
 
+#include <QAbstractItemModel>
 #include <QSignalSpy>
 #include <QString>
 #include <QThreadPool>
@@ -24,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -36,6 +39,8 @@ using namespace std::chrono_literals;
 
 using Setup = ResearcherSetup;
 
+const std::string DISCONNECT = "IPC client method call interrupted by disconnect.";
+const QString EMAIL = QStringLiteral("someone@example.com");
 const QString CPID = QStringLiteral("0123456789abcdef0123456789abcdef");
 
 //! A researcher the wizard has something to do for, so it opens on the mode
@@ -56,6 +61,13 @@ interfaces::ResearcherSnapshot Cruncher()
     snapshot.has_cpid = true;
     snapshot.has_eligible_projects = true;
     return snapshot;
+}
+
+interfaces::ResearcherProjectRow Project(const std::string& name)
+{
+    interfaces::ResearcherProjectRow row;
+    row.name = name;
+    return row;
 }
 
 //! An attached adapter with its own runner, whose lost connections and
@@ -79,11 +91,12 @@ struct Fixture {
     QSignalSpy changes{&setup, &Setup::changed};
     QSignalSpy opens{&setup, &Setup::openRequested};
     QSignalSpy notices{&setup, &Setup::notInSync};
+    QSignalSpy finishes{&setup, &Setup::finished};
     QSignalSpy results{&setup, &Setup::resultAfterClose};
 
     Fixture()
     {
-        setup.attach(harness.researcher, harness.researcher_context, runner);
+        setup.attach(harness.researcher, harness.researcher_context, &harness.options, runner, IsDisconnect);
     }
 
     ~Fixture()
@@ -118,9 +131,31 @@ struct Fixture {
         setup.requestOpen();
     }
 
+    void toEmail()
+    {
+        setup.setChosenMode(Setup::SoloChoice);
+        setup.next();
+        setup.setEmail(EMAIL);
+    }
+
     bool idle()
     {
         return qml_test::PumpUntil([this] { return !setup.busy(); }, qml_test::WAIT_BOUND);
+    }
+
+    //! Waits for the calls and the project rows.
+    bool settle()
+    {
+        return qml_test::PumpUntil([this] { return !setup.busy() && !setup.loadingProjects(); }, qml_test::WAIT_BOUND);
+    }
+
+    //! Opens in `state` and goes on to the project page.
+    bool toProjects(const interfaces::ResearcherSnapshot& state)
+    {
+        open(state);
+        toEmail();
+        setup.next();
+        return settle() && setup.page() == Setup::ProjectsPage;
     }
 
     //! A no-op through the serial lane: everything posted before it has been
@@ -132,6 +167,12 @@ struct Fixture {
         // The bound is far above what a no-op needs; giving up earlier would
         // leave the delivery with a dangling reference.
         return qml_test::PumpUntil([&delivered] { return delivered; }, 30s);
+    }
+
+    QString cell(int row, int column, int role = Qt::DisplayRole)
+    {
+        QAbstractItemModel* projects = setup.projects();
+        return projects->data(projects->index(row, column), role).toString();
     }
 };
 
@@ -224,7 +265,7 @@ void QmlResearcherSetupTests::modesWithoutPagesCannotBeContinued()
     Fixture f;
     f.open(Newcomer());
     QVERIFY(!f.setup.unavailableText().isEmpty());
-    for (const Setup::Choice choice : {Setup::SoloChoice, Setup::PoolChoice}) {
+    for (const Setup::Choice choice : {Setup::PoolChoice}) {
         QVERIFY(!Setup::modeAvailable(choice));
         f.setup.setChosenMode(choice);
         QCOMPARE(f.setup.chosenMode(), Setup::NoChoice);
@@ -279,9 +320,9 @@ void QmlResearcherSetupTests::openingPreselectsTheMode()
     staker_with_cpid.configured_for_noncruncher_mode = true;
 
     QCOMPARE(opened(staker), Setup::NoncruncherChoice);
+    QCOMPARE(opened(Cruncher()), Setup::SoloChoice);
     QCOMPARE(opened(staker_with_cpid), Setup::NoncruncherChoice);
-    // Solo and pool cannot be chosen yet, so they are not preselected either.
-    QCOMPARE(opened(Cruncher()), Setup::NoChoice);
+    // The pool cannot be chosen yet, so it is not preselected either.
     QCOMPARE(opened(pool), Setup::NoChoice);
     QCOMPARE(opened(Newcomer()), Setup::NoChoice);
 
@@ -361,12 +402,22 @@ void QmlResearcherSetupTests::stakingOnlyIsSavedOffTheGuiThread()
 
 void QmlResearcherSetupTests::closedWhileSaving()
 {
-    for (const bool saved : {false, true}) {
+    const std::vector<std::pair<Setup::Choice, bool>> cases{
+        {Setup::NoncruncherChoice, false},
+        {Setup::NoncruncherChoice, true},
+        {Setup::SoloChoice, false},
+        {Setup::SoloChoice, true},
+    };
+    for (const auto& [choice, saved] : cases) {
         Fixture f;
         f.context().m_switch_mode_result = saved;
         f.context().m_in_switch_mode = [&f] { f.gate.wait(); };
         f.open(Newcomer());
-        f.setup.setChosenMode(Setup::NoncruncherChoice);
+        if (choice == Setup::SoloChoice) {
+            f.toEmail();
+        } else {
+            f.setup.setChosenMode(choice);
+        }
         f.setup.next();
         QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("switchMode") == 1; }, qml_test::WAIT_BOUND));
         const int views = f.views.count();
@@ -382,7 +433,8 @@ void QmlResearcherSetupTests::closedWhileSaving()
         QCOMPARE(f.harness.gui_state.m_request_update_calls, requests + 1);
         if (!saved) {
             QCOMPARE(f.results.at(0).at(0).toString(), QStringLiteral("Researcher Configuration"));
-            QVERIFY(f.results.at(0).at(1).toString().contains(QStringLiteral("staking-only mode")));
+            QVERIFY(f.results.at(0).at(1).toString().contains(
+                choice == Setup::SoloChoice ? QStringLiteral("email address") : QStringLiteral("staking-only mode")));
         }
 
         // The wizard opens again from its start.
@@ -398,15 +450,20 @@ void QmlResearcherSetupTests::reopenedWhileSaving()
         Fixture f;
         f.context().m_switch_mode_result = saved;
         f.context().m_in_switch_mode = [&f] { f.gate.wait(); };
-        f.open(Newcomer());
+        interfaces::ResearcherSnapshot solo = Newcomer();
+        solo.email = "old@example.com";
+        f.open(solo);
         f.setup.setChosenMode(Setup::NoncruncherChoice);
         f.setup.next();
         QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("switchMode") == 1; }, qml_test::WAIT_BOUND));
 
-        // The wizard is open again when the first one's save ends.
+        // The wizard is open again when the first one's save ends. The core
+        // clears the email for this mode.
         f.setup.close();
         f.setup.requestOpen();
         QCOMPARE(f.setup.page(), Setup::ModePage);
+        QCOMPARE(f.setup.chosenMode(), Setup::NoncruncherChoice);
+        QCOMPARE(f.setup.email(), QString());
         const int views = f.views.count();
         const int changes = f.changes.count();
         f.gate.open = true;
@@ -425,6 +482,7 @@ void QmlResearcherSetupTests::oldPushKeepsTheStakingOnlyPage()
     Fixture f;
     f.context().m_in_switch_mode = [&f] {
         f.gate.wait();
+        f.context().m_snapshot.configured_for_noncruncher_mode = true;
     };
     f.open(Cruncher());
     f.setup.setChosenMode(Setup::NoncruncherChoice);
@@ -439,7 +497,7 @@ void QmlResearcherSetupTests::oldPushKeepsTheStakingOnlyPage()
     old.email = "old@example.com";
     f.push(old);
     f.gate.open = true;
-    QVERIFY(f.idle());
+    QVERIFY(f.settle());
     QCOMPARE(f.setup.page(), Setup::NoncruncherPage);
     QVERIFY(f.setup.saved());
 
@@ -456,7 +514,7 @@ void QmlResearcherSetupTests::failedStakingOnlySwitchShowsAnError()
     f.open(Newcomer());
     f.setup.setChosenMode(Setup::NoncruncherChoice);
     f.setup.next();
-    QVERIFY(f.idle());
+    QVERIFY(f.settle());
     QVERIFY(!f.setup.errorText().isEmpty());
     QCOMPARE(f.setup.page(), Setup::NoncruncherPage);
     QVERIFY(!f.setup.saved());
@@ -492,6 +550,664 @@ void QmlResearcherSetupTests::actionNeededNotifiesOnce()
     QCOMPARE(changed.count(), 1);
     QVERIFY(summary.actionNeeded());
 }
+
+void QmlResearcherSetupTests::backFromTheEmailPage()
+{
+    Fixture f;
+    f.open(Newcomer());
+    f.setup.setChosenMode(Setup::SoloChoice);
+    f.setup.next();
+    QCOMPARE(f.setup.page(), Setup::EmailPage);
+    f.setup.back();
+    QCOMPARE(f.setup.page(), Setup::ModePage);
+    QVERIFY(!f.setup.canGoBack());
+
+    // Back goes through the help page if the user came that way.
+    f.setup.showModeDetail();
+    f.setup.next();
+    QCOMPARE(f.setup.page(), Setup::EmailPage);
+    f.setup.back();
+    QCOMPARE(f.setup.page(), Setup::ModeDetailPage);
+
+    // The error of a save that failed stays behind.
+    f.context().m_switch_mode_result = false;
+    f.setup.next();
+    f.setup.setEmail(EMAIL);
+    f.setup.next();
+    QVERIFY(f.settle());
+    QVERIFY(!f.setup.errorText().isEmpty());
+    f.setup.back();
+    QCOMPARE(f.setup.page(), Setup::ModeDetailPage);
+    QVERIFY(f.setup.errorText().isEmpty());
+}
+
+void QmlResearcherSetupTests::emailCheck()
+{
+    for (const char* email : {"a@b.cd", "first.last@example.com", "a b@example.org", "a@b.c.de"}) {
+        QVERIFY2(Setup::EmailAccepted(QString::fromLatin1(email)), email);
+    }
+    for (const char* email : {"a@b", "", "a", "@b.cd", "a@.cd", "a@b.c", "a@b@c.de", "a@b.cd@e"}) {
+        QVERIFY2(!Setup::EmailAccepted(QString::fromLatin1(email)), email);
+    }
+
+    Fixture f;
+    f.open(Newcomer());
+    f.toEmail();
+    QVERIFY(f.setup.canContinue());
+    f.setup.setEmail(QStringLiteral("a@b"));
+    QVERIFY(!f.setup.canContinue());
+    f.setup.next();
+    QVERIFY(!f.setup.busy());
+}
+
+void QmlResearcherSetupTests::saveRunsOffTheGuiThreadInOrder()
+{
+    Fixture f;
+    f.open(Newcomer());
+    f.toEmail();
+    const int requests = f.harness.gui_state.m_request_update_calls;
+    f.setup.next();
+    QVERIFY(f.settle());
+    // A call too many on either lane would be logged by then.
+    QVERIFY(f.probe());
+    QThreadPool::globalInstance()->waitForDone();
+
+    const std::vector<qt_test::FakeResearcherContext::Call> calls = f.context().calls();
+    QCOMPARE(calls.size(), size_t{4});
+    QCOMPARE(calls[0].name, std::string("switchMode"));
+    QVERIFY2(calls[0].thread != std::this_thread::get_id(), "the mode was saved on the GUI thread");
+    QVERIFY(calls[0].mode == interfaces::ResearcherMode::SOLO);
+    QCOMPARE(calls[0].email, EMAIL.toStdString());
+    QCOMPARE(calls[1].name, std::string("reload"));
+    QCOMPARE(calls[2].name, std::string("snapshot"));
+    QVERIFY(calls[1].thread == calls[0].thread);
+    QVERIFY(calls[2].thread == calls[0].thread);
+    QCOMPARE(calls[3].name, std::string("projects"));
+    QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+    // The rest of the front end hears of it with a push.
+    QCOMPARE(f.harness.gui_state.m_request_update_calls, requests + 1);
+}
+
+void QmlResearcherSetupTests::failedSaveKeepsThePage()
+{
+    Fixture f;
+    f.context().m_switch_mode_result = false;
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.settle());
+    QCOMPARE(f.setup.page(), Setup::EmailPage);
+    QCOMPARE(f.setup.errorText(),
+             QStringLiteral("An error occurred while saving the email address to the configuration file. "
+                            "Please see debug.log for details."));
+
+    // The next try starts without the error.
+    f.context().m_switch_mode_result = true;
+    f.setup.next();
+    QVERIFY(f.setup.errorText().isEmpty());
+    QVERIFY(f.settle());
+    QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+}
+
+void QmlResearcherSetupTests::failedReloadGoesOn()
+{
+    for (const bool standard : {true, false}) {
+        Fixture f;
+        f.context().m_in_reload = [standard] {
+            if (standard) throw std::runtime_error("no such folder");
+            throw 1;
+        };
+        f.open(Newcomer());
+        f.toEmail();
+        f.setup.next();
+        QVERIFY(qml_test::PumpUntil([&] { return f.setup.page() == Setup::ProjectsPage || f.failures > 0; }, qml_test::WAIT_BOUND));
+        QCOMPARE(f.failures, 0);
+        QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+        QVERIFY(f.settle());
+        QCOMPARE(f.disconnects.load(), 0);
+    }
+}
+
+void QmlResearcherSetupTests::lostConnectionInReloadIsReported()
+{
+    Fixture f;
+    f.context().m_in_reload = [] { throw std::runtime_error(DISCONNECT); };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.probe());
+    QCOMPARE(f.disconnects.load(), 1);
+    QCOMPARE(f.failures, 0);
+    QCOMPARE(f.context().callCount("snapshot"), 0);
+}
+
+void QmlResearcherSetupTests::refreshesDuringAReadMakeOneMore()
+{
+    Fixture f;
+    f.context().m_in_projects = [&f] {
+        // One read runs at a time, so the hook alone changes the rows.
+        const int read = f.context().callCount("projects");
+        if (read == 1) f.gate.wait();
+        f.context().m_projects = {Project(read == 1 ? "first read" : "second read")};
+    };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.idle());
+    QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("projects") == 1; }, qml_test::WAIT_BOUND));
+
+    f.setup.refresh();
+    QVERIFY(f.idle());
+    f.setup.refresh();
+    QVERIFY(f.idle());
+    QVERIFY(f.probe());
+    QCOMPARE(f.context().callCount("reload"), 3);
+    QVERIFY(f.setup.loadingProjects());
+
+    // The first read is not delivered before events are processed again, so
+    // these are the reads that did not wait for it.
+    f.gate.open = true;
+    QThreadPool::globalInstance()->waitForDone();
+    QCOMPARE(f.context().callCount("projects"), 1);
+    QVERIFY(f.settle());
+    QCOMPARE(f.cell(0, ProjectTableModel::Name), QStringLiteral("second read"));
+    QThreadPool::globalInstance()->waitForDone();
+    QCOMPARE(f.context().callCount("projects"), 2);
+}
+
+void QmlResearcherSetupTests::projectReadLeavesTheSerialLane()
+{
+    Fixture f;
+    f.context().m_in_projects = [&f] { f.gate.wait(); };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("projects") == 1; }, qml_test::WAIT_BOUND));
+
+    auto delivered = std::make_shared<bool>(false);
+    QVERIFY(f.runner.postSerial([] {}, [delivered] { *delivered = true; }));
+    QVERIFY2(qml_test::PumpUntil([&] { return *delivered; }, qml_test::WAIT_BOUND), "a serial job waited for the project read");
+    QVERIFY(f.setup.loadingProjects());
+}
+
+void QmlResearcherSetupTests::lateProjectReadIsSilent()
+{
+    for (const bool detach : {false, true}) {
+        Fixture f;
+        f.context().m_projects = {Project("late")};
+        f.context().m_in_projects = [&f] { f.gate.wait(); };
+        f.open(Newcomer());
+        f.toEmail();
+        f.setup.next();
+        QVERIFY(qml_test::PumpUntil([&] { return !f.setup.busy() && f.context().callCount("projects") == 1; }, qml_test::WAIT_BOUND));
+
+        // A second read waits for the first.
+        f.setup.refresh();
+        QVERIFY(f.idle());
+
+        if (detach) {
+            f.setup.detach();
+        } else {
+            f.setup.close();
+        }
+        f.changes.clear();
+        f.views.clear();
+        f.gate.open = true;
+        QThreadPool::globalInstance()->waitForDone();
+        // The delivery is queued by now.
+        qml_test::PumpFor(50ms);
+        QCOMPARE(f.changes.count(), 0);
+        QCOMPARE(f.views.count(), 0);
+        QCOMPARE(f.finishes.count(), 0);
+        QCOMPARE(f.results.count(), 0);
+        QCOMPARE(f.setup.projects()->rowCount(), 0);
+        QThreadPool::globalInstance()->waitForDone();
+        QCOMPARE(f.context().callCount("projects"), 1);
+    }
+}
+
+void QmlResearcherSetupTests::nextWizardReadsItsOwnProjects()
+{
+    Fixture f;
+    f.context().m_in_projects = [&f] {
+        // One read runs at a time, so the hook alone changes the rows.
+        const int read = f.context().callCount("projects");
+        if (read == 1) f.gate.wait();
+        f.context().m_projects = {Project(read == 1 ? "first wizard" : "second wizard")};
+    };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(qml_test::PumpUntil([&] { return !f.setup.busy() && f.context().callCount("projects") == 1; }, qml_test::WAIT_BOUND));
+
+    // The read of the closed wizard still runs when the next one asks.
+    f.setup.close();
+    f.setup.requestOpen();
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.idle());
+    QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+    QVERIFY(f.setup.loadingProjects());
+
+    // The first read is not delivered before events are processed again, so
+    // these are the reads that did not wait for it.
+    f.gate.open = true;
+    QThreadPool::globalInstance()->waitForDone();
+    QCOMPARE(f.context().callCount("projects"), 1);
+    QVERIFY2(f.settle(), "the wizard waits for its projects without end");
+    QCOMPARE(f.context().callCount("projects"), 2);
+    QCOMPARE(f.setup.projects()->rowCount(), 1);
+    QCOMPARE(f.cell(0, ProjectTableModel::Name), QStringLiteral("second wizard"));
+}
+
+void QmlResearcherSetupTests::continueReadsTheStateAgain()
+{
+    Fixture f;
+    QVERIFY(f.toProjects(Newcomer()));
+    QVERIFY(!f.setup.boincMissing());
+    QVERIFY(!f.setup.canContinue());
+
+    // A push offers Continue, but the core says otherwise when asked.
+    f.push(Cruncher());
+    QVERIFY(f.setup.canContinue());
+    QCOMPARE(f.setup.cpid(), CPID);
+    f.setup.next();
+    QVERIFY(f.settle());
+    QCOMPARE(f.finishes.count(), 0);
+    QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+    QVERIFY(!f.setup.canContinue());
+
+    f.context().m_snapshot = Cruncher();
+    f.setup.refresh();
+    QVERIFY(f.settle());
+    QVERIFY(f.setup.canContinue());
+
+    // Out of sync, the page stays too, and says why.
+    f.context().m_snapshot.out_of_sync = true;
+    f.setup.next();
+    QVERIFY(f.settle());
+    QCOMPARE(f.finishes.count(), 0);
+    QVERIFY(f.setup.errorText().contains(QStringLiteral("must be in sync")));
+
+    f.context().m_snapshot.out_of_sync = false;
+    f.setup.next();
+    QVERIFY(f.settle());
+    QCOMPARE(f.finishes.count(), 1);
+}
+
+void QmlResearcherSetupTests::missingBoincIsDecidedFromTheRead()
+{
+    // A folder and an attached project without a CPID: the table, with the
+    // core's reason.
+    {
+        Fixture f;
+        interfaces::ResearcherProjectRow row = Project("attached");
+        row.whitelisted = interfaces::ResearcherProjectRow::WhitelistStatus::WHITELISTED;
+        row.error_kind = interfaces::ResearcherProjectRow::ErrorKind::CORE_MESSAGE;
+        row.error_message = "no cpid";
+        f.context().m_projects = {row};
+        QVERIFY(f.toProjects(Newcomer()));
+        QVERIFY(!f.setup.boincMissing());
+        QCOMPARE(f.cell(0, ProjectTableModel::Eligible), QStringLiteral("no cpid"));
+    }
+    // A folder and nothing attached: the table.
+    {
+        Fixture f;
+        interfaces::ResearcherProjectRow row = Project("unattached");
+        row.whitelisted = interfaces::ResearcherProjectRow::WhitelistStatus::WHITELISTED;
+        row.error_kind = interfaces::ResearcherProjectRow::ErrorKind::NOT_ATTACHED;
+        f.context().m_projects = {row};
+        QVERIFY(f.toProjects(Newcomer()));
+        QVERIFY(!f.setup.boincMissing());
+        QCOMPARE(f.setup.projects()->rowCount(), 1);
+    }
+    // No folder but an eligible project, as with a CPID set by hand.
+    {
+        Fixture f;
+        interfaces::ResearcherSnapshot state = Cruncher();
+        state.boinc_data_dir.clear();
+        QVERIFY(f.toProjects(state));
+        QVERIFY(!f.setup.boincMissing());
+        QVERIFY(f.setup.canContinue());
+    }
+    // Neither: BOINC is missing, until Try Again finds a folder.
+    {
+        Fixture f;
+        interfaces::ResearcherSnapshot state = Newcomer();
+        state.boinc_data_dir.clear();
+        QVERIFY(f.toProjects(state));
+        QVERIFY(f.setup.boincMissing());
+        QVERIFY(!f.setup.canContinue());
+        QCOMPARE(f.context().callCount("projects"), 0);
+
+        // A push of an eligible project does not end the page by itself.
+        interfaces::ResearcherSnapshot pushed = Cruncher();
+        pushed.boinc_data_dir.clear();
+        f.push(pushed);
+        QVERIFY(f.setup.eligible());
+        QVERIFY(!f.setup.canContinue());
+
+        f.context().m_in_reload = [&f] { f.context().m_snapshot.boinc_data_dir = "/boinc"; };
+        f.setup.refresh();
+        QVERIFY(f.settle());
+        QVERIFY(!f.setup.boincMissing());
+        QCOMPARE(f.context().callCount("reload"), 2);
+        QCOMPARE(f.context().callCount("projects"), 1);
+    }
+    // Nor is it missing while the core still says staking only.
+    {
+        Fixture f;
+        f.context().m_in_switch_mode = [&f] { f.context().m_snapshot.configured_for_noncruncher_mode = true; };
+        interfaces::ResearcherSnapshot state = Newcomer();
+        state.boinc_data_dir.clear();
+        QVERIFY(f.toProjects(state));
+        QVERIFY(!f.setup.boincMissing());
+    }
+    // The last push still shows staking only without a folder; the read after
+    // the switch has one.
+    {
+        Fixture f;
+        interfaces::ResearcherSnapshot staker = Newcomer();
+        staker.boinc_data_dir.clear();
+        staker.configured_for_noncruncher_mode = true;
+        f.context().m_in_switch_mode = [&f] { f.context().m_snapshot = Newcomer(); };
+        f.open(staker);
+        QCOMPARE(f.setup.page(), Setup::NoncruncherPage);
+        QVERIFY(f.setup.saved());
+        f.setup.startOver();
+        f.toEmail();
+        f.setup.next();
+        QVERIFY(f.settle());
+        QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+        QVERIFY(!f.setup.boincMissing());
+    }
+}
+
+void QmlResearcherSetupTests::waitEndsWithTheRead()
+{
+    // A push that arrives during the call, with the researcher as it was
+    // before, ends no wait.
+    {
+        Fixture f;
+        f.context().m_in_switch_mode = [&f] {
+            f.gate.wait();
+            f.context().m_snapshot = Newcomer();
+        };
+        f.open(Cruncher());
+        f.toEmail();
+        f.setup.next();
+        QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("switchMode") == 1; }, qml_test::WAIT_BOUND));
+        interfaces::ResearcherSnapshot old = Cruncher();
+        old.cpid = "f" + old.cpid.substr(1);
+        f.push(old);
+        QVERIFY(!f.setup.canContinue());
+        QVERIFY(f.setup.busy());
+        QCOMPARE(f.setup.page(), Setup::EmailPage);
+
+        f.gate.open = true;
+        QVERIFY(f.settle());
+        QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+        QVERIFY(!f.setup.canContinue());
+    }
+    // The same while the read after the call waits, on the project page.
+    {
+        Fixture f;
+        QVERIFY(f.toProjects(Cruncher()));
+        QVERIFY(f.setup.canContinue());
+        f.context().m_in_snapshot = [&f] { f.gate.wait(); };
+        f.setup.refresh();
+        QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("snapshot") == 2; }, qml_test::WAIT_BOUND));
+        QVERIFY(!f.setup.canContinue());
+        interfaces::ResearcherSnapshot pushed = Cruncher();
+        pushed.cpid = "f" + pushed.cpid.substr(1);
+        f.push(pushed);
+        QVERIFY(!f.setup.canContinue());
+        QVERIFY(f.setup.busy());
+
+        // The wizard can still be closed, and opened again.
+        f.setup.close();
+        f.setup.requestOpen();
+        QCOMPARE(f.opens.count(), 2);
+        QCOMPARE(f.setup.page(), Setup::ModePage);
+        QVERIFY(f.setup.canContinue());
+        f.gate.open = true;
+        QVERIFY(f.probe());
+        QCOMPARE(f.setup.page(), Setup::ModePage);
+    }
+}
+
+void QmlResearcherSetupTests::maskHidesTheTableToo()
+{
+    Fixture f;
+    const QString mask(32, QLatin1Char('#'));
+    interfaces::ResearcherProjectRow row = Project("project");
+    row.cpid = CPID.toStdString();
+    row.magnitude = 12.5;
+    f.context().m_projects = {row, Project("without a cpid")};
+    f.harness.options.setMaskValues(true);
+    QVERIFY(f.toProjects(Cruncher()));
+    QCOMPARE(f.setup.cpid(), mask);
+    QCOMPARE(f.cell(0, ProjectTableModel::Cpid), mask);
+    QCOMPARE(f.cell(0, ProjectTableModel::Magnitude), QStringLiteral("#"));
+    QCOMPARE(f.cell(0, ProjectTableModel::Name), QStringLiteral("project"));
+    QCOMPARE(f.cell(1, ProjectTableModel::Name), QStringLiteral("without a cpid"));
+    QCOMPARE(f.cell(1, ProjectTableModel::Cpid), QString());
+
+    QSignalSpy cells(f.setup.projects(), &QAbstractItemModel::dataChanged);
+    f.changes.clear();
+    f.harness.options.setMaskValues(false);
+    QVERIFY2(f.changes.count() > 0, "the page was not told of the mask");
+    QCOMPARE(f.setup.cpid(), CPID);
+    QCOMPARE(f.cell(0, ProjectTableModel::Cpid), CPID);
+    QCOMPARE(f.cell(0, ProjectTableModel::Magnitude), QStringLiteral("12.5"));
+    QCOMPARE(cells.count(), 1);
+
+    // The mask is on when the wallet starts.
+    f.setup.detach();
+    f.harness.options.setMaskValues(true);
+    f.setup.attach(f.harness.researcher, f.harness.researcher_context, &f.harness.options, f.runner, Fixture::IsDisconnect);
+    QVERIFY(f.toProjects(Cruncher()));
+    QCOMPARE(f.setup.cpid(), mask);
+    QCOMPARE(f.cell(0, ProjectTableModel::Cpid), mask);
+    f.harness.options.setMaskValues(false);
+}
+
+void QmlResearcherSetupTests::reopeningForgetsTheEmailAndTheRows()
+{
+    Fixture f;
+    f.context().m_projects = {Project("project")};
+    interfaces::ResearcherSnapshot state = Cruncher();
+    state.email = "saved@example.com";
+    QVERIFY(f.toProjects(state));
+    QCOMPARE(f.setup.email(), EMAIL);
+    QCOMPARE(f.setup.projects()->rowCount(), 1);
+
+    f.setup.close();
+    f.setup.requestOpen();
+    QCOMPARE(f.setup.page(), Setup::ModePage);
+    QCOMPARE(f.setup.email(), QStringLiteral("saved@example.com"));
+    QCOMPARE(f.setup.projects()->rowCount(), 0);
+    QVERIFY(!f.setup.canGoBack());
+}
+
+void QmlResearcherSetupTests::refreshShowsWhatItRead()
+{
+    Fixture f;
+    QVERIFY(f.toProjects(Newcomer()));
+    QVERIFY(f.setup.cpid().isEmpty());
+
+    // The core finds a project in another folder, and no push says so yet.
+    f.context().m_snapshot = Cruncher();
+    f.context().m_snapshot.boinc_data_dir = "/other";
+    const int requests = f.harness.gui_state.m_request_update_calls;
+    f.setup.refresh();
+    QVERIFY(f.settle());
+    QCOMPARE(f.setup.cpid(), CPID);
+    QCOMPARE(f.setup.boincPath(), QStringLiteral("/other"));
+    QVERIFY(f.setup.eligible());
+    // The rest of the front end hears of it with a push.
+    QVERIFY(f.probe());
+    QCOMPARE(f.harness.gui_state.m_request_update_calls, requests + 1);
+
+    interfaces::ResearcherSnapshot pushed = Cruncher();
+    pushed.boinc_data_dir = "/pushed";
+    f.push(pushed);
+    QCOMPARE(f.setup.boincPath(), QStringLiteral("/pushed"));
+}
+
+void QmlResearcherSetupTests::tableSortsByTheColumn()
+{
+    Fixture f;
+    interfaces::ResearcherProjectRow a = Project("a");
+    a.rac = 2;
+    interfaces::ResearcherProjectRow b = Project("b");
+    b.rac = 1;
+    interfaces::ResearcherProjectRow c = Project("c");
+    c.rac = 3;
+    f.context().m_projects = {b, a, c};
+    QVERIFY(f.toProjects(Cruncher()));
+    const auto first = [&f] { return f.cell(0, ProjectTableModel::Name); };
+    QCOMPARE(first(), QStringLiteral("a"));
+    // Another column starts upwards, and a second click turns it round.
+    f.setup.sortProjects(ProjectTableModel::RecentAverageCredit);
+    QCOMPARE(first(), QStringLiteral("b"));
+    f.setup.sortProjects(ProjectTableModel::RecentAverageCredit);
+    QCOMPARE(first(), QStringLiteral("c"));
+    f.setup.sortProjects(ProjectTableModel::Name);
+    QCOMPARE(first(), QStringLiteral("a"));
+    f.setup.sortProjects(ProjectTableModel::Name);
+    QCOMPARE(first(), QStringLiteral("c"));
+
+    // New rows keep the order.
+    f.setup.refresh();
+    QVERIFY(f.settle());
+    QCOMPARE(first(), QStringLiteral("c"));
+}
+
+void QmlResearcherSetupTests::reopenedBeforeTheSaveIsShown()
+{
+    enum Ending { Waits, Saved, Refused };
+    interfaces::ResearcherSnapshot staker = Newcomer();
+    staker.configured_for_noncruncher_mode = true;
+    interfaces::ResearcherSnapshot solo = Newcomer();
+    solo.email = "old@example.com";
+    for (const interfaces::ResearcherSnapshot& pushed : {staker, solo}) {
+        for (const Ending ending : {Waits, Saved, Refused}) {
+            Fixture f;
+            f.context().m_switch_mode_result = ending != Refused;
+            f.context().m_in_switch_mode = [&f, ending] {
+                f.gate.wait();
+                if (ending == Refused) return;
+                f.context().m_snapshot = Newcomer();
+                f.context().m_snapshot.email = EMAIL.toStdString();
+            };
+            f.open(pushed);
+            f.setup.startOver();
+            f.toEmail();
+            f.setup.next();
+            QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("switchMode") == 1; }, qml_test::WAIT_BOUND));
+            if (ending == Saved) {
+                f.gate.open = true;
+                QVERIFY(f.settle());
+            }
+
+            // No push shows the new mode yet.
+            f.setup.close();
+            f.setup.requestOpen();
+            QCOMPARE(f.setup.page(), Setup::ModePage);
+            QVERIFY(!f.setup.saved());
+            QCOMPARE(f.setup.chosenMode(), Setup::SoloChoice);
+            QCOMPARE(f.setup.email(), EMAIL);
+
+            // The end of the save changes nothing the user sees or typed.
+            f.gate.open = true;
+            QVERIFY(f.probe());
+            QCOMPARE(f.setup.page(), Setup::ModePage);
+            QCOMPARE(f.setup.email(), EMAIL);
+            QCOMPARE(f.results.count(), ending == Refused ? 1 : 0);
+
+            f.setup.close();
+            f.setup.requestOpen();
+            QCOMPARE(f.setup.email(), ending == Refused ? QString::fromStdString(pushed.email) : EMAIL);
+
+            // Once a push has come, the model counts again.
+            interfaces::ResearcherSnapshot later = Newcomer();
+            later.email = "later@example.com";
+            f.push(later);
+            f.setup.close();
+            f.setup.requestOpen();
+            QCOMPARE(f.setup.email(), QStringLiteral("later@example.com"));
+        }
+    }
+
+    // The core has the mode and the email already, so no push follows.
+    Fixture f;
+    interfaces::ResearcherSnapshot state = Newcomer();
+    state.email = "someone@example.com";
+    f.open(state);
+    f.toEmail();
+    f.setup.setEmail(QStringLiteral("Someone@Example.com"));
+    f.setup.next();
+    QVERIFY(f.settle());
+    f.setup.close();
+    f.setup.requestOpen();
+    QCOMPARE(f.setup.email(), QStringLiteral("someone@example.com"));
+    QCOMPARE(f.setup.chosenMode(), Setup::NoChoice);
+
+    // The same again, but the core finds a project now.
+    f.context().m_in_reload = [&f] { f.context().m_snapshot.has_eligible_projects = true; };
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.settle());
+    f.setup.close();
+    f.setup.requestOpen();
+    QCOMPARE(f.setup.chosenMode(), Setup::SoloChoice);
+}
+
+void QmlResearcherSetupTests::attachedAgainReadsTheProjects()
+{
+    Fixture f;
+    f.context().m_in_projects = [&f] { f.gate.wait(); };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(qml_test::PumpUntil([&] { return !f.setup.busy() && f.context().callCount("projects") == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(f.setup.loadingProjects());
+
+    // A new wizard waits for no read of the one before it.
+    f.setup.close();
+    f.setup.requestOpen();
+    QVERIFY(!f.setup.loadingProjects());
+
+    // Nor does a new attach.
+    f.setup.detach();
+    f.setup.attach(f.harness.researcher, f.harness.researcher_context, &f.harness.options, f.runner, Fixture::IsDisconnect);
+    f.setup.requestOpen();
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(qml_test::PumpUntil([&] { return !f.setup.busy() && f.context().callCount("projects") == 2; }, qml_test::WAIT_BOUND));
+}
+
+void QmlResearcherSetupTests::savingKeepsTheAnswers()
+{
+    Fixture f;
+    f.context().m_in_switch_mode = [&f] { f.gate.wait(); };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(f.setup.busy());
+
+    // The page still shows the email and the mode that are being saved.
+    f.setup.setEmail(QStringLiteral("other@example.com"));
+    f.setup.setChosenMode(Setup::NoncruncherChoice);
+    QCOMPARE(f.setup.email(), EMAIL);
+    QCOMPARE(f.setup.chosenMode(), Setup::SoloChoice);
+    f.gate.open = true;
+    QVERIFY(f.settle());
+    QCOMPARE(f.setup.page(), Setup::ProjectsPage);
+    QCOMPARE(f.setup.email(), EMAIL);
+}
+
 void QmlResearcherSetupTests::reopeningForgetsTheChoice()
 {
     Fixture f;
@@ -563,6 +1279,33 @@ void QmlResearcherSetupTests::detachedWhileSaving()
     QCOMPARE(f.context().callCount("switchMode"), 1);
 }
 
+void QmlResearcherSetupTests::laterSaveSurvivesARefusedOne()
+{
+    qml_test::Latch first;
+    Fixture f;
+    qml_test::ScopeExit release{[&first] { first.open = true; }};
+    f.context().m_switch_mode_result = false;
+    f.context().m_in_switch_mode = [&first] { first.wait(); };
+    f.open(Newcomer());
+    f.toEmail();
+    f.setup.next();
+    QVERIFY(qml_test::PumpUntil([&] { return f.context().callCount("switchMode") == 1; }, qml_test::WAIT_BOUND));
+
+    // The next wizard saves another mode, which another call holds up.
+    std::atomic<bool> held{false};
+    QVERIFY(f.runner.postSerial([&] { held = true; f.gate.wait(); }, [] {}));
+    f.setup.close();
+    f.setup.requestOpen();
+    f.setup.setChosenMode(Setup::NoncruncherChoice);
+    f.setup.next();
+    first.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return held.load() && f.results.count() == 1; }, qml_test::WAIT_BOUND));
+
+    f.setup.detach();
+    QCOMPARE(f.context().callCount("switchMode"), 2);
+    QVERIFY(f.context().calls().back().mode == interfaces::ResearcherMode::NONCRUNCHER);
+}
+
 void QmlResearcherSetupTests::queuedSaveIsMadeAtQuit()
 {
     enum Ending { Saved, Refused, Throws, ThrowsOther };
@@ -584,6 +1327,10 @@ void QmlResearcherSetupTests::queuedSaveIsMadeAtQuit()
         f.setup.next();
         f.setup.close();
         QCOMPARE(f.context().callCount("switchMode"), 0);
+        // A push from before the save does not stand for it.
+        interfaces::ResearcherSnapshot other = Newcomer();
+        other.email = "other@example.com";
+        f.push(other);
 
         f.setup.detach();
         QCOMPARE(f.context().callCount("switchMode"), 1);
@@ -600,5 +1347,21 @@ void QmlResearcherSetupTests::queuedSaveIsMadeAtQuit()
         QCOMPARE(f.context().callCount("switchMode"), 1);
         QCOMPARE(f.results.count(), 0);
         QCOMPARE(f.failures, 0);
+    }
+
+    // The solo mode keeps its email address.
+    {
+        Fixture f;
+        f.open(Newcomer());
+        f.toEmail();
+        std::atomic<bool> held{false};
+        QVERIFY(f.runner.postSerial([&] { held = true; f.gate.wait(); }, [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return held.load(); }, qml_test::WAIT_BOUND));
+        f.setup.next();
+        f.setup.detach();
+        QCOMPARE(f.context().callCount("switchMode"), 1);
+        const qt_test::FakeResearcherContext::Call call = f.context().calls().at(0);
+        QVERIFY(call.mode == interfaces::ResearcherMode::SOLO);
+        QCOMPARE(call.email, EMAIL.toStdString());
     }
 }

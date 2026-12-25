@@ -242,7 +242,6 @@ void QmlResearcherWizardTests::clicksDriveTheWizard()
     QVERIFY2(w.open(Newcomer()), "the wizard did not open");
     QVERIFY2(w.shows("modeView"), qPrintable(w.viewName()));
     QVERIFY(!w.item("wizardContinue")->isEnabled());
-    QVERIFY(!w.item("soloChoice")->isEnabled());
     QVERIFY(!w.item("poolChoice")->isEnabled());
     QVERIFY(w.item("wizardUnavailable")->isVisible());
     QCOMPARE(w.item("wizardUnavailable")->property("text").toString(), w.setup().unavailableText());
@@ -250,7 +249,6 @@ void QmlResearcherWizardTests::clicksDriveTheWizard()
     QVERIFY(Wizard::click(w.item("modeDetailLink")));
     QVERIFY2(w.shows("modeDetailView"), qPrintable(w.viewName()));
     QVERIFY(!w.item("wizardContinue")->isEnabled());
-    QVERIFY(!w.item("detailSoloChoice")->isEnabled());
     QVERIFY(!w.item("detailPoolChoice")->isEnabled());
     QCOMPARE(w.item("wizardUnavailable")->property("text").toString(), w.setup().unavailableText());
     QVERIFY(Wizard::click(w.item("detailStakerChoice")));

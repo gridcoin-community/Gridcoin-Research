@@ -30,10 +30,31 @@ private Q_SLOTS:
     void oldPushKeepsTheStakingOnlyPage();
     void failedStakingOnlySwitchShowsAnError();
     void actionNeededNotifiesOnce();
+    void backFromTheEmailPage();
+    void emailCheck();
+    void saveRunsOffTheGuiThreadInOrder();
+    void failedSaveKeepsThePage();
+    void failedReloadGoesOn();
+    void lostConnectionInReloadIsReported();
+    void refreshesDuringAReadMakeOneMore();
+    void projectReadLeavesTheSerialLane();
+    void lateProjectReadIsSilent();
+    void nextWizardReadsItsOwnProjects();
+    void continueReadsTheStateAgain();
+    void missingBoincIsDecidedFromTheRead();
+    void waitEndsWithTheRead();
+    void maskHidesTheTableToo();
+    void reopeningForgetsTheEmailAndTheRows();
+    void reopenedBeforeTheSaveIsShown();
+    void attachedAgainReadsTheProjects();
+    void refreshShowsWhatItRead();
+    void tableSortsByTheColumn();
+    void savingKeepsTheAnswers();
     void reopeningForgetsTheChoice();
     void detachEndsTheSetup();
     void detachedWhileSaving();
     void queuedSaveIsMadeAtQuit();
+    void laterSaveSurvivesARefusedOne();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_RESEARCHERSETUPTESTS_H

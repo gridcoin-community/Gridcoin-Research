@@ -142,8 +142,9 @@ private:
 //! Fake interfaces::ResearcherContext: serves a canned snapshot, pool list and project list,
 //! answers every command with a default result, and counts mode switches so a
 //! test can tell how many times a wizard page was entered. For a caller that
-//! switches off the GUI thread it also logs each switch with its thread and
-//! arguments, and runs a hook inside it, which can wait or throw.
+//! makes the calls off the GUI thread it also logs the calls that calls()
+//! lists with their thread and arguments, and runs a hook inside each, which
+//! can wait, throw, or change what the calls after it answer.
 class FakeResearcherContext : public interfaces::ResearcherContext
 {
 public:
@@ -169,7 +170,8 @@ public:
     int m_projects_calls = 0;
     std::atomic<int> m_reload_calls{0};
 
-    //! One logged call: its name, its thread and its arguments.
+    //! One logged call: its name, its thread and, for switchMode(), its
+    //! arguments.
     struct Call {
         std::string name;
         std::thread::id thread;
@@ -177,12 +179,17 @@ public:
         std::string email{};
     };
 
-    // What switchMode() answers, and its hook. A test sets the hook before the
-    // calls start.
+    // What switchMode() answers, and the hooks. A test sets the hooks before
+    // the calls start. m_snapshot and m_projects may be changed by a hook, or
+    // while no call runs.
     std::atomic<bool> m_switch_mode_result{true};
     std::function<void()> m_in_switch_mode;
+    std::function<void()> m_in_reload;
+    std::function<void()> m_in_snapshot;
+    std::function<void()> m_in_projects;
 
-    //! The switchMode() calls so far, in the order they started.
+    //! The switchMode(), reload(), snapshot() and projects() calls so far, in
+    //! the order they started.
     std::vector<Call> calls() const
     {
         std::lock_guard<std::mutex> lock(m_calls_mutex);
@@ -201,6 +208,8 @@ public:
 
     interfaces::ResearcherSnapshot snapshot() override
     {
+        log({"snapshot", std::this_thread::get_id()});
+        if (m_in_snapshot) m_in_snapshot();
         ++m_snapshot_calls;
         return m_snapshot;
     }
@@ -213,6 +222,8 @@ public:
     bool hasV3CapableProjects() override { return false; }
     std::vector<interfaces::ResearcherProjectRow> projects(bool /*extended*/) override
     {
+        log({"projects", std::this_thread::get_id()});
+        if (m_in_projects) m_in_projects();
         ++m_projects_calls;
         return m_projects;
     }
@@ -238,7 +249,12 @@ public:
     interfaces::BeaconAdvertiseResult advertiseBeacon() override { return {}; }
     std::string generateBeaconKeyForV3() override { return {}; }
     interfaces::BeaconAdvertiseResult advertiseBeaconV3(const std::string& /*ownership_proof_xml*/) override { return {}; }
-    void reload() override { ++m_reload_calls; }
+    void reload() override
+    {
+        log({"reload", std::this_thread::get_id()});
+        if (m_in_reload) m_in_reload();
+        ++m_reload_calls;
+    }
 
     // Notification delivery is not exercised here; see the note on
     // FakeSideStakeManager's handlers.

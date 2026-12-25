@@ -208,7 +208,8 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
     m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
                                   m_callbacks.is_disconnect);
-    m_provider->researcherSetup().attach(models.researcher, models.researcher_context, *m_runner);
+    m_provider->researcherSetup().attach(models.researcher, models.researcher_context,
+                                         models.client.getOptionsModel(), *m_runner, m_callbacks.is_disconnect);
     // Flatpak puts that file into every sandbox it makes.
     m_provider->walletBackup().attach(models.client.node(), models.wallet_interface, *m_runner,
                                       m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
