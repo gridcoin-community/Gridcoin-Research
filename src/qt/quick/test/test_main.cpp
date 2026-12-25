@@ -15,6 +15,7 @@
 #include "networkadaptertests.h"
 #include "overviewwiringtests.h"
 #include "polltests.h"
+#include "pollwiringtests.h"
 #include "pumptests.h"
 #include "qmltestutil.h"
 #include "quittests.h"
@@ -157,6 +158,9 @@ int main(int argc, char* argv[])
 
     QmlPollTests test24;
     if (QTest::qExec(&test24) != 0) fInvalid = true;
+
+    QmlPollWiringTests test25;
+    if (QTest::qExec(&test25) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
