@@ -12,7 +12,20 @@
 #include "qt/voting/votingmodel.h"
 
 #include <QAbstractItemModel>
+#include <QIcon>
+#include <QImage>
 #include <QModelIndex>
+#include <QPixmap>
+#include <QString>
+#include <QStringList>
+
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace {
+QImage Picture(const QIcon& icon) { return icon.pixmap(32, 32).toImage(); }
+} // namespace
 
 // QModelIndex::isValid() is already false for a negative row or column, so
 // those cases check the pointer the index carries instead: it must be null,
@@ -72,4 +85,96 @@ void TableModelIndexTests::projectTableRefusesAnIndexOutsideItsRows()
     QCOMPARE(m.index(-1, 0, {}).internalPointer(), nullptr);
     QCOMPARE(m.index(0, -1, {}).internalPointer(), nullptr);
     QVERIFY(!m.index(0, 0, m.index(0, 0, {})).isValid());
+}
+
+void TableModelIndexTests::projectTableNamesItsStateIcons()
+{
+    const std::map<QString, QImage> pictures{
+        {QStringLiteral("check"), Picture(QIcon(QStringLiteral(":/icons/round_green_check")))},
+        {QStringLiteral("warning"), Picture(QIcon(QStringLiteral(":/icons/warning")))},
+        {QStringLiteral("cross"), Picture(QIcon(QStringLiteral(":/icons/white_and_red_x")))},
+    };
+    QVERIFY(!pictures.at(QStringLiteral("check")).isNull());
+    QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("warning")));
+    QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("cross")));
+    QVERIFY(pictures.at(QStringLiteral("warning")) != pictures.at(QStringLiteral("cross")));
+
+    const std::vector<std::pair<ProjectRow::WhiteListStatus, QString>> states{
+        {ProjectRow::True, QStringLiteral("check")},
+        {ProjectRow::Excluded, QStringLiteral("warning")},
+        {ProjectRow::Manually_Greylisted, QStringLiteral("warning")},
+        {ProjectRow::Automatically_Greylisted, QStringLiteral("warning")},
+        {ProjectRow::False, QStringLiteral("cross")},
+    };
+
+    // One row for each state, named so that the order by name is the reverse
+    // of the order given. An odd row has an error, so its Eligible cell shows
+    // a text and no icon.
+    std::vector<ProjectRow> rows;
+    for (size_t i = 0; i < states.size(); ++i) {
+        ProjectRow row;
+        row.m_whitelisted = states[i].first;
+        row.m_name = QString(QChar('e' - static_cast<int>(i)));
+        if (i % 2 == 1) row.m_error = QStringLiteral("error");
+        rows.push_back(row);
+    }
+
+    ProjectTableModel m(nullptr, false);
+    m.setRows(rows);
+    QCOMPARE(m.rowCount({}), static_cast<int>(states.size()));
+    // Sorted by name, ascending, as the model starts.
+    QCOMPARE(m.data(m.index(0, ProjectTableModel::Name, {}), Qt::DisplayRole).toString(), QStringLiteral("a"));
+
+    for (size_t i = 0; i < states.size(); ++i) {
+        const int at = static_cast<int>(states.size() - 1 - i);
+        const QModelIndex listed = m.index(at, ProjectTableModel::Whitelisted, {});
+        QCOMPARE(m.data(listed, ProjectTableModel::StateIconRole).toString(), states[i].second);
+        const QModelIndex eligible = m.index(at, ProjectTableModel::Eligible, {});
+        QCOMPARE(m.data(eligible, ProjectTableModel::StateIconRole).toString(),
+                 i % 2 == 1 ? QString() : QStringLiteral("check"));
+        for (int column = 0; column < m.columnCount({}); ++column) {
+            const QModelIndex cell = m.index(at, column, {});
+            const QVariant icon = m.data(cell, Qt::DecorationRole);
+            const QString name = m.data(cell, ProjectTableModel::StateIconRole).toString();
+            QCOMPARE(icon.isValid(), !name.isEmpty());
+            if (!name.isEmpty()) QCOMPARE(Picture(icon.value<QIcon>()), pictures.at(name));
+        }
+    }
+
+    // New rows take the order the user chose.
+    m.sort(ProjectTableModel::Name, Qt::DescendingOrder);
+    m.setRows(std::vector<ProjectRow>(rows.rbegin(), rows.rend()));
+    QCOMPARE(m.data(m.index(0, ProjectTableModel::Name, {}), Qt::DisplayRole).toString(), QStringLiteral("e"));
+}
+
+void TableModelIndexTests::projectTableMarksTheGdprControls()
+{
+    // Without credit the controls may keep the project from exporting the
+    // user's statistics; with an error the mark would say nothing.
+    std::vector<ProjectRow> rows(6);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        rows[i].m_whitelisted = ProjectRow::True;
+        rows[i].m_name = QString(QChar('a' + static_cast<int>(i)));
+    }
+    rows[0].m_gdpr_controls = true;
+    rows[0].m_rac = 5;
+    rows[1].m_gdpr_controls = true;
+    rows[2].m_gdpr_controls = false;
+    rows[2].m_rac = 5;
+    rows[3].m_rac = 5;
+    rows[4].m_gdpr_controls = true;
+    rows[4].m_rac = 5;
+    rows[4].m_error = QStringLiteral("error");
+    rows[5].m_gdpr_controls = true;
+    rows[5].m_rac = 0.5;
+
+    ProjectTableModel m(nullptr, false);
+    m.setRows(rows);
+    const QStringList expected{QStringLiteral("check"), QStringLiteral("warning"), QString(), QString(), QString(),
+                               QStringLiteral("check")};
+    for (int row = 0; row < expected.size(); ++row) {
+        const QModelIndex cell = m.index(row, ProjectTableModel::GDPRControls, {});
+        QCOMPARE(m.data(cell, ProjectTableModel::StateIconRole).toString(), expected[row]);
+        QCOMPARE(m.data(cell, Qt::DecorationRole).isValid(), !expected[row].isEmpty());
+    }
 }

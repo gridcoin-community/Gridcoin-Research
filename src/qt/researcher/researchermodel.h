@@ -143,6 +143,11 @@ public:
 
     std::vector<ProjectRow> buildProjectTable(bool extended = true) const;
 
+    //! Map one node-side project row into a Qt ProjectRow, translating the
+    //! whitelist status and resolving the (translatable) error label. Reads no
+    //! member, so a caller that has the rows already needs no model.
+    static ProjectRow mapProjectRow(const interfaces::ResearcherProjectRow& src);
+
     // V3 beacon ownership proof support
     bool isV14Enabled() const;
     bool hasV3CapableProjects() const;
@@ -180,10 +185,6 @@ private:
     //! Install \p next as the snapshot. With \p notify, report the signals of
     //! the groups of fields that differ.
     void install(interfaces::ResearcherSnapshot next, bool notify);
-
-    //! Map one node-side project row into a Qt ProjectRow, translating the
-    //! whitelist status and resolving the (translatable) error label.
-    ProjectRow mapProjectRow(const interfaces::ResearcherProjectRow& src) const;
 
 signals:
     void researcherChanged();
