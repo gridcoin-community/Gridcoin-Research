@@ -61,8 +61,12 @@ public:
     int m_set_allocation_calls{0};
     int m_set_description_calls{0};
     qt_test::ScriptedWallet* m_elevation_wallet{nullptr};
-    //! The address of the last setDescription call.
+    //! What the last setAllocation call was given.
+    std::string m_last_allocation_address;
+    double m_last_allocation{0.0};
+    //! What the last setDescription call was given.
     std::string m_last_description_address;
+    std::string m_last_description;
     //! Called at the end of each setAllocation when set: another writer's
     //! change, seen by the read that follows a stored allocation.
     std::function<void()> m_after_set_allocation;
@@ -101,6 +105,8 @@ public:
     {
         readElevation();
         ++m_set_allocation_calls;
+        m_last_allocation_address = address;
+        m_last_allocation = allocation_percent;
         const interfaces::SideStakeEditResult result = FakeSideStakeManager::setAllocation(address, allocation_percent);
         if (m_after_set_allocation) m_after_set_allocation();
         return result;
@@ -111,6 +117,7 @@ public:
         readElevation();
         ++m_set_description_calls;
         m_last_description_address = address;
+        m_last_description = description;
         return FakeSideStakeManager::setDescription(address, description);
     }
     std::unique_ptr<interfaces::Handler> handleRwSettingsUpdated(interfaces::RwSettingsUpdatedFn fn) override

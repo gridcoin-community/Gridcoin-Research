@@ -126,6 +126,11 @@ QString MinSplitText()
     return QCoreApplication::translate("OptionsDialog", "The supplied minimum post stake-split UTXO size is invalid.");
 }
 
+QString ProxyInvalidText()
+{
+    return QCoreApplication::translate("OptionsDialog", "The supplied proxy address is invalid.");
+}
+
 QString NotSavedText()
 {
     return QCoreApplication::translate("OptionsDialog", "A setting could not be saved.");
@@ -391,6 +396,43 @@ void QmlSettingsAdapterTests::proxyFieldsIgnoredWhileUnticked()
     QVERIFY(!settings.apply());
     QCOMPARE(settings.proxyIp(), QStringLiteral("127.0.0.1"));
     QVERIFY(changed.count() >= 1);
+}
+
+void QmlSettingsAdapterTests::proxyPortInRange()
+{
+    qml_test::ModelHarness harness;
+    harness.options.setData(harness.options.index(OptionsModel::ProxyUse), true, Qt::EditRole);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    SettingsAdapter& settings = fe.provider().settings();
+    QVERIFY2(SeedAfter(settings, 0), "the first seed was not delivered");
+    QVERIFY(settings.proxyUse());
+    QCOMPARE(settings.proxyPort(), 9050);
+    const auto stored = [&harness] { return QString::fromStdString(harness.node.getSettingStr("proxy", "")); };
+    QCOMPARE(stored(), QStringLiteral("127.0.0.1:9050"));
+
+    // The settings screen stages 0 for a text that is not a port.
+    const auto batches = harness.node.changeCalls().size();
+    for (const int refused : {0, -1, 65536}) {
+        settings.setProxyPort(refused);
+        const bool applied = settings.apply();
+        QCOMPARE(harness.node.changeCalls().size(), batches);
+        QVERIFY2(!applied, qPrintable(QString::number(refused)));
+        QCOMPARE(settings.lastError(), ProxyInvalidText());
+        QCOMPARE(stored(), QStringLiteral("127.0.0.1:9050"));
+    }
+
+    // The bounds are accepted.
+    for (const int accepted : {1, 65535}) {
+        const int before = settings.seedGeneration();
+        settings.setProxyPort(accepted);
+        QVERIFY2(settings.apply(), qPrintable(QString::number(accepted)));
+        QVERIFY2(SeedAfter(settings, before), "apply() posted no seed");
+        QCOMPARE(settings.lastError(), QString());
+        QCOMPARE(stored(), QStringLiteral("127.0.0.1:%1").arg(accepted));
+    }
 }
 
 void QmlSettingsAdapterTests::keptProxyShownOff()
@@ -1490,6 +1532,39 @@ void QmlSettingsAdapterTests::leaveLetsRequestEnd()
         QVERIFY(!h.settings.saving());
         QVERIFY(h.settings.enableSideStaking());
         QVERIFY(h.settings.dirty());
+    }
+    if (QTest::currentTestFailed()) return;
+
+    // Left while the prompt is open, and the write it then allows throws: what
+    // is still staged is dropped all the same.
+    {
+        QVERIFY2(qml_test::g_failed.empty(), "an earlier test left a failure");
+        QVERIFY2(qml_test::g_rethrown.empty(), "an earlier test left a rethrown exception");
+        qml_test::ScopeExit clear([] {
+            qml_test::g_failed.clear();
+            qml_test::g_rethrown.clear();
+        });
+        WalletHarness h(true, true, false);
+        QVERIFY2(h.attach(), "the first seed was not delivered");
+        const bool staking = h.settings.enableStaking();
+        h.settings.setEnableSideStaking(true);
+        h.settings.setEnableStaking(!staking);
+        QVERIFY(h.settings.apply());
+        const quint64 id = h.prompt();
+        QVERIFY(id != 0);
+        h.settings.leave();
+        h.harness.node.m_before_change = [] { throw std::runtime_error("the write failed"); };
+        QVERIFY(h.gate.answerUnlock(id, PASSPHRASE));
+        const bool failed = qml_test::PumpUntil([] { return !qml_test::g_failed.empty(); }, 2s);
+        h.harness.node.m_before_change = nullptr;
+        QVERIFY2(qml_test::g_rethrown.empty(), "the exception was thrown through Qt's event delivery");
+        QVERIFY2(failed, "the exception did not reach fail()");
+        QVERIFY(h.settings.saving());
+        QVERIFY(!h.settings.dirty());
+        QVERIFY(!h.settings.enableSideStaking());
+        QCOMPARE(h.settings.enableStaking(), staking);
+        QCOMPARE(h.settings.lastError(), QString());
+        QCOMPARE(h.batches(), QStringLiteral("[]"));
     }
     if (QTest::currentTestFailed()) return;
 

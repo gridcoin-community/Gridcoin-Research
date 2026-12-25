@@ -36,6 +36,7 @@ private Q_SLOTS:
     void efficiencyWholeNumberInRange();
     void hiddenSplitFieldsNotSubmitted();
     void proxyFieldsIgnoredWhileUnticked();
+    void proxyPortInRange();
     void keptProxyShownOff();
     void minSplitAtLeastFloor();
     void failedRowDoesNotStopApply();

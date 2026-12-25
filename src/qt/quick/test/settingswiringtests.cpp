@@ -7,10 +7,12 @@
 #include "interfacefakes_qml.h"
 #include "modelharness.h"
 #include "qmltestutil.h"
+#include "settingsadaptertests.h"
 
 #include <amount.h>
 #include <interfaces/sidestake.h>
 #include <qt/bitcoinunits.h>
+#include <qt/guiipcinfo.h>
 #include <qt/guiipcworker.h>
 #include <qt/optionsmodel.h>
 #include <qt/quick/qmlfrontend.h>
@@ -21,7 +23,9 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDesktopServices>
 #include <QEvent>
+#include <QFile>
 #include <QMetaObject>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -33,9 +37,12 @@
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QThreadPool>
 #include <QUrl>
 #include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QtGlobal>
 
 #include <atomic>
@@ -43,6 +50,15 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <vector>
+
+//! The language list reads the translations in the bitcoin_locale resource,
+//! which GuiMain registers and this binary does not. Outside any namespace:
+//! Q_INIT_RESOURCE declares the resource's initialiser where it is used.
+static void InitLocaleResources()
+{
+    Q_INIT_RESOURCE(bitcoin_locale);
+}
 
 namespace {
 
@@ -241,6 +257,89 @@ int BatchesNaming(const qml_test::StatusFakeNode& node, const std::string& name)
         }
     }
     return count;
+}
+
+//! How a control shows its value.
+enum class Kind { Box, Field, List, ThemeList };
+
+//! One control of the settings screen, and the property of Settings it shows
+//! and stages.
+struct Control
+{
+    const char* tab;       //!< The name of its tab's button; null for the tab that opens first.
+    const char* neighbour; //!< The object name of a control on the same tab.
+    const char* id;
+    Kind kind;
+    const char* property;
+    QVariant stored;  //!< The value the screen opens on.
+    QVariant entered; //!< The value a user enters.
+    bool saved{true}; //!< Whether the entered value is saved, or set back.
+};
+
+//! The control whose QML id is `id`, beside the object named `neighbour`: most
+//! controls have no object name.
+QObject* FindById(QObject* view, const char* neighbour, const char* id)
+{
+    QObject* named = Find(view, neighbour);
+    QQmlContext* context = named ? QQmlEngine::contextForObject(named) : nullptr;
+    return context ? context->objectForName(QString::fromLatin1(id)) : nullptr;
+}
+
+//! A value beside its control's id, so that a failed comparison names it.
+QString Line(const Control& control, const QVariant& value)
+{
+    return QString::fromLatin1(control.id) + QStringLiteral(": ") + value.toString();
+}
+
+//! What the control shows.
+QString Shown(const Control& control, const QObject* item)
+{
+    switch (control.kind) {
+    case Kind::Box:
+        return Line(control, item->property("checked"));
+    case Kind::Field:
+        return Line(control, item->property("text"));
+    case Kind::List:
+        return Line(control, item->property("currentValue"));
+    case Kind::ThemeList:
+        // The list holds translated names, the light theme first.
+        return Line(control, item->property("currentIndex").toInt() == 0 ? QStringLiteral("light")
+                                                                         : QStringLiteral("dark"));
+    }
+    return QString();
+}
+
+//! What Settings holds for the control.
+QString Staged(const Control& control, const SettingsAdapter& settings)
+{
+    return Line(control, settings.property(control.property));
+}
+
+//! A user enters `value` in the control. A box is toggled.
+bool Enter(const Control& control, QObject* item, const QVariant& value)
+{
+    if (control.kind == Kind::Box) return Toggle(item);
+    if (control.kind == Kind::Field) return Type(item, value.toString());
+    int index = value.toString() == QStringLiteral("light") ? 0 : 1;
+    if (control.kind == Kind::List &&
+        !QMetaObject::invokeMethod(item, "indexOfValue", Q_RETURN_ARG(int, index), Q_ARG(QVariant, value))) {
+        return false;
+    }
+    return item->setProperty("currentIndex", index) &&
+           QMetaObject::invokeMethod(item, "activated", Q_ARG(int, index));
+}
+
+//! What Settings holds for every other control. The reserve is left out for
+//! the unit, in which it is shown.
+QStringList OthersStaged(const std::vector<Control>& controls, const Control& control, const SettingsAdapter& settings)
+{
+    QStringList others;
+    for (const Control& other : controls) {
+        if (qstrcmp(other.property, control.property) == 0) continue;
+        if (qstrcmp(control.property, "displayUnit") == 0 && qstrcmp(other.property, "reserveBalance") == 0) continue;
+        others << Staged(other, settings);
+    }
+    return others;
 }
 
 QString AllocationText()
@@ -835,6 +934,213 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
         QCOMPARE(status->property("text").toString(), QStringLiteral("A setting could not be saved."));
         QVERIFY(settings.enableStaking());
         QVERIFY(staking->property("checked").toBool());
+    }
+    if (QTest::currentTestFailed()) return;
+
+    // (n) Every control, one by one: it opens on the stored value, what a user
+    // enters is staged under its own property and no other, and a value staged
+    // elsewhere shows in it. After Save, a second front end opens on what was
+    // entered. The two login boxes are hidden and never saved, and the reserve
+    // is set back, since the unit it is shown in changes with this Save.
+    {
+        InitLocaleResources();
+        NoQuitOnLastWindow no_quit;
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        // The update-check box shows on mainnet only.
+        harness.node.m_mainnet = true;
+        for (const auto& [name, value] : std::vector<std::pair<std::string, std::string>>{
+                 {"reservebalance", "5.00000000"}, {"staking", "0"}, {"enablesidestaking", "1"},
+                 {"enablestakesplit", "0"}, {"stakingefficiency", "80"}, {"minstakesplitvalue", "900"},
+                 {"contractchangetoinputaddress", "1"}, {"disableupdatecheck", "1"}, {"upnp", "1"}}) {
+            harness.node.setSetting(name, value);
+        }
+
+        std::vector<Control> controls;
+        {
+            std::atomic<int> disconnects{0};
+            qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+            qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+            SettingsAdapter& settings = fe.provider().settings();
+            const QVariantList languages = settings.languages();
+            QVERIFY2(languages.size() >= 3, "the bitcoin_locale resource holds fewer than two translations");
+            const QString language1 = languages.at(1).toMap().value(QStringLiteral("value")).toString();
+            const QString language2 = languages.at(2).toMap().value(QStringLiteral("value")).toString();
+
+            const char* const general = nullptr;
+            const char* const in_general = "contractChangeCheckbox";
+            const char* const network = "networkSettingsTabButton";
+            const char* const in_network = "upnpCheckbox";
+            const char* const window = "windowSettingsTabButton";
+            const char* const in_window = "minimiseToTrayCheckbox";
+            const char* const display = "displaySettingsTabButton";
+            const char* const in_display = "unitCombobox";
+            controls = {
+                {general, in_general, "reserveSpinbox", Kind::Field, "reserveBalance",
+                 BitcoinUnits::format(BitcoinUnits::mBTC, 5 * COIN), QStringLiteral("7000"), false},
+                {general, in_general, "enableStakingCheckbox", Kind::Box, "enableStaking", false, true},
+                {general, in_general, "sideStakingCheckbox", Kind::Box, "enableSideStaking", true, false},
+                {general, in_general, "utxoOptimisationCheckbox", Kind::Box, "enableStakeSplit", false, true},
+                {general, in_general, "targetEfficiencyTextField", Kind::Field, "stakingEfficiency",
+                 QStringLiteral("80"), QStringLiteral("85")},
+                {general, in_general, "minSizeTextField", Kind::Field, "minStakeSplitValue", QStringLiteral("900"),
+                 QStringLiteral("1000")},
+                {general, in_general, "contractChangeCheckbox", Kind::Box, "contractChangeToInput", true, false},
+                {general, in_general, "startAtLoginCheckbox", Kind::Box, "startAtStartup", false, true, false},
+                {general, in_general, "startMinimizedCheckbox", Kind::Box, "startAtStartupMinimized", true, false,
+                 false},
+                {general, in_general, "disableUpdateCheckBox", Kind::Box, "disableUpdateCheck", true, false},
+#ifdef USE_UPNP
+                {network, in_network, "upnpCheckbox", Kind::Box, "mapPortUpnp", true, false},
+#endif
+                {network, in_network, "socksCheckbox", Kind::Box, "proxyUse", false, true},
+                {network, in_network, "proxyIPTextField", Kind::Field, "proxyIp", QStringLiteral("10.1.1.1"),
+                 QStringLiteral("10.1.1.2")},
+                {network, in_network, "portTextField", Kind::Field, "proxyPort", 9051, 9052},
+                {window, in_window, "minimiseToTrayCheckbox", Kind::Box, "minimizeToTray", true, false},
+                {window, in_window, "minimiseOnCloseCheckbox", Kind::Box, "minimizeOnClose", true, false},
+                {window, in_window, "confirmOnCloseCheckbox", Kind::Box, "confirmOnClose", true, false},
+                {window, in_window, "disableTransactionNotificationCheckbox", Kind::Box, "disableTrxNotifications",
+                 true, false},
+                {window, in_window, "disablePollNotificationCheckbox", Kind::Box, "disablePollNotifications", true,
+                 false},
+                {display, in_display, "languageCombobox", Kind::List, "language", language1, language2},
+                {display, in_display, "themeCombobox", Kind::ThemeList, "theme", QStringLiteral("light"),
+                 QStringLiteral("dark")},
+                {display, in_display, "unitCombobox", Kind::List, "displayUnit", int{BitcoinUnits::mBTC},
+                 int{BitcoinUnits::uBTC}},
+                {display, in_display, "addressesInTransactionsCheckbox", Kind::Box, "displayAddresses", true, false},
+                {display, in_display, "coinControlCheckbox", Kind::Box, "coinControlFeatures", true, false},
+            };
+            for (const auto& [row, value] : std::vector<std::pair<int, QVariant>>{
+                     {OptionsModel::ProxyIP, QStringLiteral("10.1.1.1")}, {OptionsModel::ProxyPort, 9051},
+                     {OptionsModel::MinimizeToTray, true}, {OptionsModel::MinimizeOnClose, true},
+                     {OptionsModel::ConfirmOnClose, true}, {OptionsModel::DisableTrxNotifications, true},
+                     {OptionsModel::DisablePollNotifications, true}, {OptionsModel::Language, language1},
+                     {OptionsModel::WalletStylesheet, QStringLiteral("light")},
+                     {OptionsModel::DisplayUnit, int{BitcoinUnits::mBTC}}, {OptionsModel::DisplayAddresses, true},
+                     {OptionsModel::CoinControlFeatures, true}}) {
+                QVERIFY(harness.options.setData(harness.options.index(row), value, Qt::EditRole));
+            }
+
+            QVERIFY2(Preamble(fe, harness), "the root did not load");
+            QObject* view = OpenSettings(fe);
+            QVERIFY2(view, "the settings screen did not open");
+            const char* tab = nullptr;
+            for (const Control& control : controls) {
+                if (qstrcmp(control.tab, tab) != 0) {
+                    QVERIFY2(SelectTab(view, control.tab), control.tab);
+                    tab = control.tab;
+                }
+                QObject* item = FindById(view, control.neighbour, control.id);
+                QVERIFY2(item, control.id);
+                QCOMPARE(Shown(control, item), Line(control, control.stored));
+                const QStringList others = OthersStaged(controls, control, settings);
+                QVERIFY2(Enter(control, item, control.entered), control.id);
+                QCOMPARE(Staged(control, settings), Line(control, control.entered));
+                QCOMPARE(OthersStaged(controls, control, settings), others);
+                QVERIFY2(settings.setProperty(control.property, control.stored), control.property);
+                QCOMPARE(Shown(control, item), Line(control, control.stored));
+                if (!control.saved) continue;
+                QVERIFY2(Enter(control, item, control.entered), control.id);
+                QCOMPARE(Staged(control, settings), Line(control, control.entered));
+            }
+
+            QObject* save = Find(view, "settingsSaveButton");
+            QVERIFY(save);
+            const int before = settings.seedGeneration();
+            QVERIFY(Press(save));
+            QVERIFY2(SeedAfter(settings, before), "Save posted no seed");
+            QCOMPARE(settings.lastError(), QString());
+            QVERIFY(!settings.dirty());
+        }
+
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        QVERIFY2(Preamble(fe, harness), "the root did not load");
+        QObject* view = OpenSettings(fe);
+        QVERIFY2(view, "the settings screen did not open");
+        const char* tab = nullptr;
+        for (const Control& control : controls) {
+            if (qstrcmp(control.tab, tab) != 0) {
+                QVERIFY2(SelectTab(view, control.tab), control.tab);
+                tab = control.tab;
+            }
+            QObject* item = FindById(view, control.neighbour, control.id);
+            QVERIFY2(item, control.id);
+            QVariant expected = control.saved ? control.entered : control.stored;
+            if (qstrcmp(control.property, "reserveBalance") == 0) {
+                expected = BitcoinUnits::format(BitcoinUnits::uBTC, 5 * COIN);
+            }
+            QCOMPARE(Shown(control, item), Line(control, expected));
+        }
+    }
+    if (QTest::currentTestFailed()) return;
+
+    // (o) The edit button sends the current row's address with the allocation
+    // and the description typed in it, and the config file button opens the
+    // core's config file.
+    {
+        NoQuitOnLastWindow no_quit;
+        qml_test::ModelHarness harness;
+        qml_test::ScopeExit reap(ReapPool);
+        harness.node.setSetting("enablesidestaking", "1");
+        harness.side_stakes.m_snapshot.entries = {Entry(ADDRESS.toStdString(), 10.0, false),
+                                                  Entry(NEW_ADDRESS.toStdString(), 20.0, false)};
+        UrlRecorder recorder;
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), &recorder, "open");
+        qml_test::ScopeExit unset([] { QDesktopServices::unsetUrlHandler(QStringLiteral("file")); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("core.conf"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        QVERIFY2(Preamble(fe, harness), "the root did not load");
+        QObject* view = OpenSettings(fe);
+        QVERIFY2(view, "the settings screen did not open");
+
+        QObject* list = Find(view, "sideStakeListView");
+        QObject* edit = Find(view, "editSSButton");
+        QVERIFY(list);
+        QVERIFY(edit);
+        QVERIFY(qml_test::PumpUntil([&] { return list->property("count").toInt() == 2; }, 2s));
+        QVERIFY(list->setProperty("currentIndex", 1));
+        QQuickItem* row = Row(list, 1);
+        QVERIFY(row);
+        QObject* address = row->property("addressTextField").value<QObject*>();
+        QObject* allocation = row->property("percentageTextField").value<QObject*>();
+        QObject* description = row->property("descriptionTextField").value<QObject*>();
+        QVERIFY(address);
+        QVERIFY(allocation);
+        QVERIFY(description);
+        QCOMPARE(address->property("text").toString(), NEW_ADDRESS);
+        QCOMPARE(allocation->property("text").toString(), QStringLiteral("20.00"));
+        QCOMPARE(description->property("text").toString(), QStringLiteral("row"));
+        QVERIFY(allocation->setProperty("text", QStringLiteral("12.5")));
+        QVERIFY(description->setProperty("text", QStringLiteral("typed")));
+        QVERIFY(edit->property("visible").toBool());
+        QVERIFY(edit->property("enabled").toBool());
+        QVERIFY(Press(edit));
+        QCOMPARE(QString::fromStdString(harness.side_stakes.m_last_allocation_address), NEW_ADDRESS);
+        QCOMPARE(harness.side_stakes.m_last_allocation, 12.5);
+        QCOMPARE(QString::fromStdString(harness.side_stakes.m_last_description_address), NEW_ADDRESS);
+        QCOMPARE(QString::fromStdString(harness.side_stakes.m_last_description), QStringLiteral("typed"));
+        QCOMPARE(harness.side_stakes.m_edit_calls, 2);
+
+        QObject* open_config = FindById(view, "contractChangeCheckbox", "openConfigButton");
+        QVERIFY(open_config);
+        QVERIFY(!open_config->property("enabled").toBool());
+        GuiIpcInfo info;
+        info.core_paths.config_file = path.toStdString();
+        fe.setIpcConnectionInfo(info);
+        QVERIFY(open_config->property("enabled").toBool());
+        QVERIFY(Press(open_config));
+        QCOMPARE(recorder.m_opened, QList<QUrl>{QUrl::fromLocalFile(path)});
     }
 }
 
