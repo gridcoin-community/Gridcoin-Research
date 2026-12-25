@@ -907,8 +907,8 @@ public:
     }
 
     // The poll and the vote are signed under the client's Contract capability,
-    // and nothing may escape to the caller (the GUI thread, in the
-    // single-process build).
+    // and nothing may escape to the caller (in the single-process build, the
+    // GUI thread or the QML front end's call thread).
     VotingSubmitResult submitPoll(const PollSubmission& poll) override
     {
         return RunUnderIpcCapability(pwalletMain, m_connection_closed, CapabilityKind::Contract, [&] {
