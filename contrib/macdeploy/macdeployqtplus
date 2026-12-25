@@ -16,7 +16,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-import sys, re, os, platform, shutil, stat, subprocess, os.path, time
+import sys, re, os, platform, shutil, stat, subprocess, os.path, time, json
 from argparse import ArgumentParser
 try:
     from ds_store import DSStore
@@ -158,10 +158,11 @@ class FrameworkInfo(object):
         return info
 
 class ApplicationBundleInfo(object):
-    def __init__(self, path: str):
+    def __init__(self, path: str, binaryName: str = "gridcoinresearch"):
         self.path = path
-        # for backwards compatibility reasons, this must remain as gridcoinresearch
-        self.binaryPath = os.path.join(path, "Contents", "MacOS", "gridcoinresearch")
+        # The default must remain gridcoinresearch, for backwards compatibility;
+        # -binary names another executable (gridcoinresearch-qml).
+        self.binaryPath = os.path.join(path, "Contents", "MacOS", binaryName)
         if not os.path.exists(self.binaryPath):
             raise RuntimeError(f"Could not find bundle binary for {path}")
         self.resourcesPath = os.path.join(path, "Contents", "Resources")
@@ -662,6 +663,105 @@ def deployPlugins(appBundleInfo: ApplicationBundleInfo, deploymentInfo: Deployme
             if dependency.frameworkName not in deploymentInfo.deployedFrameworks:
                 deployFrameworks([dependency], appBundleInfo.path, destinationPath, strip, verbose, deploymentInfo)
 
+def findQtPaths() -> str:
+    """The qtpaths tool: QTPATHS if it is set, else qtpaths6 or qtpaths on PATH,
+    in the order CMake's deploy targets search for it."""
+    qtpaths = os.getenv("QTPATHS")
+    if qtpaths:
+        return qtpaths
+    for name in ["qtpaths6", "qtpaths"]:
+        found = shutil.which(name)
+        if found:
+            return found
+    raise RuntimeError("Could not find qtpaths (set QTPATHS)")
+
+def queryQtPath(qtpaths: str, name: str) -> str:
+    try:
+        output = run([qtpaths, "--query", name], stdout=PIPE, stderr=PIPE, text=True)
+    except OSError as e:
+        raise RuntimeError(f"Could not run {qtpaths}: {e}")
+    value = output.stdout.strip()
+    if output.returncode != 0 or value == "":
+        raise RuntimeError(f"{qtpaths} --query {name} failed with return code {output.returncode}")
+    return value
+
+def deployQmlImports(appBundleInfo: ApplicationBundleInfo, deploymentInfo: DeploymentInfo, qmlDir: str, strip: bool, verbose: int):
+    """Deploy the QML modules that the QML sources under qmlDir import.
+
+    qmlimportscanner (in qtpaths' QT_HOST_LIBEXECS) lists the imports against
+    qtpaths' QT_INSTALL_QML. Each module directory it resolves is copied into
+    Contents/Resources/qml, which qt.conf's QmlImports names. A module inside a
+    directory already copied is not copied again, and a module with no
+    directory (one built into the binary, or one that is not installed) is
+    reported and skipped. Each plugin dylib in a copied directory moves to
+    Contents/PlugIns/quick, where the signing step signs it with the other
+    plugins, and a relative symlink to it stays in its module directory. Its
+    dependencies are read from its copy under Qt's QML directory, at the path
+    the scanner reports and not its realpath (its @loader_path rpath is written
+    for Qt's layout), and deployed as a plugin's are.
+    """
+    if not os.path.isdir(qmlDir):
+        raise RuntimeError(f"Could not find the QML directory {qmlDir}")
+    qtpaths = findQtPaths()
+    importPath = queryQtPath(qtpaths, "QT_INSTALL_QML")
+    scanner = os.path.join(queryQtPath(qtpaths, "QT_HOST_LIBEXECS"), "qmlimportscanner")
+    if not os.path.exists(scanner):
+        raise RuntimeError(f"Could not find qmlimportscanner at {scanner}")
+    output = run([scanner, "-rootPath", qmlDir, "-importPath", importPath], stdout=PIPE, stderr=PIPE, text=True)
+    if output.returncode != 0:
+        sys.stderr.write(output.stderr)
+        sys.stderr.flush()
+        raise RuntimeError(f"qmlimportscanner failed with return code {output.returncode}")
+    try:
+        imports = json.loads(output.stdout)
+    except ValueError as e:
+        raise RuntimeError(f"qmlimportscanner printed no JSON list: {e}")
+
+    qmlDestination = os.path.join(appBundleInfo.resourcesPath, "qml")
+    quickPluginDirectory = os.path.join(appBundleInfo.pluginPath, "quick")
+    deployed = []
+    for entry in sorted(imports, key=lambda e: e.get("relativePath", "")):
+        if entry.get("type") != "module":
+            continue
+        name = entry.get("name", "")
+        sourcePath = entry.get("path", "")
+        relativePath = entry.get("relativePath", "")
+        if sourcePath == "" or relativePath == "":
+            print(f"Skipping QML import {name} (no module directory: built into the binary, or not installed)")
+            continue
+        if any(relativePath == d or relativePath.startswith(d + "/") for d in deployed):
+            if verbose:
+                print(f"QML import {name} is inside a module directory already deployed")
+            continue
+        print("Processing QML import", name, "...")
+        destinationPath = os.path.join(qmlDestination, relativePath)
+        shutil.copytree(sourcePath, destinationPath, ignore=shutil.ignore_patterns("*.dSYM"))
+        deployed.append(relativePath)
+
+        for dirpath, dirnames, filenames in os.walk(destinationPath):
+            for filename in sorted(filenames):
+                if not filename.endswith(".dylib"):
+                    continue
+                inModulePath = os.path.join(dirpath, filename)
+                installedPath = os.path.join(sourcePath, os.path.relpath(inModulePath, destinationPath))
+                pluginPath = os.path.join(quickPluginDirectory, filename)
+                if os.path.lexists(pluginPath):
+                    raise RuntimeError(f"Two QML plugins share the name {filename}")
+                os.makedirs(quickPluginDirectory, exist_ok=True)
+                shutil.move(inModulePath, pluginPath)
+                os.symlink(os.path.relpath(pluginPath, dirpath), inModulePath)
+                if verbose:
+                    print("Moved:", inModulePath)
+                    print(" to:", pluginPath)
+
+                if strip:
+                    runStrip(pluginPath, verbose)
+
+                for dependency in getFrameworks(installedPath, verbose):
+                    changeInstallName(dependency.installName, dependency.deployedInstallName, pluginPath, verbose)
+                    if dependency.frameworkName not in deploymentInfo.deployedFrameworks:
+                        deployFrameworks([dependency], appBundleInfo.path, pluginPath, strip, verbose, deploymentInfo)
+
 ap = ArgumentParser(description="""Improved version of macdeployqt.
 
 Outputs a ready-to-deploy app in a folder "dist" and optionally wraps it in a .dmg file.
@@ -682,6 +782,11 @@ ap.add_argument("-sign", nargs="?", const="-", default=None, metavar="identity",
          "Use without value for ad-hoc ('-').")
 ap.add_argument("-entitlements", nargs=1, default=None, metavar="path",
     help="Path to the entitlements plist for the main executable; with a real identity it also turns the hardened runtime on")
+ap.add_argument("-binary", nargs=1, metavar="name", default=["gridcoinresearch"],
+    help="Name of the bundle's executable in Contents/MacOS (default: gridcoinresearch)")
+ap.add_argument("-qmldir", nargs=1, metavar="path", default=None,
+    help="Deploy the QML modules that the QML sources under this directory import "
+         "(found with qmlimportscanner), and point qt.conf's QmlImports at them")
 
 config = ap.parse_args()
 
@@ -726,7 +831,11 @@ if os.path.exists(dmg_basename + ".temp.dmg"):
 
 # ------------------------------------------------
 
-target = os.path.join("dist", "Gridcoin.app")
+binary_name = config.binary[0]
+# The Widgets bundle keeps its historical name; another binary's bundle is
+# named after the app.
+bundle_name = "Gridcoin.app" if binary_name == "gridcoinresearch" else f"{appname}.app"
+target = os.path.join("dist", bundle_name)
 
 print("+ Copying source bundle +")
 if verbose:
@@ -735,7 +844,11 @@ if verbose:
 os.mkdir("dist")
 shutil.copytree(app_bundle, target, symlinks=True)
 
-applicationBundle = ApplicationBundleInfo(target)
+try:
+    applicationBundle = ApplicationBundleInfo(target, binary_name)
+except RuntimeError as e:
+    sys.stderr.write(f"Error: {str(e)}\n")
+    sys.exit(1)
 
 # ------------------------------------------------
 
@@ -797,11 +910,24 @@ if config.translations_dir:
 
 # ------------------------------------------------
 
+if config.qmldir is not None:
+    print("+ Deploying QML imports +")
+    try:
+        deployQmlImports(applicationBundle, deploymentInfo, config.qmldir[0], config.strip, verbose)
+    except RuntimeError as e:
+        sys.stderr.write(f"Error: {str(e)}\n")
+        sys.exit(1)
+
+# ------------------------------------------------
+
 print("+ Installing qt.conf +")
 
 qt_conf="""[Paths]
 Translations=Resources
 Plugins=PlugIns
+"""
+if config.qmldir is not None:
+    qt_conf += """QmlImports=Resources/qml
 """
 
 with open(os.path.join(applicationBundle.resourcesPath, "qt.conf"), "wb") as f:
@@ -847,7 +973,7 @@ if HAS_DS_STORE:
     ds['.']['vSrn'] = ('long', 1)
 
     ds['Applications']['Iloc'] = (370, 156)
-    ds['Gridcoin.app']['Iloc'] = (128, 156)
+    ds[bundle_name]['Iloc'] = (128, 156)
 
     ds.flush()
     ds.close()
@@ -909,7 +1035,7 @@ if config.sign is not None and platform.system() == "Darwin":
                 codesignItem(item_path, identity, None, hardened, verbose)
 
     # 4. Sign the main executable (with entitlements)
-    main_binary = os.path.join(target, "Contents", "MacOS", "gridcoinresearch")
+    main_binary = applicationBundle.binaryPath
     codesignItem(main_binary, identity, entitlements_path, hardened, verbose)
 
     # 5. Sign the top-level app bundle (with entitlements)
