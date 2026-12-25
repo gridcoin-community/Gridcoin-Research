@@ -24,6 +24,8 @@ private Q_SLOTS:
     void aboutWindowBindings();
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();
+    void footerAndOverviewOpenTheWizard();
+    void actionNeededLabelFollowsTheModel();
     void historyScreenWiring();
     void overviewClickOpensHistory();
     void listTextIsPlain();

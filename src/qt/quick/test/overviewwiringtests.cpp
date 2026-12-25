@@ -11,6 +11,7 @@
 
 #include <amount.h>
 #include <clientversion.h>
+#include <interfaces/researcher.h>
 #include <interfaces/wallet_tx_channel.h>
 #include <interfaces/wallet_tx_record.h>
 #include <qt/bitcoinunits.h>
@@ -1177,6 +1178,63 @@ void QmlOverviewWiringTests::footerStakingToolTipFollowsMask()
     QVERIFY(!summary.maskValues());
     QVERIFY2(popup_reads(shown), qPrintable(Text(staking)));
     QCOMPARE(status.stakingToolTip(), shown);
+}
+
+void QmlOverviewWiringTests::footerAndOverviewOpenTheWizard()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    harness.researcher_context.m_snapshot.action_needed = true;
+    harness.pushResearcher();
+
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+
+    for (const char* entry : {"beaconIcon", "researcherSetupButton"}) {
+        QObject* item = MainItem(fe, entry);
+        QVERIFY2(item, entry);
+        QVERIFY2(qml_test::PumpUntil([&] { return Visible(item) && item->property("width").toReal() > 0; }, qml_test::WAIT_BOUND), entry);
+        QVERIFY2(MouseClick(item), entry);
+        QVERIFY2(qml_test::PumpUntil([&] { return Visible(RootProperty(fe, "onboardingWindow")); }, qml_test::WAIT_BOUND), entry);
+        qobject_cast<QQuickWindow*>(RootProperty(fe, "onboardingWindow"))->close();
+        QVERIFY2(qml_test::PumpUntil([&] { return RootProperty(fe, "onboardingWindow") == nullptr; }, qml_test::WAIT_BOUND), entry);
+    }
+}
+
+void QmlOverviewWiringTests::actionNeededLabelFollowsTheModel()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    // A solo researcher whose beacon is active: the footer shows the beacon,
+    // and there is nothing to do.
+    interfaces::ResearcherSnapshot& snapshot = harness.researcher_context.m_snapshot;
+    snapshot.has_eligible_projects = true;
+    snapshot.beacon_present = true;
+    snapshot.has_active_beacon = true;
+    harness.pushResearcher();
+
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+
+    QObject* label = MainItem(fe, "researcherActionNeeded");
+    QVERIFY(label);
+    QVERIFY(Visible(MainItem(fe, "beaconIcon")));
+    QVERIFY(!Visible(label));
+
+    snapshot.action_needed = true;
+    harness.pushResearcher();
+    QVERIFY(Visible(label));
+    QCOMPARE(Text(label), QStringLiteral("Action Needed"));
+
+    snapshot.action_needed = false;
+    harness.pushResearcher();
+    QVERIFY(!Visible(label));
 }
 
 void QmlOverviewWiringTests::historyScreenWiring()

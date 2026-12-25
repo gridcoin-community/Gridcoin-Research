@@ -5,11 +5,15 @@
 #include "rootwiringtests.h"
 
 #include "interfacefakes_qml.h"
+#include "modelharness.h"
 #include "qmltestutil.h"
+#include "windowtestutil.h"
 
+#include <interfaces/researcher.h>
 #include <qt/guifrontend.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/researchersetup.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 
@@ -23,8 +27,10 @@
 #include <QQmlError>
 #include <QQmlExpression>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
@@ -368,6 +374,60 @@ void FifoAcrossModality()
              "the modal message's window is not the application's modal window");
 }
 
+//! The carried root over the models, for the researcher wizard's cases.
+struct WizardBench {
+    const bool old_quit{qApp->quitOnLastWindowClosed()};
+    qml_test::ModelHarness harness;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe{ROOT_URL, qml_test::CountingCallbacks(disconnects)};
+
+    WizardBench() { qApp->setQuitOnLastWindowClosed(false); }
+
+    ~WizardBench()
+    {
+        fe.detachModels();
+        QThreadPool::globalInstance()->waitForDone();
+        qApp->setQuitOnLastWindowClosed(old_quit);
+    }
+
+    //! Start() with the models attached. With `synced` false the core has
+    //! pushed no researcher state, so the wallet counts as out of sync.
+    bool start(bool synced)
+    {
+        if (synced) {
+            harness.researcher_context.m_snapshot.action_needed = true;
+            harness.pushResearcher();
+        }
+        fe.createSplash();
+        Construct(fe);
+        if (!fe.rootObject()) return false;
+        fe.attachModels(harness.bundle());
+        fe.showMain(false);
+        return true;
+    }
+
+    ResearcherSetup& setup() { return fe.provider().researcherSetup(); }
+
+    bool wizardVisible()
+    {
+        return qml_test::PumpUntil([this] {
+            QQuickWindow* window = RootWindow(fe, "onboardingWindow");
+            return window && window->isVisible();
+        }, qml_test::WAIT_BOUND);
+    }
+
+    //! The wizard's windows that exist.
+    int wizards()
+    {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        int count = 0;
+        for (QQuickWindow* window : fe.rootObject()->findChildren<QQuickWindow*>()) {
+            if (window->objectName() == QStringLiteral("onboardingWindow")) ++count;
+        }
+        return count;
+    }
+};
+
 } // namespace
 
 void QmlRootWiringTests::rootBindsNoLegacyNames()
@@ -398,12 +458,14 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
         // loads the window's file.
         QMetaObject::invokeMethod(fe.rootObject(), "showAboutWindow");
         QVERIFY2(qml_test::PumpUntil([&] { QQuickWindow* about = RootWindow(fe, "aboutWindow"); return about && about->isVisible(); }, 2s), "the About window was not shown");
+        QMetaObject::invokeMethod(fe.rootObject(), "showOnboardingWindow");
+        QVERIFY2(qml_test::PumpUntil([&] { QQuickWindow* wizard = RootWindow(fe, "onboardingWindow"); return wizard && wizard->isVisible(); }, qml_test::WAIT_BOUND), "the wizard's window was not shown");
     }
 
     // No models are attached, so no version window, no recent-list delegate,
     // no passphrase window, no security notice and no window of a backup (each
-    // created on demand) is created: those six files are listed, but only the
-    // others are evaluated here.
+    // created on demand) is created, and the wizard stays on its first page:
+    // those files are listed, but only the others are evaluated here.
     const QStringList files{QStringLiteral("SplashScreen.qml"), QStringLiteral("WindowManager.qml"),
                             QStringLiteral("MainWindow.qml"), QStringLiteral("TabMenu.qml"),
                             QStringLiteral("CoreMessageWindow.qml"), QStringLiteral("OverviewView.qml"),
@@ -414,7 +476,8 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("PassphraseWindow.qml"), QStringLiteral("SecurityNoticeWindow.qml"),
                             QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
-                            QStringLiteral("SaveFolderDialog.qml")};
+                            QStringLiteral("SaveFolderDialog.qml"),
+                            QStringLiteral("OnboardingWindow.qml"), QStringLiteral("WizardModeDetailPage.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {
@@ -731,4 +794,111 @@ void QmlRootWiringTests::hideMainHidesAViewsWindow()
     fe.detachModels();
 
     QVERIFY2(!console->isVisible(), "a window a view opened stayed visible after hideMain");
+}
+
+void QmlRootWiringTests::menuAndTrayOpenTheWizard()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(true), "the root did not load");
+    for (const char* entry : {"researcherMenuItem", "trayResearcher"}) {
+        QString error;
+        QVERIFY2(Evaluate(bench.fe, QLatin1String(entry) + QStringLiteral(".enabled"), error).toBool(), entry);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        Evaluate(bench.fe, QLatin1String(entry) + QStringLiteral(".triggered()"), error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(bench.wizardVisible(), entry);
+        RootWindow(bench.fe, "onboardingWindow")->close();
+        QVERIFY2(qml_test::PumpUntil([&] { return RootWindow(bench.fe, "onboardingWindow") == nullptr; }, qml_test::WAIT_BOUND), entry);
+    }
+}
+
+void QmlRootWiringTests::wizardWindowIsReusedAndDestroyed()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(true), "the root did not load");
+    bench.setup().requestOpen();
+    QVERIFY(bench.wizardVisible());
+    const QPointer<QQuickWindow> first = RootWindow(bench.fe, "onboardingWindow");
+    bench.setup().showModeDetail();
+
+    // A second request keeps the window and its page.
+    bench.setup().requestOpen();
+    QCOMPARE(RootWindow(bench.fe, "onboardingWindow"), first.data());
+    QCOMPARE(bench.wizards(), 1);
+    QCOMPARE(bench.setup().page(), ResearcherSetup::ModeDetailPage);
+
+    // At its end the window has faded out and closes itself.
+    first->setOpacity(0);
+    QVERIFY(QMetaObject::invokeMethod(first.data(), "closeOnboardingWindow"));
+    QVERIFY2(qml_test::PumpUntil([&] { return bench.wizards() == 0; }, qml_test::WAIT_BOUND), "the closed wizard's window was not destroyed");
+    QVERIFY(first.isNull());
+    QVERIFY(RootWindow(bench.fe, "onboardingWindow") == nullptr);
+
+    bench.setup().requestOpen();
+    QVERIFY(bench.wizardVisible());
+    QCOMPARE(RootWindow(bench.fe, "onboardingWindow")->opacity(), 1.0);
+    QCOMPARE(bench.setup().page(), ResearcherSetup::ModePage);
+}
+
+void QmlRootWiringTests::secondRequestActivatesTheWizard()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(true), "the root did not load");
+    bench.setup().requestOpen();
+    QVERIFY(bench.wizardVisible());
+    QQuickWindow* main = RootWindow(bench.fe, "mainWindow");
+    QQuickWindow* wizard = RootWindow(bench.fe, "onboardingWindow");
+    QVERIFY(main && wizard);
+    const auto active = [](QWindow* window) {
+        return qml_test::PumpUntil([window] { return QGuiApplication::focusWindow() == window; }, qml_test::WAIT_BOUND);
+    };
+    QVERIFY(active(wizard));
+    main->requestActivate();
+    QVERIFY(active(main));
+    bench.setup().requestOpen();
+    QVERIFY2(active(wizard), "a second request did not activate the wizard");
+
+    // An open modal window stays the active one.
+    Notify(bench.fe, "c", "modal", true);
+    QVERIFY(qml_test::PumpUntil([&] { return Showing(bench.fe, "c"); }, qml_test::WAIT_BOUND));
+    QVERIFY(active(MessageWindow(bench.fe)));
+    QVERIFY2(qml_test::ActivationStays([&] { bench.setup().requestOpen(); }),
+             "the wizard was activated below a modal window");
+    QVERIFY(ClickOk(bench.fe));
+    QVERIFY(qml_test::PumpUntil([&] { return MessageWindow(bench.fe) == nullptr; }, qml_test::WAIT_BOUND));
+}
+
+void QmlRootWiringTests::wizardDoesNotOpenAfterAQuit()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(true), "the root did not load");
+    QSignalSpy opens(&bench.setup(), &ResearcherSetup::openRequested);
+    bench.fe.provider().shell().setQuitRequested();
+    bench.setup().requestOpen();
+    QCOMPARE(opens.count(), 0);
+    QVERIFY(RootWindow(bench.fe, "onboardingWindow") == nullptr);
+}
+
+void QmlRootWiringTests::wizardNoticesShowInTheMainWindow()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(false), "the root did not load");
+    QPointer<QQuickWindow> main = RootWindow(bench.fe, "mainWindow");
+    QVERIFY(main);
+    QObject* prompt = main->findChild<QObject*>(QStringLiteral("resultPrompt"));
+    QVERIFY(prompt);
+
+    // The tray can ask while the main window is hidden.
+    main->hide();
+    bench.setup().requestOpen();
+    QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible() && prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND),
+             "the out-of-sync notice was not shown");
+    QCOMPARE(prompt->property("title").toString(), QStringLiteral("Wallet Not In Sync"));
+    QVERIFY(RootWindow(bench.fe, "onboardingWindow") == nullptr);
+    QMetaObject::invokeMethod(prompt, "close");
+    QVERIFY(qml_test::PumpUntil([&] { return !prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND));
+
+    emit bench.setup().resultAfterClose(QStringLiteral("t"), QStringLiteral("not saved"));
+    QVERIFY(qml_test::PumpUntil([&] { return prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(prompt->property("text").toString(), QStringLiteral("not saved"));
 }

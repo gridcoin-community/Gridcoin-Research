@@ -19,6 +19,8 @@
 #include "pumptests.h"
 #include "qmltestutil.h"
 #include "quittests.h"
+#include "researchersetuptests.h"
+#include "researcherwizardqmltests.h"
 #include "rootwiringtests.h"
 #include "securitytests.h"
 #include "sendadaptertests.h"
@@ -161,6 +163,12 @@ int main(int argc, char* argv[])
 
     QmlPollWiringTests test25;
     if (QTest::qExec(&test25) != 0) fInvalid = true;
+
+    QmlResearcherSetupTests test26;
+    if (QTest::qExec(&test26) != 0) fInvalid = true;
+
+    QmlResearcherWizardTests test27;
+    if (QTest::qExec(&test27) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
