@@ -41,8 +41,8 @@ struct ModelBundle
     ResearcherModel& researcher;
     VotingModel& voting;
     //! The voting interface VotingModel reads, owned by StartGridcoinQt as the
-    //! models are. The QML module reads the current poll title from it on its
-    //! call runner.
+    //! models are. The QML module makes its own voting calls on it, on its call
+    //! runner.
     interfaces::VotingManager& voting_manager;
     interfaces::PSGTPoolContext* psgt;
     //! The wallet interface WalletModel reads. Shared, so that a passphrase

@@ -8,6 +8,7 @@
 #include <qt/quick/addressbookadapter.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
+#include <qt/quick/pollsadapter.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
@@ -48,6 +49,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_recent_transactions = std::make_unique<RecentTransactions>(m_marker);
     m_transaction_history = std::make_unique<TransactionHistory>(m_marker);
     m_voting_summary = std::make_unique<VotingSummary>(m_marker);
+    m_polls = std::make_unique<PollsAdapter>(m_marker);
     m_about_info = std::make_unique<AboutInfo>(m_marker);
     // The wallet-operation gate keeps a reference to the prompt latch, which
     // `SecurityAdapter`'s passphrase prompts take too, so the latch comes
@@ -117,6 +119,11 @@ TransactionHistory& QmlProvider::transactionHistory()
 VotingSummary& QmlProvider::votingSummary()
 {
     return *m_voting_summary;
+}
+
+PollsAdapter& QmlProvider::polls()
+{
+    return *m_polls;
 }
 
 AboutInfo& QmlProvider::aboutInfo()

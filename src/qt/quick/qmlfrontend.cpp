@@ -13,6 +13,7 @@
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
+#include <qt/quick/pollsadapter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
@@ -197,6 +198,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->recentTransactions().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->transactionHistory().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->votingSummary().attach(models.voting, models.voting_manager, *m_runner);
+    m_provider->polls().attach(models.voting, models.voting_manager, *m_runner, m_callbacks.is_disconnect);
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
@@ -354,6 +356,7 @@ void QmlFrontEnd::detachVoting()
 {
     m_voting = nullptr;
     m_provider->votingSummary().detach();
+    m_provider->polls().detach();
 }
 
 void QmlFrontEnd::detachPSGT()

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -347,11 +348,42 @@ private:
 
 //! Fake interfaces::VotingManager: a settable current poll title, with the
 //! thread of the last currentPollTitle() call recorded and the calls counted;
-//! currentPollTitle() can be held at its start on a FakeLatch. Everything else
+//! currentPollTitle() can be held at its start on a FakeLatch. buildPollTable()
+//! answers with the polls set for its flags; each call is recorded at its
+//! start, can then be held on a FakeLatch, and can throw. Everything else
 //! answers with an empty default.
 class QmlFakeVotingManager : public interfaces::VotingManager
 {
 public:
+    //! One buildPollTable call.
+    struct PollTableCall
+    {
+        int flags{0};
+        std::thread::id thread{};
+    };
+
+    //! Waited on in buildPollTable, after the call is recorded, when set.
+    std::atomic<FakeLatch*> m_poll_table_latch{nullptr};
+
+    //! Sets the polls buildPollTable answers for `flags`.
+    void setPolls(int flags, std::vector<interfaces::PollTableItem> polls)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_polls[flags] = std::move(polls);
+    }
+    //! Called in buildPollTable after the latch when set; a test throws from it.
+    void setPollTableHook(std::function<void()> hook)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_poll_table_hook = std::move(hook);
+    }
+    //! A copy of the recorded buildPollTable calls.
+    std::vector<PollTableCall> pollTableCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_poll_table_calls;
+    }
+
     //! Waited on at the start of currentPollTitle when set.
     FakeLatch* m_current_poll_title_latch{nullptr};
 
@@ -364,7 +396,25 @@ public:
         m_current_poll_title = std::move(title);
     }
 
-    std::vector<interfaces::PollTableItem> buildPollTable(int /*filter_flags*/) override { return {}; }
+    std::vector<interfaces::PollTableItem> buildPollTable(int filter_flags) override
+    {
+        // Taken before the call is recorded, so a test that has seen the call
+        // can set another latch for the next one.
+        FakeLatch* const latch = m_poll_table_latch;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_poll_table_calls.push_back({filter_flags, std::this_thread::get_id()});
+        }
+        if (latch) latch->wait();
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            hook = m_poll_table_hook;
+        }
+        if (hook) hook();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_polls[filter_flags];
+    }
     std::vector<interfaces::PollTypeMeta> getPollTypes() override { return {}; }
     bool pollV3Enabled() override { return false; }
     CAmount estimatePollFee() override { return 0; }
@@ -393,8 +443,11 @@ public:
     }
 
 private:
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::string m_current_poll_title;
+    std::map<int, std::vector<interfaces::PollTableItem>> m_polls;
+    std::vector<PollTableCall> m_poll_table_calls;
+    std::function<void()> m_poll_table_hook;
 };
 
 //! Fake interfaces::MRC: empty defaults.

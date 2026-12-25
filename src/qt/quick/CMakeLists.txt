@@ -40,6 +40,10 @@ qt_add_qml_module(gridcoinqml
         transactionicons.h
         votingsummary.cpp
         votingsummary.h
+        polllistmodel.cpp
+        polllistmodel.h
+        pollsadapter.cpp
+        pollsadapter.h
         aboutinfo.cpp
         aboutinfo.h
         clipboard.cpp

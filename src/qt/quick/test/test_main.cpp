@@ -14,6 +14,7 @@
 #include "moduletests.h"
 #include "networkadaptertests.h"
 #include "overviewwiringtests.h"
+#include "polltests.h"
 #include "pumptests.h"
 #include "qmltestutil.h"
 #include "quittests.h"
@@ -153,6 +154,9 @@ int main(int argc, char* argv[])
 
     QmlTransactionHistoryTests test23;
     if (QTest::qExec(&test23) != 0) fInvalid = true;
+
+    QmlPollTests test24;
+    if (QTest::qExec(&test24) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

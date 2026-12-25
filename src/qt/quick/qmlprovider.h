@@ -14,6 +14,7 @@ class Clipboard;
 class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
+class PollsAdapter;
 class NetworkAdapter;
 class RecentTransactions;
 class ResearcherSummary;
@@ -57,6 +58,7 @@ public:
     RecentTransactions& recentTransactions();
     TransactionHistory& transactionHistory();
     VotingSummary& votingSummary();
+    PollsAdapter& polls();
     AboutInfo& aboutInfo();
     Clipboard& clipboard();
     WalletPromptLatch& walletPromptLatch();
@@ -81,6 +83,7 @@ private:
     std::unique_ptr<RecentTransactions> m_recent_transactions;
     std::unique_ptr<TransactionHistory> m_transaction_history;
     std::unique_ptr<VotingSummary> m_voting_summary;
+    std::unique_ptr<PollsAdapter> m_polls;
     std::unique_ptr<AboutInfo> m_about_info;
     std::unique_ptr<Clipboard> m_clipboard;
     std::unique_ptr<WalletPromptLatch> m_wallet_prompt_latch;

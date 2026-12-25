@@ -38,6 +38,9 @@ add_executable(test_gridcoin-qml
     securityfakes.h
     securitytests.cpp
     securitytests.h
+    polltestutil.h
+    polltests.cpp
+    polltests.h
     historyfakes.h
     ../../../test/walletless_tx_store.cpp
     transactionhistorytests.cpp
