@@ -324,8 +324,8 @@ another account, as `BitcoinGUI::backupWallet` does. An existing file is never r
 paths, the modal `GuiIpcWorker` for the copy, and none for the checks of a path, which look at the disk on the GUI
 thread. It asks for the passphrase through `WalletOps`, and only when the wallet needs one. A backup never holds a quit.
 From an accepted `submit` until `finished`, or until detach when an error keeps `finished` away, the backup holds the
-prompt latch: sends, settings changes that ask the wallet, and `Security`'s encryption, passphrase change and unlock are
-refused as busy; the lock is not. While only the form is open, just a second backup is refused.
+prompt latch: sends, signatures, new receiving addresses, settings changes that ask the wallet, and `Security`'s encryption,
+passphrase change and unlock are refused as busy; the lock is not. While only the form is open, just a second backup is refused.
 
 | Name | Kind | Meaning |
 |---|---|---|
@@ -346,6 +346,24 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `cancel(id)` | invokable | Finishes the backup while it waits at its form. While the paths are read or the passphrase is asked it returns false; `WalletOps` cancels the latter. During the copy it asks the copy to stop and returns true, and the backup finishes when the copy has returned: `Cancelled`, or as the copy ended when the cancel came too late; after a lost connection it does not finish. The core first makes a copy of the wallet for itself, and that does not see the cancel. At any other time, and for an id that is not open, it returns false and changes nothing; so do `setFolder` and `submit` unless the backup waits at its form. |
 | `finished(id, result, title, text)` | signal | The backup ended. The text is plain: what became of each file that was tried, or why the copy did not begin; it is empty when there is nothing to tell. After a failure or a cancel the files that follow are neither tried nor named. After a lost connection a backup finishes nothing: the front end's `on_disconnect` has it, and the log names the files that were saved. Any other exception from reading the core's paths, or while `WalletOps` asks for the passphrase, goes to `on_failure` in the same way. In both cases the backup stays open until detach. |
 | `formChanged`, `progressChanged` | signals | A matching property changed. |
+
+`MessageSigner` (singleton): signs a message with an address of the wallet, and verifies a signature. Lane: serial for
+both wallet calls.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `busy` | property, bool | True while a request runs. Another request, of either kind, returns 0 then. |
+| `Outcome` | enum | `Signed`, `Verified`, `NotVerified` (the signature is another key's), `BadAddress` (not an address, or not one of a key), `BadSignature` (not Base64, or no key can be recovered from it), `TooLong` (more than 1,000,000 bytes of UTF-8), `Cancelled` (the passphrase prompt), `Busy` (another wallet operation or passphrase prompt is open, or the runner was closed as a signature began) or `Failed` (the wallet has no key for the address, refused, or could not sign). |
+| `sign(address, message)` | invokable | Signs the message exactly as given. It asks for the passphrase through `WalletOps` unless the wallet needs none, and what the passphrase authorised ends after the one signature. |
+| `verify(address, message, signature)` | invokable | Checks a Base64 signature. It needs no passphrase and does not use `WalletOps`, so it works on a locked wallet and beside another operation's prompt. |
+| `finished(id, outcome, text, signature)` | signal | The request `id` ended. The text is the one to show, plain; the signature is empty except for `Signed`. |
+| `busyChanged` | signal | The matching property changed. |
+
+Each request returns an id from 1, or 0 when unattached, while a request runs, or once the runner is closed. White space
+and the two zero-width characters the Widgets address field drops are dropped from the address, and white space from the
+signature; the message is never changed. `MessageSigner` logs no address, message or signature; `-ipclogtrace` logs
+the contents of every IPC call.
 
 ### `Shell` (singleton)
 
@@ -456,6 +474,7 @@ The splash reads progress from the core's two formats, `<loaded>/<highest> Block
 | Name | Kind | Meaning |
 |---|---|---|
 | `uiFamily` | property, constant | The UI font family: the platform's general system font family on macOS and iOS, "Inter" elsewhere. |
+| `fixedFamily` | property, constant | The platform's fixed-width system font family; the signature fields use it. |
 
 ### The core bridge
 
@@ -616,7 +635,7 @@ The gate first reads the lock state on the serial lane; a locked wallet, or one 
 or `WalletOps.cancelUnlock(id)`. A wrong passphrase emits `unlockFailed`, and the request waits for another answer. With
 the send authorised, each attempt runs on the serial lane; a fee above the accepted one emits
 `SendCoins.feeConfirmationRequested`, which `SendCoins.confirmFee` answers; the result is `SendCoins.finished`. What a
-passphrase authorises lasts five minutes, and it ends sooner if the wallet locks or its passphrase is changed; a fully
+passphrase authorises for a send lasts five minutes, and it ends sooner if the wallet locks or its passphrase is changed; a fully
 unlocked wallet asks for none, and can lock during the send too. If the send is no longer authorised when an attempt
 runs, the wallet sends nothing and says so, and the gate asks for the passphrase again (`unlockRequested` with the same
 id) unless the wallet needs none by then; the send then goes on with the fee accepted so far. The gate takes the prompt
@@ -653,6 +672,19 @@ also when the GUI thread alone decides the outcome: QML then has the id to match
 dialog that closes while its change runs calls `abandon(id)`; the change goes on, but for a new address
 whose first draw finds that it needs the passphrase, which is cancelled. A failure then comes as `failedUnattended`, which the main window shows, since the page that asked can be gone. A delete has no dialog that waits
 for it, so a refusal always comes that way; a call that throws goes to the runner's policy.
+
+`MessageSigner`'s requests end in `finished` in the same way, never inside the request. No `finished` comes when the
+runner is closed before the wallet's answer is delivered, or when a wallet call throws, which goes to the runner's policy: the
+request then stays open until detach, and what the passphrase authorised ends all the same. A signature goes through the gate
+with a capability of its own kind (`SignMessage`), which lasts two minutes at most where a send's lasts five; the end is
+queued as soon as the wallet's answer is delivered, whatever it was. When the wallet refuses because it locked after the
+grant, the request ends `Failed` and the gate does not ask again: the user presses the button again.
+`MainWindow.qml`'s `openSignVerify` does not open `SignVerifyDialog.qml` while the unlock dialog or a prompt of
+`WalletPrompts.qml` is open, so that dialog does not open over one of these; a prompt that opens later comes on top of it.
+`WindowManager.qml`'s tray and File entries open it only when `showMainWindow()` activated the main window itself: with a
+core message, a security notice, the passphrase window or a window of a backup open, `showMainWindow()` activates that
+window and returns false, and the entry does no more: a field of a dialog opened there would get the keyboard when that
+window closes.
 
 ## 6. Lanes
 
@@ -695,6 +727,7 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
+- `Wallet::signMessage`, posted through the gate, and `Wallet::verifyMessage`, posted on the lane directly, called by `MessageSigner` in place of `SignVerifyMessageDialog`, which makes both on the GUI thread. The address, the length of the message and the size of the signature are checked on the GUI thread first. `verifyMessage` needs no wallet lock, but it is not on the pooled lane: teardown drains the serial lane before the wallet is detached, and the module does not wait for a pooled call.
 
 Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
 
@@ -704,7 +737,7 @@ The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on th
 
 Constraints on later steps. No caller may call `QmlCallRunner::bumpGeneration` between `attachModels` and `detachModels`: a bump drops the deliveries of reads in flight, and an adapter whose delivery was dropped keeps its read in flight for the rest of the session. No step may block the serial thread waiting for a user answer: a prompt happens between serial calls.
 
-The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls, the draw of a new address and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
+The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls, the draw of a new address, a signature and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
 
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
@@ -781,12 +814,13 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   loads.
 - Fonts: `Fonts.uiFamily` is the system font family on macOS and iOS and Inter elsewhere, and
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
+  `Fonts.fixedFamily` is the system's fixed-width font everywhere.
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
-  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`, `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
+  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`, `BuildMismatchBanner.qml`, `SignVerifyDialog.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`), the debug window
@@ -804,16 +838,17 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
-- Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
-  accepted URI too. It then raises an open core message, the wallet's notices and, last, the
-  application's modal window, and requests activation only for the window it raised last: X11
-  carries out the activation of a window that is being shown once it has appeared, after the
-  raises. A core message, a wallet notice, the About window, its version window and a window
-  opened through `openWindow()` end the same way when they open: one that is not modal stays
-  below an open modal window. When the last core message is closed, the modal window it covered
-  is raised again. A minimized core message or modal window is restored. The window manager has
-  the last word on the order, under Wayland above all. A new application-modal window needs no
-  line of its own in any of these places.
+- Stacking: only the root's `showMainWindow()` raises the main window, for a tray click, the
+  sign and verify entries of the tray and the File menu, and an accepted URI too. It then
+  raises an open core message, the wallet's notices and, last, the application's modal window,
+  and requests activation only for the window it raised last: X11 carries out the activation of
+  a window that is being shown once it has appeared, after the raises. A core message, a wallet
+  notice, the About window, its version window and a window opened through `openWindow()` end
+  the same way when they open: one that is not modal stays below an open modal window. When the
+  last core message is closed, the modal window it covered is raised again. A minimized core
+  message or modal window is restored. The window manager has the last word on the order, under
+  Wayland above all. A new application-modal window needs no line of its own in any of these
+  places.
 - The debug window, and the diagnostics and command-line options windows that its buttons open,
   are created by the main window's `openWindow(file, properties)`, not in the view whose button
   opens them: a window's bindings and handlers end with the context that created it, and a
