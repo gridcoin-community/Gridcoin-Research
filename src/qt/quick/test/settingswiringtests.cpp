@@ -34,6 +34,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRectF>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
@@ -48,6 +49,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1035,12 +1037,26 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
                 QObject* item = FindById(view, control.neighbour, control.id);
                 QVERIFY2(item, control.id);
                 QCOMPARE(Shown(control, item), Line(control, control.stored));
+                // A field takes no typing while it is disabled. The boxes that
+                // enable the split and the proxy fields are ticked by now. A
+                // box can be disabled for want of a tray, so only fields are
+                // checked.
+                if (control.kind == Kind::Field) QVERIFY2(item->property("enabled").toBool(), control.id);
                 const QStringList others = OthersStaged(controls, control, settings);
                 QVERIFY2(Enter(control, item, control.entered), control.id);
                 QCOMPARE(Staged(control, settings), Line(control, control.entered));
                 QCOMPARE(OthersStaged(controls, control, settings), others);
                 QVERIFY2(settings.setProperty(control.property, control.stored), control.property);
                 QCOMPARE(Shown(control, item), Line(control, control.stored));
+                if (qstrcmp(control.id, "portTextField") == 0) {
+                    // A text that is not a whole number of one to five digits
+                    // stages 0, which Save refuses.
+                    for (const auto& [text, port] : std::vector<std::pair<const char*, int>>{
+                             {"90x", 0}, {" 80 ", 80}, {"1e3", 0}, {"81", 81}, {"", 0}, {"82", 82}, {"123456", 0}}) {
+                        QVERIFY(Type(item, QString::fromLatin1(text)));
+                        QVERIFY2(settings.proxyPort() == port, text);
+                    }
+                }
                 if (!control.saved) continue;
                 QVERIFY2(Enter(control, item, control.entered), control.id);
                 QCOMPARE(Staged(control, settings), Line(control, control.entered));
@@ -1141,6 +1157,114 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
         QVERIFY(open_config->property("enabled").toBool());
         QVERIFY(Press(open_config));
         QCOMPARE(recorder.m_opened, QList<QUrl>{QUrl::fromLocalFile(path)});
+    }
+}
+
+void QmlSettingsWiringTests::eachBoxShowsItsOwnSetting()
+{
+    // One stored setting on and all others off, once for each check box: that
+    // box alone is ticked, and its property alone is true. So no box and no
+    // property can show another one's setting. Each box has its own text.
+    struct Box
+    {
+        const char* tab;       //!< The name of its tab's button; null for the tab that opens first.
+        const char* neighbour; //!< The object name of a control on the same tab.
+        const char* id;
+        const char* property;
+        const char* text;
+        std::function<void(bool)> store;
+    };
+
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    const auto node = [&harness](const char* name) {
+        return [&harness, name](bool on) { harness.node.setSetting(name, on ? "1" : "0"); };
+    };
+    const auto option = [&harness](int row) {
+        return [&harness, row](bool on) { harness.options.setData(harness.options.index(row), on, Qt::EditRole); };
+    };
+    // Not through setData(), which would write the system's login item.
+    const auto login = [&harness](const char* key) {
+        return [&harness, key](bool on) {
+            QSettings().setValue(QLatin1String(key), on);
+            harness.options.readNodeSettings();
+        };
+    };
+    const char* const general = nullptr;
+    const char* const in_general = "contractChangeCheckbox";
+    const char* const network = "networkSettingsTabButton";
+    const char* const in_network = "upnpCheckbox";
+    const char* const window = "windowSettingsTabButton";
+    const char* const in_window = "minimiseToTrayCheckbox";
+    const char* const display = "displaySettingsTabButton";
+    const char* const in_display = "unitCombobox";
+    const std::vector<Box> boxes{
+        {general, in_general, "enableStakingCheckbox", "enableStaking", "Enable Staking", node("staking")},
+        {general, in_general, "sideStakingCheckbox", "enableSideStaking", "Enable Sidestaking",
+         node("enablesidestaking")},
+        {general, in_general, "utxoOptimisationCheckbox", "enableStakeSplit", "Stake Splitting",
+         node("enablestakesplit")},
+        {general, in_general, "contractChangeCheckbox", "contractChangeToInput",
+         "Return change to an input address for contract transactions", node("contractchangetoinputaddress")},
+        {general, in_general, "startAtLoginCheckbox", "startAtStartup", "Start at system login",
+         login("fStartAtStartup")},
+        {general, in_general, "startMinimizedCheckbox", "startAtStartupMinimized", "Start minimized",
+         login("fStartMin")},
+        {general, in_general, "disableUpdateCheckBox", "disableUpdateCheck", "Disable update checks",
+         node("disableupdatecheck")},
+#ifdef USE_UPNP
+        {network, in_network, "upnpCheckbox", "mapPortUpnp", "Map port using UPnP", node("upnp")},
+#endif
+        {network, in_network, "socksCheckbox", "proxyUse", "Connect through SOCKS proxy",
+         option(OptionsModel::ProxyUse)},
+        {window, in_window, "minimiseToTrayCheckbox", "minimizeToTray", "Minimise to tray instead of the taskbar",
+         option(OptionsModel::MinimizeToTray)},
+        {window, in_window, "minimiseOnCloseCheckbox", "minimizeOnClose", "Minimise on close",
+         option(OptionsModel::MinimizeOnClose)},
+        {window, in_window, "confirmOnCloseCheckbox", "confirmOnClose", "Confirm on close",
+         option(OptionsModel::ConfirmOnClose)},
+        {window, in_window, "disableTransactionNotificationCheckbox", "disableTrxNotifications",
+         "Disable transaction notifications", option(OptionsModel::DisableTrxNotifications)},
+        {window, in_window, "disablePollNotificationCheckbox", "disablePollNotifications",
+         "Disable poll notifications", option(OptionsModel::DisablePollNotifications)},
+        {display, in_display, "addressesInTransactionsCheckbox", "displayAddresses",
+         "Display addresses in transactions list", option(OptionsModel::DisplayAddresses)},
+        {display, in_display, "coinControlCheckbox", "coinControlFeatures",
+         "Display advanced coin control features", option(OptionsModel::CoinControlFeatures)},
+    };
+    for (const Box& box : boxes) box.store(false);
+
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    SettingsAdapter& settings = fe.provider().settings();
+    QObject* view = OpenSettings(fe);
+    QVERIFY2(view, "the settings screen did not open");
+
+    for (const char* const tab : {general, network, window, display}) {
+        if (tab) QVERIFY2(SelectTab(view, tab), tab);
+        for (const Box& stored : boxes) {
+            stored.store(true);
+            const int before = settings.seedGeneration();
+            settings.reload();
+            QVERIFY2(SeedAfter(settings, before), "reload() posted no seed");
+            QStringList on;
+            QStringList ticked;
+            for (const Box& box : boxes) {
+                if (settings.property(box.property).toBool()) on << QString::fromLatin1(box.property);
+                if (qstrcmp(box.tab, tab) != 0) continue;
+                QObject* item = FindById(view, box.neighbour, box.id);
+                QVERIFY2(item, box.id);
+                QCOMPARE(item->property("text").toString(), QString::fromLatin1(box.text));
+                if (item->property("checked").toBool()) ticked << QString::fromLatin1(box.id);
+            }
+            QCOMPARE(on.join(QLatin1Char(' ')), QString::fromLatin1(stored.property));
+            QCOMPARE(ticked.join(QLatin1Char(' ')),
+                     qstrcmp(stored.tab, tab) == 0 ? QString::fromLatin1(stored.id) : QString());
+            stored.store(false);
+        }
     }
 }
 

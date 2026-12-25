@@ -17,6 +17,7 @@ class QmlSettingsWiringTests : public QObject
 
 private Q_SLOTS:
     void screenSaveAppliesDiscardReverts();
+    void eachBoxShowsItsOwnSetting();
     void themeSurvivesProviderRestart();
 };
 

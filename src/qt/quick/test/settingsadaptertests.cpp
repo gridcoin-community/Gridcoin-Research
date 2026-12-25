@@ -1553,6 +1553,7 @@ void QmlSettingsAdapterTests::leaveLetsRequestEnd()
         const quint64 id = h.prompt();
         QVERIFY(id != 0);
         h.settings.leave();
+        QSignalSpy changed(&h.settings, &SettingsAdapter::changed);
         h.harness.node.m_before_change = [] { throw std::runtime_error("the write failed"); };
         QVERIFY(h.gate.answerUnlock(id, PASSPHRASE));
         const bool failed = qml_test::PumpUntil([] { return !qml_test::g_failed.empty(); }, 2s);
@@ -1563,6 +1564,7 @@ void QmlSettingsAdapterTests::leaveLetsRequestEnd()
         QVERIFY(!h.settings.dirty());
         QVERIFY(!h.settings.enableSideStaking());
         QCOMPARE(h.settings.enableStaking(), staking);
+        QCOMPARE(changed.count(), 1);
         QCOMPARE(h.settings.lastError(), QString());
         QCOMPARE(h.batches(), QStringLiteral("[]"));
     }
@@ -2052,6 +2054,28 @@ void QmlSettingsAdapterTests::reserveAppliedInSatoshis()
         for (const auto& batch : harness.node.changeCalls()) {
             for (const auto& setting : batch) QVERIFY(setting.first != "reservebalance");
         }
+    }
+
+    // (5) A text that does not parse gives way to the last amount that did
+    // when the unit changes, and Save stores that amount.
+    {
+        qml_test::ModelHarness harness;
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+        fe.attachModels(harness.bundle());
+        SettingsAdapter& settings = fe.provider().settings();
+        QVERIFY2(SeedAfter(settings, 0), "the first seed was not delivered");
+
+        settings.setReserveBalance(QStringLiteral("7"));
+        settings.setReserveBalance(QStringLiteral("7x"));
+        QCOMPARE(settings.reserveBalance(), QStringLiteral("7x"));
+        settings.setDisplayUnit(BitcoinUnits::mBTC);
+        QCOMPARE(settings.reserveBalance(), BitcoinUnits::format(BitcoinUnits::mBTC, 7 * COIN));
+        const int before = settings.seedGeneration();
+        QVERIFY(settings.apply());
+        QVERIFY2(SeedAfter(settings, before), "apply() posted no seed");
+        QCOMPARE(Text(harness.node.changeCalls()), QStringLiteral("[[(\"reservebalance\",\"7.00000000\")]]"));
     }
 }
 
