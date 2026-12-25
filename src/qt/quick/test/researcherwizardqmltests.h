@@ -17,12 +17,17 @@ class QmlResearcherWizardTests : public QObject
 private Q_SLOTS:
     void eachPageShowsItsView();
     void clicksDriveTheWizard();
+    void clicksDriveTheSoloSetup();
+    void projectNamesArePlainText();
     void picturesChooseTheMode();
     void helpPageComparesTheModes();
     void detachedFrontEndEndsTheSetup();
     void escapeClosesTheWindow();
     void openWalletShowsTheMainWindow();
     void openRequestDuringTheFadeOut();
+    void emailPageButtonsAndKeys();
+    void boincMissingPageButtons();
+    void projectPageShowsTheRead();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_RESEARCHERWIZARDQMLTESTS_H

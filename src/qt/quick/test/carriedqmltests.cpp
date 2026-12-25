@@ -105,7 +105,7 @@ void QmlCarriedQmlTests::carriedFilesLoad()
         while (it.hasNext()) files << it.next().mid(prefix.size());
     }
     files.sort();
-    QCOMPARE(files.size(), qsizetype(64));
+    QCOMPARE(files.size(), qsizetype(66));
 
     ProbeSingleton(QStringLiteral("MMPTheme"),
                    "import QtQuick\nimport MMPTheme 1.0\n"

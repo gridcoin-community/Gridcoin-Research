@@ -13,6 +13,7 @@
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/researchersetup.h>
 
+#include <QAbstractItemModel>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QGuiApplication>
@@ -93,6 +94,41 @@ QQuickItem* FindText(QQuickItem* item, const QString& name, const QString& text)
     return nullptr;
 }
 
+//! The file name of the picture beside `item`.
+QString PictureBeside(QQuickItem* item)
+{
+    if (!item || !item->parentItem()) return QString();
+    for (QQuickItem* child : item->parentItem()->childItems()) {
+        const QVariant source = child->property("source");
+        if (source.isValid() && child->isVisible()) return source.toUrl().fileName();
+    }
+    return QString();
+}
+
+//! Collects the state icons of the project table's cells under `item`, and
+//! what is wrong with a picture that does not belong to its state.
+void CollectStateIcons(QQuickItem* item, QStringList& states, QStringList& wrong)
+{
+    if (!item || !item->isVisible()) return;
+    const QVariant state = item->property("stateIcon");
+    if (!state.isValid()) {
+        for (QQuickItem* child : item->childItems()) CollectStateIcons(child, states, wrong);
+        return;
+    }
+    const QString name = state.toString();
+    if (name.isEmpty()) return;
+    states << name;
+    const QString picture = name == QLatin1String("check")     ? QStringLiteral("ic_onboarding_table_yes.svg")
+                            : name == QLatin1String("warning") ? QStringLiteral("ic_alert.svg")
+                                                               : QStringLiteral("ic_onboarding_table_no.svg");
+    bool shown = false;
+    for (QQuickItem* child : item->childItems()) {
+        const QVariant source = child->property("source");
+        if (source.isValid() && child->isVisible() && source.toUrl().fileName() == picture) shown = true;
+    }
+    if (!shown) wrong << name + QStringLiteral(" is not shown as ") + picture;
+}
+
 //! The whole front end over the models, with the wizard's window open.
 struct Wizard {
     //! Holds a call a hook makes wait on it; opened before the teardown.
@@ -154,6 +190,17 @@ struct Wizard {
     //! An item of the page on show.
     QQuickItem* item(const char* name) { return FindItem(view(), QString::fromLatin1(name)); }
 
+    //! A no-op through the serial lane: everything posted before it has been
+    //! delivered when this returns true.
+    bool probe()
+    {
+        bool delivered = false;
+        if (!fe.callRunner().postSerial([] {}, [&delivered] { delivered = true; })) return false;
+        // The bound is far above what a no-op needs; giving up earlier would
+        // leave the delivery with a dangling reference.
+        return qml_test::PumpUntil([&delivered] { return delivered; }, 30s);
+    }
+
     //! Waits until `name` is the page on show, on its own and where it belongs:
     //! a page that slides in cannot be clicked at its final place yet.
     bool shows(const char* name)
@@ -203,6 +250,9 @@ void QmlResearcherWizardTests::eachPageShowsItsView()
     qml_test::ScopeExit restore_handler([] { qInstallMessageHandler(g_previous_handler); });
     {
         Wizard w;
+        interfaces::ResearcherProjectRow row;
+        row.name = "project";
+        w.context().m_projects = {row};
         QVERIFY2(w.open(Newcomer()), "the wizard did not open");
         Setup& setup = w.setup();
         // The mode page, and not the unfinished welcome view.
@@ -212,6 +262,22 @@ void QmlResearcherWizardTests::eachPageShowsItsView()
         setup.showModeDetail();
         QVERIFY2(w.shows("modeDetailView"), qPrintable(w.viewName()));
         QVERIFY(w.frameItem("wizardStartOver")->isVisible());
+
+        setup.setChosenMode(Setup::SoloChoice);
+        setup.next();
+        QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+
+        setup.setEmail(QStringLiteral("someone@example.com"));
+        setup.next();
+        QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+        QVERIFY2(qml_test::PumpUntil([&] {
+                     return FindText(w.view(), QStringLiteral("projectCellText"), QStringLiteral("project")) != nullptr;
+                 }, qml_test::WAIT_BOUND),
+                 "the table shows no row for the project");
+
+        w.context().m_in_reload = [&w] { w.context().m_snapshot.boinc_data_dir.clear(); };
+        setup.refresh();
+        QVERIFY2(w.shows("boincMissingView"), qPrintable(w.viewName()));
 
         setup.startOver();
         QVERIFY2(w.shows("modeView"), qPrintable(w.viewName()));
@@ -228,7 +294,7 @@ void QmlResearcherWizardTests::eachPageShowsItsView()
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const char* file : {"OnboardingWindow.qml", "OnboardingButton.qml", "OnboardingPageIndicator.qml",
-                                 "WizardModeDetailPage.qml"}) {
+                                 "WizardModeDetailPage.qml", "WizardProjectsPage.qml", "WizardProjectTable.qml"}) {
             if (message.contains(QStringLiteral("qrc:/qt/qml/Gridcoin/App/") + QLatin1String(file))) problems << message;
         }
     }
@@ -278,6 +344,235 @@ void QmlResearcherWizardTests::clicksDriveTheWizard()
     QVERIFY(Wizard::click(w.frameItem("wizardClose")));
     QVERIFY2(qml_test::PumpUntil([&] { return w.window() == nullptr; }, qml_test::WAIT_BOUND), "the close button did not close the window");
 }
+
+void QmlResearcherWizardTests::clicksDriveTheSoloSetup()
+{
+    Wizard w;
+    QVERIFY2(w.open(Newcomer()), "the wizard did not open");
+    QVERIFY2(w.shows("modeView"), qPrintable(w.viewName()));
+    QVERIFY(Wizard::click(w.item("soloChoice")));
+    QCOMPARE(w.setup().chosenMode(), Setup::SoloChoice);
+    QVERIFY(Wizard::click(w.item("wizardContinue")));
+    QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+
+    QVERIFY(!w.item("wizardContinue")->isEnabled());
+    w.item("emailField")->forceActiveFocus();
+    QVERIFY(qml_test::PumpUntil([&] { return w.item("emailField")->hasActiveFocus(); }, qml_test::WAIT_BOUND));
+    for (const char key : {'a', '@', 'b', '.', 'c', 'd'}) QTest::keyClick(w.window(), key);
+    QCOMPARE(w.setup().email(), QStringLiteral("a@b.cd"));
+    QVERIFY(Wizard::click(w.item("wizardContinue")));
+    QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+    QVERIFY(!w.item("wizardContinue")->isEnabled());
+    QCOMPARE(w.item("projectsEmail")->property("text").toString(), QStringLiteral("a@b.cd"));
+    QCOMPARE(PictureBeside(w.item("projectsCpid")), QStringLiteral("ic_onboarding_table_no.svg"));
+
+    // Refresh finds a project; Finish ends the wizard, and its window closes
+    // itself.
+    w.context().m_in_reload = [&w] { w.context().m_snapshot.has_eligible_projects = true; };
+    QVERIFY(Wizard::click(w.item("wizardRefresh")));
+    QVERIFY(qml_test::PumpUntil([&] { return w.item("wizardContinue")->isEnabled(); }, qml_test::WAIT_BOUND));
+    QVERIFY(Wizard::click(w.item("wizardContinue")));
+    QVERIFY2(qml_test::PumpUntil([&] { return w.window() == nullptr; }, qml_test::WAIT_BOUND), "the finished wizard did not close");
+}
+
+void QmlResearcherWizardTests::projectNamesArePlainText()
+{
+    Wizard w;
+    interfaces::ResearcherProjectRow row;
+    row.name = "<b>x</b>";
+    row.cpid = "0123";
+    row.error_kind = interfaces::ResearcherProjectRow::ErrorKind::CORE_MESSAGE;
+    row.error_message = "Project email mismatch";
+    w.context().m_projects = {row};
+    QVERIFY2(w.open(Newcomer()), "the wizard did not open");
+    w.setup().setChosenMode(Setup::SoloChoice);
+    w.setup().next();
+    w.setup().setEmail(QStringLiteral("someone@example.com"));
+    w.setup().next();
+    QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+
+    QQuickItem* name = nullptr;
+    QVERIFY2(qml_test::PumpUntil([&] {
+                 name = FindText(w.view(), QStringLiteral("projectCellText"), QStringLiteral("<b>x</b>"));
+                 return name != nullptr;
+             }, qml_test::WAIT_BOUND),
+             "the table shows no row for the project");
+    // QQuickText::PlainText has Qt::PlainText's value.
+    QCOMPARE(name->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+    // One of the longest reasons the core gives. It can be read whole.
+    QQuickItem* reason = nullptr;
+    QVERIFY(qml_test::PumpUntil([&] {
+        reason = FindText(w.view(), QStringLiteral("projectCellText"), QStringLiteral("Project email mismatch"));
+        return reason && reason->width() > 0;
+    }, qml_test::WAIT_BOUND));
+    QVERIFY2(!reason->property("truncated").toBool(), qPrintable(QString::number(reason->width())));
+    for (const char* value : {"projectsEmail", "projectsBoincFolder", "projectsCpid"}) {
+        QVERIFY2(w.item(value)->property("textFormat").toInt() == static_cast<int>(Qt::PlainText), value);
+    }
+
+    QQuickItem* header = w.item("projectHeader0");
+    QVERIFY(header);
+    QCOMPARE(header->property("text").toString(), QStringLiteral("Name"));
+}
+
+void QmlResearcherWizardTests::emailPageButtonsAndKeys()
+{
+    std::atomic<bool> hold{true};
+    Wizard w;
+    w.context().m_in_switch_mode = [&] {
+        if (hold) w.gate.wait();
+    };
+    interfaces::ResearcherSnapshot state = Newcomer();
+    state.email = "saved@example.com";
+    QVERIFY2(w.open(state), "the wizard did not open");
+    QVERIFY2(w.shows("modeView"), qPrintable(w.viewName()));
+    QVERIFY(Wizard::click(w.item("modeDetailLink")));
+    QVERIFY2(w.shows("modeDetailView"), qPrintable(w.viewName()));
+    QVERIFY(Wizard::click(w.item("detailSoloChoice")));
+    QCOMPARE(w.setup().chosenMode(), Setup::SoloChoice);
+    QVERIFY(Wizard::click(w.item("wizardContinue")));
+    QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+
+    // The email in use is offered, and a changed one outlives the page.
+    QCOMPARE(w.item("emailField")->property("text").toString(), QStringLiteral("saved@example.com"));
+    w.item("emailField")->forceActiveFocus();
+    QVERIFY(qml_test::PumpUntil([&] { return w.item("emailField")->hasActiveFocus(); }, qml_test::WAIT_BOUND));
+    QTest::keyClick(w.window(), 'x');
+    const QString typed = w.setup().email();
+    QVERIFY(typed != QStringLiteral("saved@example.com"));
+    QVERIFY(Wizard::click(w.item("wizardBack")));
+    QVERIFY2(w.shows("modeDetailView"), qPrintable(w.viewName()));
+    QVERIFY(Wizard::click(w.item("wizardContinue")));
+    QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+    QCOMPARE(w.item("emailField")->property("text").toString(), typed);
+    QVERIFY(w.probe());
+    QCOMPARE(w.context().callCount("switchMode"), 0);
+
+    // Return is Continue.
+    w.item("emailField")->forceActiveFocus();
+    QVERIFY(qml_test::PumpUntil([&] { return w.item("emailField")->hasActiveFocus(); }, qml_test::WAIT_BOUND));
+    QTest::keyClick(w.window(), Qt::Key_Return);
+    QVERIFY2(w.setup().busy(), "Return did not save the email");
+    QVERIFY(!w.item("emailField")->isEnabled());
+    QVERIFY(!w.item("wizardBack")->isEnabled());
+    QVERIFY(!w.frameItem("wizardStartOver")->isEnabled());
+    QVERIFY2(w.frameItem("wizardBusy")->property("running").toBool(), "nothing shows that the email is saved");
+    hold = false;
+    w.gate.open = true;
+    QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+    QVERIFY(w.probe());
+    QCOMPARE(w.context().callCount("switchMode"), 1);
+
+    QVERIFY(qml_test::PumpUntil([&] { return !w.setup().busy(); }, qml_test::WAIT_BOUND));
+    QVERIFY(Wizard::click(w.item("wizardBack")));
+    QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+    QVERIFY(w.item("emailField")->isEnabled());
+}
+
+void QmlResearcherWizardTests::boincMissingPageButtons()
+{
+    std::atomic<bool> found{false};
+    Wizard w;
+    w.context().m_in_reload = [&] {
+        if (!found) return;
+        w.gate.wait();
+        w.context().m_snapshot.boinc_data_dir = "/found";
+    };
+    interfaces::ResearcherSnapshot state = Newcomer();
+    state.boinc_data_dir.clear();
+    QVERIFY2(w.open(state), "the wizard did not open");
+    w.setup().setChosenMode(Setup::SoloChoice);
+    w.setup().next();
+    w.setup().setEmail(QStringLiteral("someone@example.com"));
+    w.setup().next();
+    QVERIFY2(w.shows("boincMissingView"), qPrintable(w.viewName()));
+    QVERIFY(Wizard::click(w.item("wizardBack")));
+    QVERIFY2(w.shows("emailView"), qPrintable(w.viewName()));
+    w.setup().next();
+    QVERIFY2(w.shows("boincMissingView"), qPrintable(w.viewName()));
+
+    found = true;
+    QVERIFY(Wizard::click(w.item("wizardTryAgain")));
+    QVERIFY2(w.setup().busy(), "Try Again did nothing");
+    QVERIFY(!w.item("wizardTryAgain")->isEnabled());
+    w.gate.open = true;
+    QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+    QCOMPARE(w.item("projectsBoincFolder")->property("text").toString(), QStringLiteral("/found"));
+}
+
+void QmlResearcherWizardTests::projectPageShowsTheRead()
+{
+    using WhitelistStatus = interfaces::ResearcherProjectRow::WhitelistStatus;
+    std::atomic<bool> hold{true};
+    Wizard w;
+    interfaces::ResearcherProjectRow listed;
+    listed.name = "a";
+    listed.whitelisted = WhitelistStatus::WHITELISTED;
+    interfaces::ResearcherProjectRow greylisted;
+    greylisted.name = "b";
+    greylisted.whitelisted = WhitelistStatus::MANUALLY_GREYLISTED;
+    interfaces::ResearcherProjectRow unlisted;
+    unlisted.name = "c";
+    w.context().m_projects = {listed, greylisted, unlisted};
+    w.context().m_in_projects = [&] {
+        if (hold) w.gate.wait();
+    };
+    interfaces::ResearcherSnapshot state = Newcomer();
+    state.cpid = "0123456789abcdef0123456789abcdef";
+    state.has_cpid = true;
+    state.has_eligible_projects = true;
+    QVERIFY2(w.open(state), "the wizard did not open");
+    w.setup().setChosenMode(Setup::SoloChoice);
+    w.setup().next();
+    w.setup().setEmail(QStringLiteral("someone@example.com"));
+    w.setup().next();
+    QVERIFY2(w.shows("projectsView"), qPrintable(w.viewName()));
+    QVERIFY(qml_test::PumpUntil([&] { return !w.setup().busy(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(w.item("projectsCpid")->property("text").toString(), QStringLiteral("0123456789abcdef0123456789abcdef"));
+    QCOMPARE(PictureBeside(w.item("projectsCpid")), QStringLiteral("ic_onboarding_table_yes.svg"));
+
+    // The rows are still on their way.
+    QQuickItem* busy = w.frameItem("wizardBusy");
+    QVERIFY(busy);
+    QVERIFY(w.setup().loadingProjects());
+    QVERIFY2(busy->property("running").toBool(), "nothing shows that the projects are read");
+    hold = false;
+    w.gate.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return !w.setup().loadingProjects(); }, qml_test::WAIT_BOUND));
+    QVERIFY(!busy->property("running").toBool());
+
+    // Every state has its icon.
+    QStringList states;
+    QStringList wrong;
+    QVERIFY(qml_test::PumpUntil([&] {
+        states.clear();
+        wrong.clear();
+        CollectStateIcons(w.item("projectTable"), states, wrong);
+        return states.contains(QStringLiteral("check")) && states.contains(QStringLiteral("warning")) &&
+               states.contains(QStringLiteral("cross"));
+    }, qml_test::WAIT_BOUND));
+    QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QLatin1Char('\n'))));
+
+    // A click on a title sorts by it. There are no magnitudes on this page.
+    const auto first = [&w] {
+        QAbstractItemModel* projects = w.setup().projects();
+        return projects->data(projects->index(0, 0), Qt::DisplayRole).toString();
+    };
+    QCOMPARE(first(), QStringLiteral("a"));
+    QVERIFY(Wizard::click(w.item("projectHeader0")));
+    QCOMPARE(first(), QStringLiteral("c"));
+    QVERIFY(!w.item("projectHeader4")->isVisible());
+
+    // One refresh at a time.
+    w.gate.open = false;
+    w.context().m_in_reload = [&w] { w.gate.wait(); };
+    QVERIFY(Wizard::click(w.item("wizardRefresh")));
+    QVERIFY(w.setup().busy());
+    QVERIFY(!w.item("wizardRefresh")->isEnabled());
+    w.gate.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return w.item("wizardRefresh")->isEnabled(); }, qml_test::WAIT_BOUND));
+}
+
 void QmlResearcherWizardTests::picturesChooseTheMode()
 {
     Wizard w;
@@ -285,6 +580,7 @@ void QmlResearcherWizardTests::picturesChooseTheMode()
     QVERIFY2(w.shows("modeView"), qPrintable(w.viewName()));
     const std::vector<std::pair<const char*, Setup::Choice>> modes{
         {"stakerChoice", Setup::NoncruncherChoice},
+        {"soloChoice", Setup::SoloChoice},
     };
     for (const auto& mode : modes) {
         QVERIFY2(w.clickPicture(mode.first), mode.first);

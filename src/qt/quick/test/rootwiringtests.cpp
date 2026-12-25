@@ -477,7 +477,8 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
                             QStringLiteral("SaveFolderDialog.qml"),
-                            QStringLiteral("OnboardingWindow.qml"), QStringLiteral("WizardModeDetailPage.qml")};
+                            QStringLiteral("OnboardingWindow.qml"), QStringLiteral("WizardModeDetailPage.qml"),
+                            QStringLiteral("WizardProjectsPage.qml"), QStringLiteral("WizardProjectTable.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

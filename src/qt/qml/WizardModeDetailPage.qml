@@ -77,7 +77,6 @@ Item {
             objectName: "detailSoloChoice"
             text: qsTranslate("ResearcherWizardModeDetailPage", "Solo")
             choice: ResearcherSetup.SoloChoice
-            enabled: ResearcherSetup.modeAvailable(ResearcherSetup.SoloChoice)
         }
         ModeButton {
             objectName: "detailPoolChoice"

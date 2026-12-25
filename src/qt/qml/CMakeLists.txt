@@ -109,6 +109,8 @@ qt_add_qml_module(gridcoinqmlapp
         WalletPrompts.qml
         WindowManager.qml
         WizardModeDetailPage.qml
+        WizardProjectTable.qml
+        WizardProjectsPage.qml
 )
 
 # The icons the screens name by path under icons/, and the fonts they name by

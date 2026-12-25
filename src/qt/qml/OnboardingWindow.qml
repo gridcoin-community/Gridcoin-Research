@@ -44,15 +44,18 @@ Window {
     }
 
     // The view of ResearcherSetup's page.
-    function viewOf(page, saved) {
+    function viewOf(page, boincMissing, saved) {
         switch (page) {
         case ResearcherSetup.ModePage: return participationView
         case ResearcherSetup.ModeDetailPage: return modeDetailView
+        case ResearcherSetup.EmailPage: return boincEmailView
+        case ResearcherSetup.ProjectsPage: return boincMissing ? noBoincView : projectsView
         case ResearcherSetup.NoncruncherPage: return saved ? stakerCompleteView : stakerAlmostThereView
         }
         return participationView
     }
-    readonly property Component currentView: viewOf(ResearcherSetup.page, ResearcherSetup.saved)
+    readonly property Component currentView: viewOf(ResearcherSetup.page, ResearcherSetup.boincMissing,
+                                                    ResearcherSetup.saved)
     // Nothing to replace before the stack has its first view.
     onCurrentViewChanged: if (stackView.depth > 0) stackView.replace(null, currentView)
     Component.onCompleted: stackView.push(currentView, StackView.Immediate)
@@ -65,6 +68,9 @@ Window {
 
     Connections {
         target: ResearcherSetup
+        function onFinished() {
+            opacityAnimation.start()
+        }
         // Asked for again while it fades out: the window stays.
         function onOpenRequested() {
             opacityAnimation.stop()
@@ -150,7 +156,7 @@ Window {
             objectName: "wizardBusy"
             width: 30
             height: 30
-            running: ResearcherSetup.busy
+            running: ResearcherSetup.busy || ResearcherSetup.loadingProjects
             anchors {
                 horizontalCenter: parent.horizontalCenter
                 bottom: parent.bottom
@@ -178,9 +184,8 @@ Window {
         }
     }
 
-    // The welcome view, the views for BOINC, the email and the pool, and the
-    // block loading view with the views only it leads to are not connected yet:
-    // nothing opens them.
+    // The welcome view and the block loading view, with the views only the
+    // loading view leads to, are not finished: nothing opens them.
     Component {
         id: welcomeView
         Item {
@@ -305,8 +310,6 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 MouseArea {
                     id: soloMouseArea
                     onPressed: ResearcherSetup.chosenMode = ResearcherSetup.SoloChoice
-                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.SoloChoice)
-                    opacity: enabled ? 1 : 0.5
                     anchors.left: parent.left
                     height: 180
                     width: 180
@@ -335,8 +338,6 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     objectName: "soloChoice"
                     checked: ResearcherSetup.chosenMode === ResearcherSetup.SoloChoice
                     onToggled: if (checked) ResearcherSetup.chosenMode = ResearcherSetup.SoloChoice
-                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.SoloChoice)
-                    opacity: enabled ? 1 : 0.5
                     text: qsTr("Solo")
                     anchors {
                         top: soloMouseArea.bottom
@@ -503,6 +504,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: noBoincView
         Item {
+            objectName: "boincMissingView"
             Image {
                 id: boincMissingImage
                 source: "qrc:/icons/onboarding/img_onboarding_noboinc.svg"
@@ -526,61 +528,14 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
             }
 
-            Rectangle {
-                id: boincPathBackground
-                width: 400
-                height: boincPathInfoText.implicitHeight + 20
-                color: MMPTheme.translucent(MMPTheme.cWhite, 0.3)
-                border.color: MMPTheme.translucent(MMPTheme.cWhite, 0.6)
-                radius: 4
-                anchors {
-                    top: boincRequiredText.bottom
-                    horizontalCenter: parent.horizontalCenter
-                    topMargin: 30
-                }
-                Button {
-                    id: boincPathButton
-                    anchors {
-                        verticalCenter: parent.verticalCenter
-                        right: parent.right
-                        rightMargin: 10
-                    }
-                    background: Circle {
-                        radius: 12
-                        implicitWidth: 2*radius
-                        implicitHeight: 2*radius
-                        color: MMPTheme.translucent(MMPTheme.cWhite, boincPathButton.hovered ? 0.5 : 0.3)
-                        border.color: MMPTheme.translucent(MMPTheme.cWhite, boincPathButton.hovered ? 0.8 : 0.6)
-                    }
-                    contentItem: Image {
-                        sourceSize: Qt.size(width, height)
-                        source: "qrc:/icons/onboarding/ic_onboarding_btn_more.svg"
-                        anchors.centerIn: parent
-                    }
-                }
-                Text {
-                    id: boincPathInfoText
-                    color: MMPTheme.cWhite
-                    wrapMode: Text.WordWrap
-                    text: qsTr("If you installed the BOINC client in a non-default location, choose the path and click <b>Try Again</b>. Otherwise follow the steps below.")
-                    font.pixelSize: 14
-                    anchors {
-                        verticalCenter: parent.verticalCenter
-                        left: parent.left
-                        right: boincPathButton.left
-                        margins: 10
-                    }
-                }
-            }
-
             GridLayout {
                 id: stepsGridLayout
                 columns: 2
                 columnSpacing: 15
                 rowSpacing: 10
                 anchors {
-                    top: boincPathBackground.bottom
-                    topMargin: 20
+                    top: boincRequiredText.bottom
+                    topMargin: 40
                     left: parent.left
                     leftMargin: 210
                 }
@@ -662,8 +617,10 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 OnboardingButton {
                     id: backButton
+                    objectName: "wizardBack"
                     text: qsTr("Back")
-                    onPressed: stackView.pop()
+                    enabled: ResearcherSetup.canGoBack
+                    onClicked: ResearcherSetup.back()
                     anchors.left: parent.left
                 }
                 OnboardingPageIndicator {
@@ -676,13 +633,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     text: qsTr("Try Again")
                     anchors.right: parent.right
                     focus: true
-                    onPressed: {
-                        if (chosenRole === soloRole) {
-                            stackView.replace(boincEmailView, StackView.Immediate)
-                        } else {
-                            stackView.replace(boincPoolSuccessView, StackView.Immediate)
-                        }
-                    }
+                    objectName: "wizardTryAgain"
+                    enabled: !ResearcherSetup.busy
+                    onClicked: ResearcherSetup.refresh()
                 }
             }
         }
@@ -690,6 +643,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: boincEmailView
         Item {
+            objectName: "emailView"
             Image {
                 id: boincImage
                 source: "qrc:/icons/onboarding/img_onboarding_boinc.svg"
@@ -726,6 +680,11 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
 
             TextField {
                 id: emailTextField
+                objectName: "emailField"
+                text: ResearcherSetup.email
+                onTextEdited: ResearcherSetup.email = text
+                onAccepted: ResearcherSetup.next()
+                enabled: !ResearcherSetup.busy
                 color: MMPTheme.cWhite
                 font.pixelSize: 14
                 placeholderText: qsTr("Email")
@@ -744,6 +703,18 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
             }
 
+            Text {
+                text: qsTranslate("ResearcherWizardEmailPage", "The wallet will never transmit your email address.")
+                color: MMPTheme.cWhite
+                font.pixelSize: 14
+                opacity: 0.7
+                anchors {
+                    top: emailTextField.bottom
+                    horizontalCenter: parent.horizontalCenter
+                    topMargin: 20
+                }
+            }
+
             Item {
                 id: buttonRow
                 height: backButton.implicitHeight
@@ -756,22 +727,25 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 OnboardingButton {
                     id: backButton
+                    objectName: "wizardBack"
                     text: qsTr("Back")
-                    onPressed: stackView.pop()
+                    enabled: ResearcherSetup.canGoBack
+                    onClicked: ResearcherSetup.back()
                     anchors.left: parent.left
                 }
                 OnboardingPageIndicator {
-                    currentPage: 3
+                    currentPage: 2
                     anchors.centerIn: parent
                 }
 
                 OnboardingButton {
                     id: continueButton
-                    text: qsTr("Finish")
+                    objectName: "wizardContinue"
+                    text: qsTr("Continue")
                     anchors.right: parent.right
                     focus: true
-                    enabled: emailTextField.text !== ""
-                    onPressed: stackView.push(blockchainLoadingView)
+                    enabled: ResearcherSetup.canContinue
+                    onClicked: ResearcherSetup.next()
                 }
             }
         }
@@ -889,6 +863,10 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: modeDetailView
         WizardModeDetailPage { objectName: "modeDetailView" }
+    }
+    Component {
+        id: projectsView
+        WizardProjectsPage { objectName: "projectsView" }
     }
     Component {
         id: blockchainLoadingView
