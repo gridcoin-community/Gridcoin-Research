@@ -13,6 +13,7 @@
 #include "rootwiringtests.h"
 #include "sendadaptertests.h"
 #include "statusadaptertests.h"
+#include "syncoverlaytests.h"
 #include "walletopgatetests.h"
 #include "walletpromptqmltests.h"
 
@@ -101,6 +102,9 @@ int main(int argc, char* argv[])
 
     QmlWalletPromptTests test12;
     if (QTest::qExec(&test12) != 0) fInvalid = true;
+
+    QmlSyncOverlayTests test13;
+    if (QTest::qExec(&test13) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

@@ -498,12 +498,15 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the send page
   (`SendView.qml`), the unlock dialog (`UnlockDialog.qml`) and the new
-  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml` and
-  `WalletPrompts.qml` bind `Gridcoin.Qml` or no context property at all. Of the other
+  `BuildMismatchBanner.qml`, `SyncOverlay.qml`, `VersionInfoWindow.qml`,
+  `WalletPromptDialog.qml` and `WalletPrompts.qml` bind `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
   properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
   file is removed from it when it binds to `Gridcoin.Qml` names, a listed file that binds none
   fails the lint, and the list is to be empty before the QML front end becomes the default.
+- Sync overlay: `SyncOverlay.qml` covers the page on show, and the page is disabled, while
+  `ClientStatus.inSync` is false, until the user hides it. Reaching sync clears that, so a
+  later loss of sync shows it again. It never covers `SettingsView.qml`.
 - Window state: Qt 6.7 and later defer a QML assignment to `visible` or `visibility` on a
   window whose QObject parent is the root `Item`, which is in no window itself; a declared
   `visible: true` and such an initial property are deferred alike. So the root drives its

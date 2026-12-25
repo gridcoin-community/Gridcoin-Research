@@ -23,6 +23,8 @@ add_executable(test_gridcoin-qml
     statusadaptertests.h
     overviewwiringtests.cpp
     overviewwiringtests.h
+    syncoverlaytests.cpp
+    syncoverlaytests.h
     walletopgatetests.cpp
     walletopgatetests.h
     sendadaptertests.cpp

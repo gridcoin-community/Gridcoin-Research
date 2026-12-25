@@ -409,7 +409,8 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("StatusFooter.qml"), QStringLiteral("RecentTransactionItem.qml"),
                             QStringLiteral("AboutWindow.qml"), QStringLiteral("BuildMismatchBanner.qml"),
                             QStringLiteral("VersionInfoWindow.qml"), QStringLiteral("UnlockDialog.qml"),
-                            QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml")};
+                            QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml"),
+                            QStringLiteral("SyncOverlay.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

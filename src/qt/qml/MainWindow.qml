@@ -85,12 +85,22 @@ ApplicationWindow {
         id: loader
         objectName: "viewLoader"
         source: "OverviewView.qml"
+        // Out of the keyboard's reach too while the overlay covers it.
+        enabled: !syncOverlay.visible
         anchors {
             top: buildBanner.bottom
             bottom: statusBar.top
             right: parent.right
             left: menu.right
         }
+    }
+
+    // Never over the settings: a wallet with no connections counts as out of
+    // sync, and that is when the proxy settings are needed.
+    SyncOverlay {
+        id: syncOverlay
+        anchors.fill: loader
+        suspended: window.currentPath === "SettingsView.qml"
     }
 
     // A view asks for another view by its path; the tab menu switches to it.

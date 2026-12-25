@@ -89,6 +89,7 @@ qt_add_qml_module(gridcoinqmlapp
         SettingsView.qml
         SplashScreen.qml
         StatusFooter.qml
+        SyncOverlay.qml
         TabMenu.qml
         TableFooter.qml
         TableHeader.qml
