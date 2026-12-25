@@ -23,6 +23,16 @@ Rectangle {
             }
         }
     }
+
+    // Marks the entry whose path is `path`, and switches to no view.
+    function highlight(path) {
+        for (var i = 0; i < menuModel.count; ++i) {
+            if (menuModel.get(i).path === path) {
+                menuList.currentIndex = i
+                return
+            }
+        }
+    }
     color:  MMPTheme.themeSelect(MMPTheme.cViolentViolet, MMPTheme.cSpaceBlack)
 
     Shortcut {

@@ -42,26 +42,55 @@ ApplicationWindow {
         objectName: "walletPrompts"
     }
 
-    // The view on show: the path the tab menu last switched to. The loader's
-    // source holds a resolved URL, so it is not compared with a path.
+    // The view on show: the path last passed to showView(), a tab's or a
+    // page's. The loader's source holds a resolved URL, so it is not compared
+    // with a path.
     property string currentPath: "OverviewView.qml"
+    // The tab last shown. Its entry stays marked while a page, a view without
+    // a tab, is on show.
+    property string tabPath: "OverviewView.qml"
+    // The views goBack() returns to, the last one last. Empty while a tab's
+    // view is on show.
+    property var backStack: []
 
-    // Shows the view at `path`. Send asks first while the wallet is out of
-    // sync; No puts the tab menu back on the view on show. The polls need the
-    // sync, so their view does not open without it.
+    // Shows the tab's view at `path`. Send asks first while the wallet is out
+    // of sync; No leaves the view as it is and marks the last tab again. The
+    // polls need the sync, so their view does not open without it.
     function navigate(path) {
         if (path === window.currentPath) return
         if (path === "SendView.qml" && !ClientStatus.inSync) {
-            walletPrompts.askOutOfSync(function () { window.showView(path) },
-                                       function () { menu.select(window.currentPath) })
+            walletPrompts.askOutOfSync(function () { window.showTab(path) },
+                                       function () { menu.highlight(window.tabPath) })
             return
         }
         if (path === "PollView.qml" && !ClientStatus.inSync) {
             walletPrompts.showResult(qsTranslate("BitcoinGUI", "Wallet Not In Sync"),
                                      qsTranslate("BitcoinGUI", "The wallet must be in sync to access the voting system. Please wait for synchronization to complete."))
-            menu.select(window.currentPath)
+            menu.highlight(window.tabPath)
             return
         }
+        window.showTab(path)
+    }
+
+    function showTab(path) {
+        window.backStack = []
+        window.tabPath = path
+        window.showView(path)
+    }
+
+    // Shows a page over the view on show, which goBack() returns to.
+    function openPage(path) {
+        if (path === window.currentPath) return
+        window.backStack = window.backStack.concat([window.currentPath])
+        window.showView(path)
+    }
+
+    // Leaves a page for the view it was opened from. Nothing is asked: the
+    // user was there already.
+    function goBack() {
+        if (window.backStack.length === 0) return
+        var path = window.backStack[window.backStack.length - 1]
+        window.backStack = window.backStack.slice(0, -1)
         window.showView(path)
     }
 
@@ -129,11 +158,14 @@ ApplicationWindow {
         }
     }
 
-    // A view asks for another view by its path; the tab menu switches to it.
+    // A view asks for another view by its path: the tab menu switches to a
+    // tab's, and a page opens over the view on show. A page asks to go back.
     Connections {
         target: loader.item
         ignoreUnknownSignals: true
         function onNavigateRequested(path) { menu.select(path) }
+        function onPageRequested(path) { window.openPage(path) }
+        function onBackRequested() { window.goBack() }
     }
 
     // An accepted URI has filled the send page: switch to it. The root shows
