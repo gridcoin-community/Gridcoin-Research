@@ -60,6 +60,7 @@ const int STAGED_ROWS[] = {
     OptionsModel::EnableSideStaking,
     OptionsModel::StakingEfficiency,
     OptionsModel::MinStakeSplitValue,
+    OptionsModel::PollExpireNotification,
     OptionsModel::ContractChangeToInput,
 };
 
@@ -103,6 +104,16 @@ bool ParseMinStakeSplit(const QString& text, qint64& value)
     return ok && value >= MIN_STAKE_SPLIT_VALUE_GRC && value <= MAX_MONEY / COIN;
 }
 
+//! The hours before a poll ends at which to give notice of it, in the range
+//! the Widgets tooltip gives. A text that is not a number, "nan" included, is
+//! refused.
+bool ParsePollExpireHours(const QString& text, double& value)
+{
+    bool ok = false;
+    value = text.trimmed().toDouble(&ok);
+    return ok && value >= 0.25 && value <= 168.0;
+}
+
 } // namespace
 
 //! What the seed reads on the serial lane: the core settings, with the keys
@@ -140,6 +151,7 @@ SettingsAdapter::SettingsAdapter(int marker, ShellAdapter& shell, WalletOpGate& 
     m_seed[OptionsModel::WalletStylesheet] = QStringLiteral("dark");
     m_seed[OptionsModel::StakingEfficiency] = QStringLiteral("90");
     m_seed[OptionsModel::MinStakeSplitValue] = QString::number(MIN_STAKE_SPLIT_VALUE_GRC);
+    m_seed[OptionsModel::PollExpireNotification] = QStringLiteral("8");
     m_staged = m_seed;
     m_reserve_text = BitcoinUnits::format(BitcoinUnits::BTC, 0);
     connect(&m_shell, &ShellAdapter::ipcInfoChanged, this, &SettingsAdapter::configFileAvailableChanged);
@@ -380,6 +392,14 @@ bool SettingsAdapter::checkStaged()
         if (reset) emit changed();
     }
 
+    // The hours field is hidden while poll notifications are disabled.
+    if (disablePollNotifications()) {
+        const int row = OptionsModel::PollExpireNotification;
+        const bool reset = m_touched.remove(row) || m_staged[row] != m_seed[row];
+        m_staged[row] = m_seed[row];
+        if (reset) emit changed();
+    }
+
     for (const int row : STAGED_ROWS) {
         if (!m_touched.contains(row)) continue;
         const QString refusal = validate(row);
@@ -524,6 +544,7 @@ bool SettingsAdapter::minimizeOnClose() const { return staged(OptionsModel::Mini
 bool SettingsAdapter::confirmOnClose() const { return staged(OptionsModel::ConfirmOnClose).toBool(); }
 bool SettingsAdapter::disableTrxNotifications() const { return staged(OptionsModel::DisableTrxNotifications).toBool(); }
 bool SettingsAdapter::disablePollNotifications() const { return staged(OptionsModel::DisablePollNotifications).toBool(); }
+QString SettingsAdapter::pollExpireNotification() const { return staged(OptionsModel::PollExpireNotification).toString(); }
 int SettingsAdapter::displayUnit() const { return staged(OptionsModel::DisplayUnit).toInt(); }
 QString SettingsAdapter::language() const { return staged(OptionsModel::Language).toString(); }
 QString SettingsAdapter::theme() const { return staged(OptionsModel::WalletStylesheet).toString(); }
@@ -548,6 +569,7 @@ void SettingsAdapter::setMinimizeOnClose(bool value) { stage(OptionsModel::Minim
 void SettingsAdapter::setConfirmOnClose(bool value) { stage(OptionsModel::ConfirmOnClose, value); }
 void SettingsAdapter::setDisableTrxNotifications(bool value) { stage(OptionsModel::DisableTrxNotifications, value); }
 void SettingsAdapter::setDisablePollNotifications(bool value) { stage(OptionsModel::DisablePollNotifications, value); }
+void SettingsAdapter::setPollExpireNotification(const QString& value) { stage(OptionsModel::PollExpireNotification, value); }
 void SettingsAdapter::setLanguage(const QString& value) { stage(OptionsModel::Language, value); }
 void SettingsAdapter::setTheme(const QString& value) { stage(OptionsModel::WalletStylesheet, value); }
 void SettingsAdapter::setDisplayAddresses(bool value) { stage(OptionsModel::DisplayAddresses, value); }
@@ -698,6 +720,11 @@ QVariant SettingsAdapter::submitted(int row) const
         ParseMinStakeSplit(m_staged[row].toString(), value);
         return QString::number(value);
     }
+    case OptionsModel::PollExpireNotification: {
+        double value = 0.0;
+        ParsePollExpireHours(m_staged[row].toString(), value);
+        return QString::number(value);
+    }
     default:
         return m_staged[row];
     }
@@ -737,6 +764,7 @@ bool SettingsAdapter::differsFromSeed(int row) const
         return m_reserve_sat != m_seed_reserve_sat;
     case OptionsModel::StakingEfficiency:
     case OptionsModel::MinStakeSplitValue:
+    case OptionsModel::PollExpireNotification:
         return submitted(row) != m_seed[row];
     case OptionsModel::ProxyUse:
         // A kept proxy reads as off, and off, when the user chose it, drops it.
@@ -759,6 +787,11 @@ QString SettingsAdapter::validate(int row) const
         if (ParseMinStakeSplit(m_staged[row].toString(), value)) return QString();
         return QCoreApplication::translate("OptionsDialog",
                                            "The supplied minimum post stake-split UTXO size is invalid.");
+    }
+    case OptionsModel::PollExpireNotification: {
+        double value = 0.0;
+        if (ParsePollExpireHours(m_staged[row].toString(), value)) return QString();
+        return tr("The supplied time for notification before poll expires must be between 0.25 and 168 hours.");
     }
     case OptionsModel::ProxyUse:
     case OptionsModel::ProxyIP:
@@ -858,6 +891,7 @@ void SettingsAdapter::deliverSeed(uint64_t epoch, const SeedResult& result)
     next[OptionsModel::EnableSideStaking] = result.side_staking;
     next[OptionsModel::StakingEfficiency] = QString::number(result.staking_efficiency);
     next[OptionsModel::MinStakeSplitValue] = QString::number(result.min_stake_split);
+    next[OptionsModel::PollExpireNotification] = QString::number(options.getPollExpireNotification());
     next[OptionsModel::ContractChangeToInput] = result.contract_change_to_input;
 
     // A property follows the new value when it is untouched or still shows

@@ -75,6 +75,7 @@ class SettingsAdapter : public QObject
     Q_PROPERTY(bool confirmOnClose READ confirmOnClose WRITE setConfirmOnClose NOTIFY changed)
     Q_PROPERTY(bool disableTrxNotifications READ disableTrxNotifications WRITE setDisableTrxNotifications NOTIFY changed)
     Q_PROPERTY(bool disablePollNotifications READ disablePollNotifications WRITE setDisablePollNotifications NOTIFY changed)
+    Q_PROPERTY(QString pollExpireNotification READ pollExpireNotification WRITE setPollExpireNotification NOTIFY changed)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY changed)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
     Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY changed)
@@ -177,6 +178,7 @@ public:
     bool confirmOnClose() const;
     bool disableTrxNotifications() const;
     bool disablePollNotifications() const;
+    QString pollExpireNotification() const;
     int displayUnit() const;
     QString language() const;
     QString theme() const;
@@ -202,6 +204,7 @@ public:
     void setConfirmOnClose(bool value);
     void setDisableTrxNotifications(bool value);
     void setDisablePollNotifications(bool value);
+    void setPollExpireNotification(const QString& value);
     void setDisplayUnit(int value);
     void setLanguage(const QString& value);
     void setTheme(const QString& value);

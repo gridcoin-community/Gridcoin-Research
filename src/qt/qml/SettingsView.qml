@@ -1060,10 +1060,30 @@ Rectangle{
                 }
                 CheckBox {
                     id: disablePollNotificationCheckbox
+                    objectName: "disablePollNotificationCheckbox"
                     text: qsTr("Disable poll notifications")
                     checked: Settings.disablePollNotifications
                     onToggled: Settings.disablePollNotifications = checked
-                    KeyNavigation.tab: minimiseToTrayCheckbox
+                    KeyNavigation.tab: pollExpireField
+                }
+                RowLayout {
+                    spacing: 10
+                    visible: !Settings.disablePollNotifications
+                    Text {
+                        text: qsTranslate("OptionsDialog", "Hours before poll expiry reminder")
+                        color: MMPTheme.textColor
+                    }
+                    TextField {
+                        id: pollExpireField
+                        objectName: "pollExpireField"
+                        inputMethodHints: Qt.ImhFormattedNumbersOnly
+                        Layout.preferredWidth: 60
+                        text: Settings.pollExpireNotification
+                        onTextEdited: Settings.pollExpireNotification = text
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTranslate("OptionsDialog", "Valid values are between 0.25 and 168.0 hours.")
+                        KeyNavigation.tab: minimiseToTrayCheckbox
+                    }
                 }
             }
         }
