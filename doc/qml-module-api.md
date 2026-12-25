@@ -394,6 +394,32 @@ captions are QML's; one with a Widgets twin is in its twin's context.
 | `lock()` | invokable | Locks the wallet on the serial lane and returns an id: `finished(id, Locked)`, or `Failed` when the call returned false or threw. A lost connection finishes nothing: the front end's `on_disconnect` has it. |
 | `busyChanged`, `inFlightChanged`, `cancellingChanged`, `quitHeldChanged`, `encryptingChanged`, `oldBackupsChanged`, `capsLockOnChanged` | signals | The matching property changed. |
 
+`PsgtWorkbench` (singleton): the Multisign page, which works on one partially signed transaction (PSGT) as base64 text.
+It has the actions, the texts and the report of the Widgets dialog `MultisignPSGTDialog`; only the text that
+another wallet operation is open is `SendCoinsDialog`'s. It holds the page's
+texts, so they outlive the page, and an action goes on when its page is left. Lane: serial for every
+call of its own to the node; the gate checks the passphrase on the modal worker.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `input`, `cosigners` | properties, string, writable | The PSGT being worked on, and the co-signers' PSGTs to combine, one per line. A write while `busy` is ignored. |
+| `report` | property, string | The report on the PSGT in `input`, amounts in the display unit of the moment it was made. Empty until an action has described that PSGT; an edit of `input` empties it, and a PSGT the node cannot read has none. It holds strings from the PSGT: show it as plain text. |
+| `result` | property, string | The PSGT the last `sign()` or `combine()` made, or the raw transaction hex of `finalize()`. |
+| `statusText`, `statusIsError` | properties, string, bool | How the last action or `load()` ended, or why an action could not start; empty while one runs. It can hold the node's words: show it as plain text. |
+| `busy` | property, bool | An action runs, from its start to its end; for `sign()` that includes the passphrase prompt. Meanwhile every action and `clear()` return false. |
+| `inspect()` | invokable | Reports on the input, and leaves it as it was typed. |
+| `sign()` | invokable | Decodes the input, asks `WalletOps` for the wallet, which may ask for the passphrase, and signs. The new PSGT replaces the input and the result; if the node cannot read it back, as one above its size limit, the texts stay and the status line says so. |
+| `combine()` | invokable | Combines the input with the co-signers' PSGTs; blank lines are skipped. The new PSGT replaces the input and the result, or nothing changes, as for `sign()`. |
+| `submitToPool()` | invokable | Submits the input to the network's PSGT pool, if the pool is active and this wallet has signed the PSGT. |
+| `finalize()` | invokable | Puts a complete PSGT's raw transaction, as hex, in the result. Nothing is broadcast. |
+| `copyResult()`, `clear()` | invokables | Copies the result through `Clipboard` (false when it is empty); empties every text. Both work unattached. |
+| `actionFinished(title, text)` | signal | An action that returned true has ended; `text` is the status line, plain text. An action the detach or the runner's close at quit cut off emits none. |
+
+The five actions return true when they have started. They return false, with the reason in the status line, when the
+adapter is unattached or the input is empty or not base64. The C++-only `load(psgt)` takes a serialized PSGT as input
+and result, with its report if the node can read it; it returns false and changes nothing while `busy`.
+
 `AddressBook` (singleton): the receiving and the sending addresses, and the changes to them. Lane: none for the lists,
 which read the wallet model's address table, held in memory; pooled for `requestUnbooked`; serial for the wallet calls of
 every other request, but for the passphrase check, which is `WalletOps`', and a change made at detach (section 5).
@@ -563,6 +589,7 @@ The splash reads progress from the core's two formats, `<loaded>/<highest> Block
 | Name | Kind | Meaning |
 |---|---|---|
 | `uiFamily` | property, constant | The UI font family: the platform's general system font family on macOS and iOS, "Inter" elsewhere. |
+| `fixedFamily` | property, constant | The fixed-width family the Widgets address font has on this machine. |
 
 ### The core bridge
 
@@ -773,6 +800,10 @@ the answer's call runs on the modal `GuiIpcWorker`, and its delivery emits `pass
 or `finished`, or, after an unlock's error, neither (section 6). Each result with a message is shown in a notice, whose
 closing calls `acknowledge(id)`.
 
+`PsgtWorkbench.sign()` uses the gate too. It decodes the PSGT on the serial lane before it asks, so that a PSGT the node
+refuses opens no prompt. When the gate cannot begin, or the prompt is cancelled, the action ends with that in its status
+line. `MainWindow.qml` shows `actionFinished` in the result prompt only while the Multisign page is not on show.
+
 `AddressBook`'s requests take the shape too. Each returns its id at once, and `finished` never comes inside the request,
 also when the GUI thread alone decides the outcome: QML then has the id to match it with. One change runs at a time.
 `AddressBook` uses the gate for a new receiving address only, and only after a draw without the passphrase has failed. A
@@ -816,7 +847,7 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 `isCoreReady()` wait) is not reaped before `node` is destroyed on a throw between
 `makeNode()` and the guard. It was posted before `node` existed, so it cannot hold it.
 
-Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, and the `ResearcherContext&` that `PollActions` and `ResearcherSetup` received there from `ModelBundle::researcher_context`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
+Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, the `ResearcherContext&` that `PollActions` and `ResearcherSetup` received there from `ModelBundle::researcher_context`, and the `PSGTPoolContext&` that `PsgtWorkbench` received from `ModelBundle::psgt`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
 The calls on the serial lane that stand in for a model method, or are one:
 
@@ -830,7 +861,7 @@ The calls on the serial lane that stand in for a model method, or are one:
 
 Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot, the project rows and each of the two poll lists on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()`, `PollActions.readPollForm()` and the fee read of `PollActions.createPoll()` are the exceptions: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
-Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight. `ResearcherSetup.refresh()` does nothing while `busy`, and a wizard opened again after `close()` can post its `snapshot()` read while the closed one's is in flight.
+Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight. `PsgtWorkbench.inspect()` returns false while an action runs. `ResearcherSetup.refresh()` does nothing while `busy`, and a wizard opened again after `close()` can post its `snapshot()` read while the closed one's is in flight.
 
 The researcher wizard. `ResearcherSetup` calls `ResearcherContext` itself, because `ResearcherModel`'s methods for the same calls, except `reload()`, block the GUI thread. `switchMode()`, `reload()` (for solo and Refresh; the core reloads by itself when the mode changes) and the `snapshot()` read after them are one job of the serial lane, and `busy` holds until that read is delivered: a push that arrives meanwhile can be older than the call. The next page follows from the user's choice and that read, never from a push. A `reload()` that throws is logged and the job goes on (`ResearcherModel` goes on too, but logs nothing), but for a lost connection, which is thrown on to the runner. The calls take `cs_main`, so the module's other serial calls wait behind them. After `close()` a delivery changes nothing the wizard shows; that of a save or a reload still asks the core for a push, and a save that failed is reported by `resultAfterClose`. The model shows a saved mode only with a later push. Until then a wizard opened again starts on the mode page, with the mode and the email of that save.
 
@@ -838,7 +869,7 @@ The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on th
 
 Constraints on later steps. No caller may call `QmlCallRunner::bumpGeneration` between `attachModels` and `detachModels`: a bump drops the deliveries of reads in flight, and an adapter whose delivery was dropped keeps its read in flight for the rest of the session. No step may block the serial thread waiting for a user answer: a prompt happens between serial calls.
 
-The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls, the draw of a new address and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a send's fee question the capability is held and no serial call of the send is in flight; a poll's fee question comes before the gate is asked.
+The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, the calls of a granted operation (a send, a poll or a vote, the draw of a new address, a PSGT's signing) and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a send's fee question the capability is held and no serial call of the send is in flight; a poll's fee question comes before the gate is asked.
 
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
@@ -923,7 +954,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
   the unlock dialog (`UnlockDialog.qml`), the voting page and its details, vote and create windows
   (`PollView.qml`, `PollDetailsWindow.qml`, `PollVoteWindow.qml` and
-  `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new
+  `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new `MultisignView.qml`,
   `WizardModeDetailPage.qml`, `WizardProjectsPage.qml`, `WizardProjectTable.qml`, `AddressMenu.qml`, `AddressPicker.qml`,
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
@@ -934,6 +965,11 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `Gridcoin.Qml` or no context property at all. No carried file binds the context properties
   of the branch it came from any more, and `test/lint/lint-qml-module.sh` fails when one does:
   its list of exceptions is empty.
+- Pages without a tab: a view emits `pageRequested(path)`, and `MainWindow.openPage(path)` shows
+  that page in its place. The tab last shown stays marked. The page emits `backRequested()` to return
+  to the view it was opened from, without the out-of-sync question; a click on any tab, the marked
+  one included, leaves it, unless Send is answered No while out of sync or the polls are refused.
+  Views are destroyed on leaving, so a page's texts live in its adapter.
 - Window state: Qt 6.7 and later defer a QML assignment to `visible` or `visibility` on a
   window whose QObject parent is the root `Item`, which is in no window itself; a declared
   `visible: true` and such an initial property are deferred alike. So the root drives its
