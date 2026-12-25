@@ -12,6 +12,7 @@
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
+#include <qt/quick/messagesigner.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
@@ -205,6 +206,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
                                       m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
                                       /*folder_only=*/QFileInfo::exists(QStringLiteral("/.flatpak-info")));
     m_provider->addressBook().attach(models.wallet, *m_runner);
+    m_provider->messageSigner().attach(models.wallet.wallet(), *m_runner);
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.
     if (m_bridge) {
@@ -331,6 +333,7 @@ void QmlFrontEnd::detachWallet()
     // address book makes a confirmed change that the drained lane never started.
     m_provider->walletOps().detach();
     m_provider->addressBook().detach();
+    m_provider->messageSigner().detach();
     m_provider->sendAdapter().detach();
     m_provider->security().detach();
     m_provider->walletBackup().detach();

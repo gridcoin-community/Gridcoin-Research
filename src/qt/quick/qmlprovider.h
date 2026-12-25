@@ -14,6 +14,7 @@ class Clipboard;
 class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
+class MessageSigner;
 class NetworkAdapter;
 class RecentTransactions;
 class ResearcherSummary;
@@ -67,6 +68,7 @@ public:
     DebugInfo& debugInfo();
     Diagnostics& diagnostics();
     AddressBookAdapter& addressBook();
+    MessageSigner& messageSigner();
     int marker() const;
 
 private:
@@ -90,6 +92,7 @@ private:
     std::unique_ptr<DebugInfo> m_debug_info;
     std::unique_ptr<Diagnostics> m_diagnostics;
     std::unique_ptr<AddressBookAdapter> m_address_book;
+    std::unique_ptr<MessageSigner> m_message_signer;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H

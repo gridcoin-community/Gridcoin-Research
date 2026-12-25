@@ -573,9 +573,10 @@ public:
                                                          std::string& error_out) = 0;
 
     //! Sign message with the private key for address (the "sign message" tool).
-    //! Runs under the client's SignMessage capability (beginElevation()); the
-    //! GUI holds an UnlockContext for it. Without one, a wallet unlocked for
-    //! staking only reports KeyNotAvailable. On OK, signature_out is the base64
+    //! Runs under the client's SignMessage capability (beginElevation()): the
+    //! Widgets GUI holds an UnlockContext for it, the QML GUI asks through its
+    //! wallet-operation gate. Without one, a wallet that is locked or unlocked
+    //! for staking only reports Refused. On OK, signature_out is the base64
     //! signature. The private key never leaves the node.
     virtual MessageSignStatus signMessage(const std::string& address, const std::string& message,
                                           std::string& signature_out) = 0;

@@ -10,6 +10,7 @@
 #include <qt/quick/clipboard.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
+#include <qt/quick/messagesigner.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
@@ -60,6 +61,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_diagnostics = std::make_unique<Diagnostics>(m_marker);
     m_wallet_backup = std::make_unique<WalletBackup>(m_marker, *m_shell, *m_wallet_ops);
     m_address_book = std::make_unique<AddressBookAdapter>(m_marker, *m_wallet_ops);
+    m_message_signer = std::make_unique<MessageSigner>(m_marker, *m_wallet_ops);
 }
 
 QmlProvider::~QmlProvider()
@@ -170,6 +172,11 @@ WalletBackup& QmlProvider::walletBackup()
 AddressBookAdapter& QmlProvider::addressBook()
 {
     return *m_address_book;
+}
+
+MessageSigner& QmlProvider::messageSigner()
+{
+    return *m_message_signer;
 }
 
 int QmlProvider::marker() const
