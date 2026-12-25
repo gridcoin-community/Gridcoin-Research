@@ -575,7 +575,7 @@ public:
     ModelBundle bundle()
     {
         return ModelBundle{client,         wallet_model,       mrc,     researcher, voting,
-                           voting_manager, researcher_context, nullptr, wallet_fake};
+                           voting_manager, researcher_context, psgt, wallet_fake};
     }
 
     ModelHarnessIsolation isolation;
@@ -590,6 +590,8 @@ public:
     qt_test::QmlFakeVotingManager voting_manager;
     qt_test::QmlFakeMRC mrc_fake;
     qt_test::FakeGuiState gui_state;
+    //! The PSGT context the bundle holds; none unless a test sets its own.
+    interfaces::PSGTPoolContext* psgt{nullptr};
     ClientModel client{node, gui_state, &options};
     WalletModel wallet_model{*wallet_fake, model_tx_source, *coin_source, &options};
     ResearcherModel researcher{researcher_context, gui_state, *client.guiState()};

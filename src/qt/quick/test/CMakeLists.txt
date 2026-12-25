@@ -38,6 +38,9 @@ add_executable(test_gridcoin-qml
     securityfakes.h
     securitytests.cpp
     securitytests.h
+    psgtfakes.h
+    psgtworkbenchtests.cpp
+    psgtworkbenchtests.h
     researchersetuptests.cpp
     researchersetuptests.h
     researcherwizardqmltests.cpp
