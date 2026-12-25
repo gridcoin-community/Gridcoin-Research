@@ -67,6 +67,7 @@ struct PollRow
     double percent_of_active{0.0};
     std::optional<bool> validated;
     bool finished{false};
+    bool multiple_choice{false};
     std::vector<Field> fields;
     std::vector<Choice> choices;
     bool self_voted{false};

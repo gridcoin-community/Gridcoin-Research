@@ -119,6 +119,7 @@ PollRow PollRow::From(const interfaces::PollTableItem& item)
     row.percent_of_active = item.vote_percent_avw;
     row.validated = item.validated;
     row.finished = item.finished;
+    row.multiple_choice = item.multiple_choice;
     for (const interfaces::PollAdditionalField& field : item.additional_fields) {
         row.fields.push_back({QString::fromStdString(field.name), QString::fromStdString(field.value), field.required});
     }
@@ -294,6 +295,10 @@ QVariantMap PollListModel::snapshot(const QString& id) const
     std::vector<PollRow::Field> fields = row.fields;
     std::stable_partition(fields.begin(), fields.end(), [](const PollRow::Field& field) { return field.required; });
 
+    // A vote names an answer by its place in the poll's own order.
+    QStringList ballot;
+    for (const PollRow::Choice& choice : row.choices) ballot << choice.label;
+
     QVariantList choice_list;
     for (const PollRow::Choice& choice : choices) {
         QString percent_text;
@@ -330,6 +335,8 @@ QVariantMap PollListModel::snapshot(const QString& id) const
         {QStringLiteral("topAnswer"), row.top_answer},
         {QStringLiteral("fields"), field_list},
         {QStringLiteral("choices"), choice_list},
+        {QStringLiteral("multipleChoice"), row.multiple_choice},
+        {QStringLiteral("ballot"), ballot},
     };
 }
 

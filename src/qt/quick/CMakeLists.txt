@@ -44,6 +44,8 @@ qt_add_qml_module(gridcoinqml
         polllistmodel.h
         pollsadapter.cpp
         pollsadapter.h
+        pollsubmitter.cpp
+        pollsubmitter.h
         aboutinfo.cpp
         aboutinfo.h
         clipboard.cpp

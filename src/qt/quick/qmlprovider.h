@@ -15,6 +15,7 @@ class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
 class PollsAdapter;
+class PollSubmitter;
 class NetworkAdapter;
 class RecentTransactions;
 class ResearcherSummary;
@@ -63,6 +64,7 @@ public:
     Clipboard& clipboard();
     WalletPromptLatch& walletPromptLatch();
     WalletOpGate& walletOps();
+    PollSubmitter& pollActions();
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
     SecurityAdapter& security();
@@ -88,6 +90,7 @@ private:
     std::unique_ptr<Clipboard> m_clipboard;
     std::unique_ptr<WalletPromptLatch> m_wallet_prompt_latch;
     std::unique_ptr<WalletOpGate> m_wallet_ops;
+    std::unique_ptr<PollSubmitter> m_poll_actions;
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;
     std::unique_ptr<SecurityAdapter> m_security;

@@ -9,6 +9,7 @@
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
 #include <qt/quick/pollsadapter.h>
+#include <qt/quick/pollsubmitter.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
@@ -56,6 +57,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     // first.
     m_wallet_prompt_latch = std::make_unique<WalletPromptLatch>();
     m_wallet_ops = std::make_unique<WalletOpGate>(m_marker, *m_wallet_prompt_latch);
+    m_poll_actions = std::make_unique<PollSubmitter>(m_marker, *m_wallet_ops);
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
@@ -144,6 +146,11 @@ WalletPromptLatch& QmlProvider::walletPromptLatch()
 WalletOpGate& QmlProvider::walletOps()
 {
     return *m_wallet_ops;
+}
+
+PollSubmitter& QmlProvider::pollActions()
+{
+    return *m_poll_actions;
 }
 
 SendAdapter& QmlProvider::sendAdapter()
