@@ -43,6 +43,7 @@ class ResearcherSummary : public QObject
     Q_PROPERTY(bool accrualNearLimit READ accrualNearLimit NOTIFY summaryChanged)
     Q_PROPERTY(bool beaconVisible READ beaconVisible NOTIFY summaryChanged)
     Q_PROPERTY(bool beaconActive READ beaconActive NOTIFY summaryChanged)
+    Q_PROPERTY(bool actionNeeded READ actionNeeded NOTIFY summaryChanged)
     Q_PROPERTY(QString beaconToolTip READ beaconToolTip NOTIFY summaryChanged)
 
 public:
@@ -76,6 +77,8 @@ public:
     bool accrualNearLimit() const { return m_accrual_near_limit; }
     bool beaconVisible() const { return m_beacon_visible; }
     bool beaconActive() const { return m_beacon_active; }
+    //! The overview's "Action Needed" label: the wizard has something to do.
+    bool actionNeeded() const { return m_action_needed; }
     QString beaconToolTip() const { return m_beacon_tooltip; }
 
 signals:
@@ -106,6 +109,7 @@ private:
     bool m_accrual_near_limit{false};
     bool m_beacon_visible{false};
     bool m_beacon_active{false};
+    bool m_action_needed{false};
     QString m_beacon_tooltip;
 };
 

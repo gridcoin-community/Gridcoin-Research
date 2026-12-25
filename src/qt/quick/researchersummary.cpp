@@ -128,6 +128,7 @@ void ResearcherSummary::refresh()
     // mode. The tooltip is rich text, so every value in it is escaped.
     const bool beacon_visible = !researcher.configuredForNoncruncherMode() && !researcher.detectedPoolMode();
     const bool beacon_active = researcher.hasActiveBeacon();
+    const bool action_needed = researcher.actionNeeded();
     const QString escaped_cpid = cpid.toHtmlEscaped();
     const QString beacon_status = researcher.formatBeaconStatus().toHtmlEscaped();
     QString beacon_tooltip;
@@ -160,7 +161,7 @@ void ResearcherSummary::refresh()
     if (mode == m_mode && mode_text == m_mode_text && cpid == m_cpid && magnitude_text == m_magnitude_text &&
         status_text == m_status_text && accrual_text == m_accrual_text && near_limit == m_accrual_near_limit &&
         beacon_visible == m_beacon_visible && beacon_active == m_beacon_active &&
-        beacon_tooltip == m_beacon_tooltip) {
+        action_needed == m_action_needed && beacon_tooltip == m_beacon_tooltip) {
         return;
     }
     m_mode = mode;
@@ -172,6 +173,7 @@ void ResearcherSummary::refresh()
     m_accrual_near_limit = near_limit;
     m_beacon_visible = beacon_visible;
     m_beacon_active = beacon_active;
+    m_action_needed = action_needed;
     m_beacon_tooltip = beacon_tooltip;
     emit summaryChanged();
 }
