@@ -185,6 +185,13 @@ void WalletModel::applyPushedBalances(const GuiStateCache& cache)
     }
 }
 
+bool WalletModel::isNodeDisconnect(const std::exception& e)
+{
+    const std::string msg{e.what()};
+    return msg.find("interrupted by disconnect") != std::string::npos
+        || msg.find("called after disconnect") != std::string::npos;
+}
+
 void WalletModel::drainEventQueue()
 {
     // Reentrancy guard (PR5-B): a windowed consumer's fetch path calls this
@@ -288,14 +295,12 @@ void WalletModel::drainEventQueue()
 
         m_drain_failures = 0;   // a clean pass clears the consecutive-failure budget
     } catch (const std::exception& e) {
-        const std::string msg{e.what()};
         // The node process going away is the case this catch was written for, and
         // the only one where stopping the pump is right: every later call would
         // throw too, and the IPC disconnect hook (bitcoin.cpp) is already driving
         // the quit. Detect it by libmultiprocess's raise text, the same two
         // substrings GridcoinApplication::notify matches.
-        if (msg.find("interrupted by disconnect") != std::string::npos
-                || msg.find("called after disconnect") != std::string::npos) {
+        if (isNodeDisconnect(e)) {
             GUILogPrintf("WalletModel: node connection lost mid-drain; stopping the "
                          "periodic wallet event drain: %s", e.what());
             if (eventDrainTimer) {
