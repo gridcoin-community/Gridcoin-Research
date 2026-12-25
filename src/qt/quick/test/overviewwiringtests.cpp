@@ -762,6 +762,14 @@ void QmlOverviewWiringTests::pollTitleNavigates()
     QVERIFY(menu_list);
     QVERIFY(qml_test::PumpUntil([&] { return Text(polls) == QStringLiteral("A poll"); }, 2s));
 
+    // The voting page opens only while the wallet is in sync: enough
+    // connections, a young tip, and the peers' height.
+    harness.node.m_node_count = 8;
+    harness.pushTip(100, QDateTime::currentSecsSinceEpoch() - 60);
+    emit harness.client.numConnectionsChanged(8);
+    emit harness.client.numBlocksChanged(100, 100);
+    QVERIFY(qml_test::PumpUntil([&] { return fe.provider().clientStatus().inSync(); }, qml_test::WAIT_BOUND));
+
     // Offscreen on Qt 6.4.2 the main window is 1 pixel wide, so a real click
     // on the poll title lands outside it: the area's clicked signal is
     // emitted through its meta-object instead (the handler reads no event).

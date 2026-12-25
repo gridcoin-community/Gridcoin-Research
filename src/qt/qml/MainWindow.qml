@@ -45,12 +45,19 @@ ApplicationWindow {
     property string currentPath: "OverviewView.qml"
 
     // Shows the view at `path`. Send asks first while the wallet is out of
-    // sync; No puts the tab menu back on the view on show.
+    // sync; No puts the tab menu back on the view on show. The polls need the
+    // sync, so their view does not open without it.
     function navigate(path) {
         if (path === window.currentPath) return
         if (path === "SendView.qml" && !ClientStatus.inSync) {
             walletPrompts.askOutOfSync(function () { window.showView(path) },
                                        function () { menu.select(window.currentPath) })
+            return
+        }
+        if (path === "PollView.qml" && !ClientStatus.inSync) {
+            walletPrompts.showResult(qsTranslate("BitcoinGUI", "Wallet Not In Sync"),
+                                     qsTranslate("BitcoinGUI", "The wallet must be in sync to access the voting system. Please wait for synchronization to complete."))
+            menu.select(window.currentPath)
             return
         }
         window.showView(path)

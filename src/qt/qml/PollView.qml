@@ -4,12 +4,55 @@
 */
 import QtQuick
 import QtQuick.Controls
+import QtQml.Models
 import MMPTheme 1.0
-import CurrentTime 1.0
+import Gridcoin.Qml
 
 Rectangle {
     id: main
+    objectName: "pollView"
     color: MMPTheme.backgroundColor
+
+    // The tab, the search and the sort live in Polls: this page is made again
+    // on each visit and shows what they are.
+
+    // One more line of a poll's card.
+    component CardField: Row {
+        property alias label: fieldLabel.text
+        property alias value: fieldValue.text
+        property alias valueColor: fieldValue.color
+        spacing: 10
+        Text {
+            id: fieldLabel
+            color: MMPTheme.textColor
+            textFormat: Text.PlainText
+        }
+        Text {
+            id: fieldValue
+            width: Math.min(implicitWidth, Math.max(0, parent.width - x - 10))
+            color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+        }
+    }
+    // A coloured marker with a white text.
+    component Pill: Rectangle {
+        property alias text: pillLabel.text
+        height: 20
+        width: pillLabel.implicitWidth + 20
+        radius: 10
+        Text {
+            id: pillLabel
+            color: MMPTheme.cWhite
+            anchors.centerIn: parent
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Find]
+        onActivated: searchBox.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+
     Rectangle {
         id: header
         color: MMPTheme.headerColor
@@ -44,6 +87,7 @@ Rectangle {
         }
         Rectangle {
             id: activeSeparator
+            visible: Polls.activeCount >= 0
             color: MMPTheme.separatorColor
             height: titleText.height*0.625
             width: 1
@@ -55,10 +99,13 @@ Rectangle {
             }
         }
 
-        property string activeString: qsTr("%n active", "", pollListView.count)
+        // A list that has not been read has no number to show.
+        property string activeString: qsTr("%n active", "", Polls.activeCount)
         Text {
             id: activeNumText
-            text: parent.activeString.slice(0,1)
+            objectName: "activeCount"
+            visible: activeSeparator.visible
+            text: Polls.activeCount
             color: MMPTheme.highlightColor
             font.weight: Font.DemiBold
             anchors {
@@ -71,7 +118,9 @@ Rectangle {
         Text {
             id: activeLabelText
             height: activeSeparator.height
-            text:  parent.activeString.slice(1)
+            objectName: "activeLabel"
+            visible: activeSeparator.visible
+            text:  parent.activeString.slice(activeNumText.text.length)
             color: MMPTheme.textColor
             anchors {
                 baseline: activeNumText.baseline
@@ -81,6 +130,7 @@ Rectangle {
 
         Rectangle {
             id: completedSeparator
+            visible: Polls.completedCount >= 0
             color: MMPTheme.separatorColor
             height: titleText.height*0.625
             width: 1
@@ -92,10 +142,12 @@ Rectangle {
             }
         }
 
-        property string completedString: qsTr("%n completed", "", pollListView.count)
+        property string completedString: qsTr("%n completed", "", Polls.completedCount)
         Text {
             id: completedNumText
-            text: parent.completedString.slice(0,1)
+            objectName: "completedCount"
+            visible: completedSeparator.visible
+            text: Polls.completedCount
             color: MMPTheme.highlightColor
             font.weight: Font.DemiBold
             anchors {
@@ -108,7 +160,9 @@ Rectangle {
         Text {
             id: completedLabelText
             height: completedSeparator.height
-            text:  parent.completedString.slice(1)
+            objectName: "completedLabel"
+            visible: completedSeparator.visible
+            text:  parent.completedString.slice(completedNumText.text.length)
             color: MMPTheme.textColor
             anchors {
                 baseline: completedNumText.baseline
@@ -117,8 +171,12 @@ Rectangle {
         }
 
         SearchBox {
-            placeholderText: qsTr("Search by title")
-            //onTextChanged: listview.sortModel(text)
+            id: searchBox
+            objectName: "searchBox"
+            enabled: Polls.available
+            placeholderText: qsTranslate("VotingPage", "Search by title")
+            text: Polls.searchText
+            onTextChanged: Polls.searchText = text
             anchors {
                 verticalCenter: parent.verticalCenter
                 right: parent.right
@@ -149,58 +207,36 @@ Rectangle {
 
         PollTabButton {
             id: activeTabButton
-            text: "Active"
-            current: true
+            objectName: "activeTabButton"
+            text: qsTranslate("VotingPage", "&Active").replace("&", "")
+            enabled: Polls.available
+            current: !Polls.completedShown
             anchors {
                 left: parent.left
                 top: parent.top
                 bottom: parent.bottom
             }
-            onClicked: {
-                current = true
-                completedTabButton.current = false
-//                participatedTabButton.current = false
-                //TODO: filter
-            }
+            onClicked: Polls.completedShown = false
         }
         PollTabButton {
             id: completedTabButton
-            text: "Completed"
-            current: false
+            objectName: "completedTabButton"
+            text: qsTranslate("VotingPage", "&Completed").replace("&", "")
+            enabled: Polls.available
+            current: Polls.completedShown
             anchors {
                 left: activeTabButton.right
                 top: parent.top
                 bottom: parent.bottom
             }
-            onClicked: {
-                current = true
-                activeTabButton.current = false
-//                participatedTabButton.current = false
-                //TODO: filter
-            }
+            onClicked: Polls.completedShown = true
         }
-        //Not in use
-//        PollTabButton {
-//            id: participatedTabButton
-//            text: "Participated"
-//            current: false
-//            anchors {
-//                left: completedTabButton.right
-//                top: parent.top
-//                bottom: parent.bottom
-//            }
-//            onClicked: {
-//                current = true
-//                completedTabButton.current = false
-//                activeTabButton.current = false
-//                //TODO: filter
-//            }
-//        }
-
-
         Button {
             id: refreshButton
-            text: "Refresh"
+            objectName: "refreshButton"
+            text: qsTranslate("VotingPage", "&Refresh").replace("&", "")
+            enabled: Polls.available && !Polls.busy
+            onClicked: Polls.refresh()
             icon.source: MMPTheme.isLightTheme ? "/icons/buttons/ic_btn_refresh_light.svg" : "/icons/buttons/ic_btn_refresh_dark.svg"
             anchors {
                 right: parent.right
@@ -210,25 +246,95 @@ Rectangle {
         }
         Button {
             id: createPollButton
-            text: "Create Poll"
+            objectName: "createPollButton"
+            text: qsTranslate("VotingPage", "Create &Poll").replace("&", "")
+            enabled: Polls.available
             icon.source: MMPTheme.isLightTheme ? "/icons/buttons/ic_btn_create_light.svg" : "/icons/buttons/ic_btn_create_dark.svg"
             anchors {
                 right: refreshButton.left
                 rightMargin: 10
                 verticalCenter: parent.verticalCenter
             }
-            onPressed: {
-                var component = Qt.createComponent("PollCreationWindow.qml")
-                var windowObj = component.createObject(window)
-                windowObj.show()
+            onClicked: window.openWindow("PollCreationWindow.qml", {})
+        }
+        Button {
+            id: sortButton
+            objectName: "sortButton"
+            text: qsTranslate("VotingPage", "Sort by...")
+            enabled: Polls.available
+            onClicked: sortMenu.open()
+            anchors {
+                right: createPollButton.left
+                rightMargin: 10
+                verticalCenter: parent.verticalCenter
+            }
+            // The column in use shows its direction. Chosen again, it turns
+            // the order round.
+            Menu {
+                id: sortMenu
+                objectName: "sortMenu"
+                y: sortButton.height + 1
+
+                palette.text: MMPTheme.textColor
+                palette.windowText: MMPTheme.textColor
+                palette.highlightedText: MMPTheme.textColor
+                palette.highlight: MMPTheme.ternaryBodyColor
+                background: Rectangle {
+                    implicitWidth: 220
+                    color: MMPTheme.headerColor
+                    border {
+                        color: MMPTheme.borderColor
+                        width: 1
+                    }
+                }
+
+                Instantiator {
+                    model: Polls.columnNames
+                    delegate: MenuItem {
+                        objectName: "sortItem" + index
+                        text: modelData
+                        icon.source: index !== Polls.sortColumn ? ""
+                            : Polls.sortAscending ? MMPTheme.themeSelect("qrc:/icons/generic/ic_arrow_up_light.svg", "qrc:/icons/generic/ic_arrow_up_dark.svg")
+                            : MMPTheme.themeSelect("qrc:/icons/generic/ic_arrow_down_light.svg", "qrc:/icons/generic/ic_arrow_down_dark.svg")
+                        onTriggered: Polls.chooseSort(index)
+                    }
+                    onObjectAdded: (index, object) => sortMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => sortMenu.removeItem(object)
+                }
             }
         }
     }
 
+    Column {
+        objectName: "noPolls"
+        visible: pollListView.count === 0
+        spacing: 5
+        width: pollListView.width
+        anchors.centerIn: pollListView
+        Image {
+            source: "qrc:/icons/generic/ic_no_result.svg"
+            sourceSize: Qt.size(50, 50)
+            anchors.horizontalCenter: parent.horizontalCenter
+        }
+        Text {
+            objectName: "noPollsText"
+            width: parent.width
+            text: !Polls.available ? qsTranslate("VotingPage", "Polls and voting are available once the wallet is synced.")
+                : Polls.searchText !== "" && (Polls.completedShown ? Polls.completedCount : Polls.activeCount) > 0
+                  ? qsTr("No poll matches the search.")
+                : qsTranslate("PollTab", "Press \"Refresh\" to update the list.") + "\n"
+                  + qsTranslate("PollTab", "This may take several minutes.")
+            color: MMPTheme.lightTextColor
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+        }
+    }
 
     ListView {
         id: pollListView
+        objectName: "pollList"
         clip: true
+        enabled: Polls.available
         spacing: 10
         ScrollIndicator.vertical: ScrollIndicator {
             parent: pollListView.parent
@@ -246,40 +352,20 @@ Rectangle {
             bottom: parent.bottom
             margins: 10
         }
-        //(new Date().toLocaleString(Qt.locale(), Locale.LongFormat))
-        model: ListModel {
-            id: pollModel
-            //Types:
-            // 0 Balance
-            // 1 Balance + Magnitude
-            ListElement {
-                title: "Give Zigzagoon everyone's GRC?"
-                expires:  1609823156
-                votes: 20
-                totalWeight: 1044009
-                bestAnswer: "This is a really really really really long best answer"
-                activeVoteWeight: 12874824
-                type: 1
-            }
-            ListElement {
-                title: "Happy New Year?"
-                expires:  1909823156
-                votes: 2213
-                totalWeight: 123984
-                bestAnswer: "Yes"
-                activeVoteWeight: 12874824
-                type: 0
-            }
-        }
+        model: Polls.completedShown ? Polls.completedPolls : Polls.activePolls
         delegate: Rectangle {
             width: parent ? parent.width : 0
-            height: 155
+            height: 200
             color: MMPTheme.bodyColor
             radius: 4
+            Accessible.role: Accessible.ListItem
+            Accessible.name: model.accessibleText
 
             Text {
                 id: titleLabel
+                objectName: "titleLabel"
                 text: model.title
+                textFormat: Text.PlainText
                 color: MMPTheme.textColor
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
@@ -288,8 +374,35 @@ Rectangle {
                     topMargin: 15
                     left: parent.left
                     leftMargin: 20
+                    right: markerRow.left
+                    rightMargin: 10
+                }
+            }
+            Row {
+                id: markerRow
+                spacing: 5
+                anchors {
                     right: parent.right
                     rightMargin: 20
+                    verticalCenter: titleLabel.verticalCenter
+                }
+                Pill {
+                    objectName: "stalePill"
+                    visible: model.isStale
+                    color: MMPTheme.cLightSlateGray
+                    text: qsTranslate("PollCard", "Stale")
+                }
+                Pill {
+                    objectName: "validatedPill"
+                    visible: model.isValidated
+                    color: MMPTheme.cDullLime
+                    text: qsTranslate("PollCard", "Validated")
+                }
+                Pill {
+                    objectName: "invalidPill"
+                    visible: model.isInvalid
+                    color: MMPTheme.cCarminePink
+                    text: qsTranslate("PollCard", "Invalid")
                 }
             }
             Text {
@@ -315,7 +428,7 @@ Rectangle {
             Text {
                 id: expirationDataLabel
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                text: (new Date(model.expires*1000).toLocaleString(Qt.locale(), "d MMM yyyy, hh:mm:ss"))
+                text: model.expirationText
                 anchors {
                     top: titleLabel.bottom
                     topMargin: 15
@@ -326,7 +439,9 @@ Rectangle {
             Text {
                 id: bestAnswerDataLabel
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                text: model.bestAnswer
+                objectName: "topAnswerLabel"
+                text: model.topAnswer
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 anchors {
                     top: expirationDataLabel.bottom
@@ -349,7 +464,7 @@ Rectangle {
             }
             Text {
                 id: activeVoteWeightDataLabel
-                text: model.activeVoteWeight
+                text: model.activeWeightText
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
                 anchors {
                     left: activeVoteWeightLabel.right
@@ -371,7 +486,7 @@ Rectangle {
             Text {
                 id: votesDataLabel
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                text: model.votes
+                text: model.votesText
                 anchors {
                     left: weightDataLabel.left
                     top: votesLabel.top
@@ -388,7 +503,7 @@ Rectangle {
             }
             Text {
                 id: weightDataLabel
-                text: model.totalWeight
+                text: model.totalWeightText
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
                 anchors {
                     top: weightLabel.top
@@ -399,6 +514,7 @@ Rectangle {
             Text {
                 id: percentActiveVoteWeightLabel
                 text: qsTr("% of AVW:")
+                visible: model.percentText !== ""
                 color: MMPTheme.textColor
                 anchors {
                     left: votesLabel.left
@@ -408,10 +524,45 @@ Rectangle {
             Text {
                 id: percentActiveVoteWeightDataLabel
                 color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                text: (model.totalWeight/model.activeVoteWeight*100).toFixed(2) + "%"
+                text: model.percentText
                 anchors {
                     top: percentActiveVoteWeightLabel.top
                     left: weightDataLabel.left
+                }
+            }
+
+            Grid {
+                id: ownVoteGrid
+                columns: 2
+                rowSpacing: 5
+                anchors {
+                    left: titleLabel.left
+                    top: activeVoteWeightLabel.bottom
+                    topMargin: 5
+                }
+                readonly property real firstWidth: votesLabel.x - titleLabel.x
+                readonly property real secondWidth: parent.width - votesLabel.x - 20
+                CardField {
+                    width: parent.firstWidth
+                    label: qsTranslate("PollCard", "Your Vote(s):")
+                    value: model.myVoteText
+                }
+                CardField {
+                    width: parent.secondWidth
+                    label: qsTranslate("PollCard", "Your Vote Weight(s):")
+                    value: model.myWeightText
+                }
+                CardField {
+                    width: parent.firstWidth
+                    label: model.typeText
+                    value: model.remainingText
+                    valueColor: model.isUrgent ? MMPTheme.cCarminePink : MMPTheme.translucent(MMPTheme.textColor, 0.7)
+                }
+                CardField {
+                    width: parent.secondWidth
+                    visible: model.myPercentText !== ""
+                    label: qsTranslate("PollCard", "Your % of AVW:")
+                    value: model.myPercentText
                 }
             }
 
@@ -419,7 +570,7 @@ Rectangle {
                 id: pollFooterRect
                 color: MMPTheme.ternaryBodyColor
                 anchors {
-                    top: activeVoteWeightLabel.bottom
+                    top: ownVoteGrid.bottom
                     topMargin: 15
                     left: parent.left
                     right: parent.right
@@ -443,6 +594,7 @@ Rectangle {
                     height: 20
                     width: balanceLabel.implicitWidth + 20
                     radius: 10
+                    visible: model.weighsBalance
                     anchors {
                         left: parent.left
                         verticalCenter: parent.verticalCenter
@@ -464,11 +616,11 @@ Rectangle {
                     height: 20
                     width: magnitudeLabel.implicitWidth + 20
                     radius: 10
-                    visible: model.type === 1
+                    visible: model.weighsMagnitude
                     anchors {
-                        left: balanceIndicatorCircle.right
+                        left: balanceIndicatorCircle.visible ? balanceIndicatorCircle.right : parent.left
                         verticalCenter: parent.verticalCenter
-                        leftMargin: 10
+                        leftMargin: balanceIndicatorCircle.visible ? 10 : 20
                     }
 
                     Text {
@@ -483,16 +635,10 @@ Rectangle {
 
                 Button {
                     id: detailsButton
+                    objectName: "detailsButton"
                     text: qsTr("Details")
                     icon.source: MMPTheme.isLightTheme ? "qrc:/icons/buttons/ic_btn_details_light.svg" : "qrc:/icons/buttons/ic_btn_details_dark.svg"
-                    onPressed: {
-                        var component = Qt.createComponent("PollDetailsWindow.qml")
-                        var windowObj = component.createObject(window)
-                        windowObj.title = model.title
-                        windowObj.endDate = model.expires
-                        windowObj.topAnswer = model.bestAnswer
-                        windowObj.show()
-                    }
+                    onClicked: window.openWindow("PollDetailsWindow.qml", { poll: Polls.snapshot(model.pollId) })
                     anchors {
                         right: parent.right
                         rightMargin: 10
@@ -501,15 +647,11 @@ Rectangle {
                 }
                 Button {
                     id: voteButton
+                    objectName: "voteButton"
                     text: qsTr("Vote")
                     icon.source: MMPTheme.isLightTheme ? "qrc:/icons/buttons/ic_btn_vote_light.svg" : "qrc:/icons/buttons/ic_btn_vote_dark.svg"
-                    visible: CurrentTime.currentTime < new Date(model.expires*1000)
-                    onPressed: {
-                        var component = Qt.createComponent("PollVoteWindow.qml")
-                        var windowObj = component.createObject(window)
-                        windowObj.show()
-                    }
-
+                    visible: model.canVote
+                    onClicked: window.openWindow("PollVoteWindow.qml", { poll: Polls.snapshot(model.pollId) })
                     anchors {
                         right: detailsButton.left
                         rightMargin: 10

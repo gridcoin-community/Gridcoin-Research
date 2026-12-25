@@ -15,9 +15,9 @@ Window {
     minimumHeight: 450
     flags: Qt.Dialog
 
+    property var poll: null     //The poll as Polls.snapshot() returns it
     property string moreInfoURL: "https://gridcoin.us"
     property bool multipleChoice: false
-    property alias pollTitle: pollTitleLabel.text
     Shortcut {
         sequences: [StandardKey.Close]
         onActivated: window.close()
@@ -41,7 +41,9 @@ Window {
             }
             Text {
                 id: pollTitleLabel
-                text: "Poll" //Placeholder
+                objectName: "pollTitleLabel"
+                text: window.poll ? window.poll.title : ""
+                textFormat: Text.PlainText
                 color: MMPTheme.textColor
                 font.weight: Font.DemiBold
                 font.pixelSize: 14
@@ -175,15 +177,8 @@ Window {
             id: submitVoteButton
             icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_vote_light.svg", "qrc:/icons/buttons/ic_btn_vote_dark.svg")
             text: qsTr("Vote")
-            enabled: {
-                //Loop through model and check if any answers are selected
-                for( var i = 0; i < answerModel.rowCount(); i++ ) {
-                    if (answerModel.get(i).checked) {
-                        return true
-                    }
-                }
-                return false
-            }
+            objectName: "submitVoteButton"
+            enabled: false //The answers above are samples
 
             onPressed: {
                 //TODO: Send vote and show confirmation

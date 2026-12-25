@@ -1,5 +1,7 @@
 /*
     A window showing detailed information about a poll such as the poll description and current votes
+    It shows the copy it is opened with, so a later read of the polls does not change it. Anyone can
+    write a poll, so its texts are plain text and its link opens only an address Polls has checked.
 */
 import QtQuick
 import QtQuick.Window
@@ -8,20 +10,13 @@ import MMPTheme 1.0
 
 Window {
     id: window
-    title: qsTr("Poll Details")
+    title: qsTranslate("PollResultDialog", "Poll Details")
     width: 700
     height: 600
     minimumWidth: 450
     minimumHeight: 250
     flags: Qt.Dialog
-    property alias title: titleLabel.text //TODO refactor this to a new name
-    property int startDate: 0
-    property int endDate: 100000
-    property string pollDescription: "Description"
-    property string moreInfoURL: "https://gridcoin.us"
-    property alias topAnswer: topAnswerDataLabel.text
-    property int topAnswerWeight: 21837217
-    property int totalWeight: 45837217
+    property var poll: ({ choices: [], fields: [] })     //As Polls.snapshot() returns it
 
     Shortcut {
         sequences: [StandardKey.Close]
@@ -44,78 +39,9 @@ Window {
                 right: parent.right
                 margins: 10
             }
-            Text {
-                id: titleLabel
-                color: MMPTheme.textColor
-                font.weight: Font.DemiBold
-                text: "Title"
-                font.pixelSize: 14
-                wrapMode: Text.WordWrap
-                anchors {
-                    top: dateRangeText.bottom
-                    topMargin: 10
-                    left: dateRangeText.left
-                    right: parent.right
-                    rightMargin: 10
-                }
-            }
-            Text {
-                id: dateRangeText
-                text: new Date(startDate*1000).toLocaleString(Qt.locale(), Locale.ShortFormat) + " → " + new Date(endDate*1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
-                color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                anchors {
-                    top: parent.top
-                    left: parent.left
-                    margins: 20
-                }
-            }
-            Text {
-                id: pollDescriptionLabel
-                text: pollDescription
-                color: MMPTheme.textColor
-                wrapMode: Text.WordWrap
-                anchors {
-                    top: titleLabel.bottom
-                    topMargin: 10
-                    left: titleLabel.left
-                    right: parent.right
-                    rightMargin: 10
-                }
-            }
-            ClickableLink {
-                id: moreInfoItem
-                urlString: "https://gridcoin.us"
-                anchors {
-                    top: pollDescriptionLabel.bottom
-                    topMargin: 10
-                    left: titleLabel.left
-                }
-            }
-
-            Text {
-                id: topAnswerLabel
-                text: qsTr("Top Answer:")
-                color: MMPTheme.textColor
-                anchors {
-                    left: titleLabel.left
-                    top: moreInfoItem.bottom
-                    topMargin: 10
-                }
-            }
-
-            Text {
-                id: topAnswerDataLabel
-                text: "Yes"
-                color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
-                anchors {
-                    top: topAnswerLabel.top
-                    left: topAnswerLabel.right
-                    leftMargin: 5
-                }
-            }
-
             ListView {
                 id: pollResultListView
+                objectName: "pollResultList"
                 clip: true
                 ScrollIndicator.vertical: ScrollIndicator {
                     parent: pollResultListView.parent
@@ -129,25 +55,97 @@ Window {
                 anchors {
                     left: parent.left
                     right: parent.right
-                    top: topAnswerLabel.bottom
+                    top: parent.top
                     bottom: parent.bottom
                     margins: 20
                 }
-                model: ListModel {
-                    id: answerModel
-                    ListElement {
-                        answerTitle: "Yes"
-                        voteWeight: 21837217
+                header: Column {
+                    width: pollResultListView.width
+                    spacing: 10
+                    bottomPadding: 20
+                    Text {
+                        text: window.poll.startText + " → " + window.poll.expirationText
+                        color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
                     }
-                    ListElement {
-                        answerTitle: "No"
-                        voteWeight: 183721
+                    Text {
+                        objectName: "titleLabel"
+                        width: parent.width
+                        text: window.poll.title
+                        textFormat: Text.PlainText
+                        color: MMPTheme.textColor
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 14
+                        wrapMode: Text.Wrap
                     }
-                    ListElement {
-                        answerTitle: "Abstain"
-                        voteWeight: 3624538
+                    Text {
+                        objectName: "questionLabel"
+                        width: parent.width
+                        visible: text !== ""
+                        text: window.poll.question
+                        textFormat: Text.PlainText
+                        color: MMPTheme.textColor
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        objectName: "linkLabel"
+                        width: parent.width
+                        text: window.poll.url
+                        textFormat: Text.PlainText
+                        color: linkArea.enabled ? MMPTheme.cHavelockBlue : MMPTheme.textColor
+                        wrapMode: Text.Wrap
+                        MouseArea {
+                            id: linkArea
+                            objectName: "linkArea"
+                            enabled: window.poll.urlTarget !== ""
+                            width: parent.contentWidth
+                            height: parent.contentHeight
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Qt.openUrlExternally(window.poll.urlTarget)
+                        }
+                    }
+                    Row {
+                        visible: window.poll.topAnswer !== ""
+                        spacing: 5
+                        Text {
+                            id: topAnswerLabel
+                            text: qsTranslate("PollDetails", "Top Answer:")
+                            color: MMPTheme.textColor
+                        }
+                        Text {
+                            objectName: "topAnswerLabel"
+                            width: pollResultListView.width - x
+                            text: window.poll.topAnswer
+                            textFormat: Text.PlainText
+                            color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    Text {
+                        visible: window.poll.fields.length > 0
+                        text: qsTranslate("PollDetails", "Additional Fields")
+                        color: MMPTheme.textColor
+                    }
+                    Repeater {
+                        model: window.poll.fields
+                        Text {
+                            objectName: "fieldLabel" + index
+                            width: pollResultListView.width
+                            text: modelData.name + ": " + modelData.value
+                            textFormat: Text.PlainText
+                            color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
+                footer: Text {
+                    objectName: "idLabel"
+                    width: pollResultListView.width
+                    text: qsTranslate("PollResultDialog", "Poll ID") + ": " + window.poll.id
+                    textFormat: Text.PlainText
+                    color: MMPTheme.translucent(MMPTheme.textColor, 0.5)
+                    wrapMode: Text.Wrap
+                }
+                model: window.poll.choices
                 delegate: Item {
                     id: resultDelegate
                     height: 80
@@ -165,7 +163,10 @@ Window {
                     }
                     Text {
                         id: answerLabel
-                        text: model.answerTitle
+                        objectName: "answerLabel"
+                        text: modelData.label
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
                         color: MMPTheme.textColor
                         anchors {
                             left: parent.left
@@ -177,14 +178,8 @@ Window {
 
                     ProgressBar {
                         id: voteProportionBar
-                        value: {
-                            var ratio = model.voteWeight / topAnswerWeight
-                            if (ratio < 0.005) {
-                                return 0.0
-                            } else {
-                                return ratio
-                            }
-                        }
+                        objectName: "answerBar"
+                        value: modelData.bar
 
                         anchors {
                             left: parent.left
@@ -244,7 +239,7 @@ Window {
                     }
                     Text {
                         id: weightDataLabel
-                        text: model.voteWeight
+                        text: modelData.weightText
                         color: MMPTheme.translucent(MMPTheme.textColor, 0.5)
                         anchors {
                             top: weightLabel.top
@@ -254,7 +249,8 @@ Window {
                     }
                     Text {
                         id: answerPercentLabel
-                        text: (model.voteWeight / totalWeight * 100).toFixed(2) + "%"
+                        objectName: "answerPercent"
+                        text: modelData.percentText
                         color: MMPTheme.translucent(MMPTheme.textColor, 0.5)
                         anchors {
                             top: weightLabel.top
@@ -263,9 +259,6 @@ Window {
                     }
                 }
             }
-
-
-
         }
     }
 }

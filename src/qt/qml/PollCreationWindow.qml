@@ -586,7 +586,9 @@ Window {
             }
             Button {
                 id: createPollButton
+                objectName: "createPollButton"
                 text: qsTr("Create Poll")
+                enabled: false //TODO: Create the poll
                 icon.source: MMPTheme.themeSelect("/icons/buttons/ic_btn_create_light.svg", "/icons/buttons/ic_btn_create_dark.svg")
                 KeyNavigation.tab: durationSpinbox
                 anchors {
