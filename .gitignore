@@ -96,6 +96,8 @@ flatpak-build/
 flatpak-repo/
 .flatpak-builder/
 *.flatpak
+# Written by contrib/devtools/flatpak-qml-manifest.py
+contrib/flatpak/us.gridcoin.GridcoinResearch.qml.yml
 
 # mypy cache (lint-python.sh writes here)
 test/.mypy_cache/
