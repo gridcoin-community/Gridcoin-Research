@@ -11,6 +11,9 @@ Rectangle {
     id: main
     color: MMPTheme.backgroundColor
 
+    // The user asks for a page that has no tab; the main window opens it.
+    signal pageRequested(string path)
+
     // Commits every row's field texts and its box, then asks to send: a field
     // edited without Return or a focus change has not reached the model yet.
     function sendAll() {
@@ -373,6 +376,42 @@ Rectangle {
                     id: advancedCoinControlButton
                     icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
                     text: qsTr("Advanced Coin Control")
+                }
+                Button {
+                    id: multisigButton
+                    objectName: "multisigButton"
+                    icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_open_menu_light.svg","qrc:/icons/buttons/ic_btn_open_menu_dark.svg")
+                    text: qsTr("Multisig")
+                    onClicked: multisigMenu.open()
+
+                    Menu {
+                        id: multisigMenu
+                        objectName: "multisigMenu"
+                        // Above the button, which is at the window's bottom.
+                        y: -height
+
+                        palette.text: MMPTheme.textColor
+                        palette.windowText: MMPTheme.textColor
+                        palette.buttonText: MMPTheme.textColor
+                        palette.brightText: MMPTheme.textColor
+                        palette.highlightedText: MMPTheme.textColor
+                        palette.highlight: MMPTheme.ternaryBodyColor
+
+                        background: Rectangle {
+                            implicitWidth: 220
+                            color: MMPTheme.headerColor
+                            border {
+                                color: MMPTheme.borderColor
+                                width: 1
+                            }
+                        }
+
+                        MenuItem {
+                            objectName: "multisignItem"
+                            text: qsTranslate("BitcoinGUI", "&Multisign (PSGT)...")
+                            onTriggered: main.pageRequested("MultisignView.qml")
+                        }
+                    }
                 }
 
                 Item {

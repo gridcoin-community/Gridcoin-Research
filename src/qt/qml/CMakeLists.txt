@@ -77,6 +77,7 @@ qt_add_qml_module(gridcoinqmlapp
         InfoPopup.qml
         MainWindow.qml
         MenuButton.qml
+        MultisignView.qml
         OnboardingButton.qml
         OnboardingPageIndicator.qml
         OnboardingWindow.qml

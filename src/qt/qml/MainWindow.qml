@@ -177,6 +177,15 @@ ApplicationWindow {
         }
     }
 
+    // An action of the Multisign page has ended. While its page is on show the
+    // page's status line says so; otherwise it is told here.
+    Connections {
+        target: PsgtWorkbench
+        function onActionFinished(title, text) {
+            if (window.currentPath !== "MultisignView.qml") walletPrompts.showResult(title, text)
+        }
+    }
+
     // A URI dropped on the window takes the path a received URI takes.
     DropArea {
         anchors.fill: parent
