@@ -488,6 +488,10 @@ bool ProcessPredatesListener(uint64_t process_created, uint64_t listener_created
 
 bool IsInstalledCoreImage(const std::string& listener_image, const std::string& self_image)
 {
+    const auto is_gui_in = [](const std::string& image, const std::string& dir) {
+        return image == dir + "\\gridcoinresearch.exe" || image == dir + "\\gridcoinresearch-qml.exe";
+    };
+
     const std::string listener = FoldWindowsPath(listener_image);
     const std::string self = FoldWindowsPath(self_image);
     if (listener.empty() || self.empty()) return false;
@@ -496,14 +500,14 @@ bool IsInstalledCoreImage(const std::string& listener_image, const std::string& 
     const size_t name_start = self.rfind('\\');
     if (name_start == std::string::npos) return false;
     const std::string dir = self.substr(0, name_start);
-    if (listener == dir + "\\gridcoinresearch.exe") return true;
+    if (is_gui_in(listener, dir)) return true;
 
     // The installer puts the daemon in daemon\ and the GUI in the directory above it.
     const size_t dir_name_start = dir.rfind('\\');
     if (dir_name_start == std::string::npos || dir.compare(dir_name_start + 1, std::string::npos, "daemon") != 0) {
         return false;
     }
-    return listener == dir.substr(0, dir_name_start) + "\\gridcoinresearch.exe";
+    return is_gui_in(listener, dir.substr(0, dir_name_start));
 }
 
 ListenerCheckResult DecideListenerOwner(const ListenerOwnerFacts& facts)

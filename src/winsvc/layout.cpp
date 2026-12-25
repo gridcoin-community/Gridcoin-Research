@@ -449,8 +449,8 @@ AclSpec StateFileSpec(const LayoutSids& sids)
 
 bool IsCoreImageName(const std::wstring& image)
 {
-    // Without regard to case, as Windows compares the names. Only ASCII is folded, as both names
-    // are ASCII.
+    // Without regard to case, as Windows compares the names. Only ASCII is folded, as the names are
+    // ASCII.
     const auto folded = [](std::wstring text) {
         for (wchar_t& c : text) {
             if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
@@ -458,7 +458,8 @@ bool IsCoreImageName(const std::wstring& image)
         return text;
     };
     const std::wstring name = folded(image);
-    return name == L"gridcoinresearch.exe" || name == L"gridcoinresearchd.exe";
+    return name == L"gridcoinresearch.exe" || name == L"gridcoinresearch-qml.exe" ||
+           name == L"gridcoinresearchd.exe";
 }
 
 std::optional<std::string> StateFileRefusal(const util::winacl::ObservedAcl& acl)

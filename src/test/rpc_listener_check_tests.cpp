@@ -547,6 +547,15 @@ BOOST_AUTO_TEST_CASE(installed_core_image_match)
     // The GUI beside the daemon in daemon\ too.
     BOOST_CHECK(IsInstalledCoreImage(R"(C:\Program Files\GridcoinResearch\daemon\gridcoinresearch.exe)", installed));
 
+    // The QML GUI in the places the other GUI has.
+    BOOST_CHECK(IsInstalledCoreImage(R"(C:\src\build\bin\gridcoinresearch-qml.exe)", build));
+    BOOST_CHECK(IsInstalledCoreImage(R"(C:\Program Files\GridcoinResearch\GridcoinResearch-QML.exe)", installed));
+    BOOST_CHECK(IsInstalledCoreImage("C:/Program Files/GridcoinResearch/daemon/gridcoinresearch-qml.exe", installed));
+    BOOST_CHECK(!IsInstalledCoreImage(R"(C:\Users\a\AppData\Local\Temp\gridcoinresearch-qml.exe)", installed));
+    BOOST_CHECK(!IsInstalledCoreImage(R"(C:\src\build\gridcoinresearch-qml.exe)", build));
+    BOOST_CHECK(!IsInstalledCoreImage(R"(C:\src\build\bin\gridcoinresearch-qml.exe.bak)", build));
+    BOOST_CHECK(!IsInstalledCoreImage(R"(C:\src\build\bin\xgridcoinresearch-qml.exe)", build));
+
     // Only the GUI one level up, and only from a directory named daemon.
     BOOST_CHECK(!IsInstalledCoreImage(R"(C:\Program Files\GridcoinResearch\gridcoinresearchd.exe)", installed));
     BOOST_CHECK(!IsInstalledCoreImage(R"(C:\src\build\gridcoinresearch.exe)", build));

@@ -483,8 +483,8 @@ listener. It sends the request only when that account is:
    line, the settings file, a file you own) it is ignored with a warning.
 
 On Windows the listener must also be the installed Gridcoin core: `gridcoinresearchd.exe` at the
-client's own path, or `gridcoinresearch.exe` beside it (or one directory up from the installer's
-`daemon\` directory).
+client's own path, or a GUI, `gridcoinresearch.exe` or `gridcoinresearch-qml.exe`, beside it (or one
+directory up from the installer's `daemon\` directory).
 
 Otherwise the client sends nothing and exits with an error such as:
 

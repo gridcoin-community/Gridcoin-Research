@@ -217,8 +217,8 @@ std::string StateFileText(const std::string& user_sid, const std::string& from, 
 //! down. StateFileRefusal accepts it.
 util::winacl::AclSpec StateFileSpec(const LayoutSids& sids);
 
-//! Whether \p image, a process's image name, is the core's: gridcoinresearch.exe (the GUI, which
-//! hosts a core) or gridcoinresearchd.exe, in any case.
+//! Whether \p image, a process's image name, is the core's: gridcoinresearch.exe or
+//! gridcoinresearch-qml.exe (the GUIs, which host a core) or gridcoinresearchd.exe, in any case.
 bool IsCoreImageName(const std::wstring& image);
 
 //! Why status does not show the state file whose owner and access list are \p acl, or nullopt. It

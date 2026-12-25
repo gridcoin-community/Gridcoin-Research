@@ -803,8 +803,8 @@ cd "C:\Program Files\GridcoinResearch\daemon"
   is none; and the inbound firewall rule for the daemon. The service reads its configuration file and cannot
   change it.
 - **`enable --user=alice`** moves alice's wallet into the service and starts it. alice's cores must be stopped: it
-  refuses while a `gridcoinresearch.exe` or `gridcoinresearchd.exe` of hers runs, or while her data directory is
-  locked. It disables her Core-Start task of the same network if she has one, copies her data directory (`--from=` for another one),
+  refuses while a `gridcoinresearch.exe`, `gridcoinresearch-qml.exe` or `gridcoinresearchd.exe` of hers runs, or
+  while her data directory is locked. It disables her Core-Start task of the same network if she has one, copies her data directory (`--from=` for another one),
   reads every copied file back, and then removes her copy. It refuses a `gridcoinresearch.conf` of hers (for testnet, the one in
   `testnet\` as well) with an `includeconf` line (move the included settings into the file first) or with a `datadir` line
   (her core may keep its wallet in that directory: remove the line, or give the directory with `--from=`). Her configuration file and `DB_CONFIG` are not carried
