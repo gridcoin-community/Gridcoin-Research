@@ -1,5 +1,7 @@
 /*
-    A setup window presented to new users guiding them with the new user experience.
+    The researcher wizard: a setup window that shows the page ResearcherSetup
+    is on. The pages only ask ResearcherSetup to go on or back; it decides.
+    WindowManager.qml creates the window and destroys it once it is closed.
 */
 import QtQuick
 import QtQuick.Window
@@ -8,9 +10,12 @@ import QtQuick.Controls
 import QtQuick.Shapes
 import MMPTheme 1.0
 import QtQml
+import Gridcoin.Qml
 
 Window {
     id: window
+    objectName: "onboardingWindow"
+    title: qsTranslate("ResearcherWizard", "Researcher Configuration")
     signal onboardingFinished
     property int chosenRole: soloRole
     //Chosen Role Enumeration
@@ -37,11 +42,51 @@ Window {
         onboardingFinished()
         window.close()
     }
+
+    // The view of ResearcherSetup's page.
+    function viewOf(page, saved) {
+        switch (page) {
+        case ResearcherSetup.ModePage: return participationView
+        case ResearcherSetup.ModeDetailPage: return modeDetailView
+        case ResearcherSetup.NoncruncherPage: return saved ? stakerCompleteView : stakerAlmostThereView
+        }
+        return participationView
+    }
+    readonly property Component currentView: viewOf(ResearcherSetup.page, ResearcherSetup.saved)
+    // Nothing to replace before the stack has its first view.
+    onCurrentViewChanged: if (stackView.depth > 0) stackView.replace(null, currentView)
+    Component.onCompleted: stackView.push(currentView, StackView.Immediate)
+
+    // A button text of the Widgets wizard without its mnemonic marker, as in
+    // WalletPromptDialog.qml.
+    function mnemonicFree(s) {
+        return s.replace(/\s*\(&([^&])\)/g, "").replace(/&(&?)/g, "$1")
+    }
+
+    Connections {
+        target: ResearcherSetup
+        // Asked for again while it fades out: the window stays.
+        function onOpenRequested() {
+            opacityAnimation.stop()
+            window.opacity = 1
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.Close, StandardKey.Cancel]
+        onActivated: window.close()
+    }
     Rectangle {
         id: background
         anchors.fill: parent
         border.color: "transparent"
         radius: 4
+        // Fading out: the wizard is done.
+        enabled: !opacityAnimation.running
+        // The window has no frame to move it by.
+        DragHandler {
+            target: null
+            onActiveChanged: if (active) window.startSystemMove()
+        }
         Shape {
             id: backgroundGradient
             anchors.fill: parent
@@ -61,11 +106,81 @@ Window {
         }
         StackView {
             id: stackView
-            initialItem: welcomeView
+            objectName: "wizardStack"
             anchors.fill: parent
+        }
+        OnboardingButton {
+            id: startOverButton
+            objectName: "wizardStartOver"
+            text: window.mnemonicFree(qsTranslate("ResearcherWizard", "&Start Over"))
+            visible: ResearcherSetup.page !== ResearcherSetup.ModePage
+            enabled: ResearcherSetup.canStartOver
+            onClicked: ResearcherSetup.startOver()
+            anchors {
+                top: parent.top
+                left: parent.left
+                margins: 12
+            }
+        }
+        Button {
+            id: closeButton
+            objectName: "wizardClose"
+            implicitWidth: 28
+            implicitHeight: 28
+            onClicked: window.close()
+            Accessible.name: qsTr("Close")
+            anchors {
+                top: parent.top
+                right: parent.right
+                margins: 12
+            }
+            background: Circle {
+                radius: 14
+                color: MMPTheme.translucent(MMPTheme.cWhite, closeButton.hovered ? 0.5 : 0)
+            }
+            contentItem: Image {
+                // The white one of the two: the window is purple in both themes.
+                source: "qrc:/icons/generic/ic_close_dark.svg"
+                sourceSize: Qt.size(16, 16)
+                fillMode: Image.Pad
+            }
+        }
+        // Above the row of buttons on every page.
+        BusyIndicator {
+            objectName: "wizardBusy"
+            width: 30
+            height: 30
+            running: ResearcherSetup.busy
+            anchors {
+                horizontalCenter: parent.horizontalCenter
+                bottom: parent.bottom
+                bottomMargin: 80
+            }
+        }
+        Text {
+            objectName: "wizardError"
+            text: ResearcherSetup.errorText
+            textFormat: Text.PlainText
+            visible: text !== ""
+            color: MMPTheme.cWhite
+            font.pixelSize: 13
+            font.weight: Font.Medium
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+                leftMargin: 40
+                rightMargin: 40
+                bottomMargin: 78
+            }
         }
     }
 
+    // The welcome view, the views for BOINC, the email and the pool, and the
+    // block loading view with the views only it leads to are not connected yet:
+    // nothing opens them.
     Component {
         id: welcomeView
         Item {
@@ -152,6 +267,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: participationView
         Item {
+            objectName: "modeView"
             Image {
                 id: logoImage
                 source: "qrc:/icons/logos/ic_logo_app_gradient_white.svg"
@@ -165,7 +281,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
             }
             Text {
                 id: participateText
-                text: qsTr("How would you like to participate?")
+                text: qsTranslate("ResearcherWizardModePage", "How would you like to participate?")
                 color: MMPTheme.cWhite
                 font.pixelSize: 24
                 font.weight: Font.Medium
@@ -188,7 +304,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 MouseArea {
                     id: soloMouseArea
-                    onPressed: soloRadioButton.checked=true
+                    onPressed: ResearcherSetup.chosenMode = ResearcherSetup.SoloChoice
+                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.SoloChoice)
+                    opacity: enabled ? 1 : 0.5
                     anchors.left: parent.left
                     height: 180
                     width: 180
@@ -214,6 +332,11 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 RadioButton {
                     id: soloRadioButton
+                    objectName: "soloChoice"
+                    checked: ResearcherSetup.chosenMode === ResearcherSetup.SoloChoice
+                    onToggled: if (checked) ResearcherSetup.chosenMode = ResearcherSetup.SoloChoice
+                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.SoloChoice)
+                    opacity: enabled ? 1 : 0.5
                     text: qsTr("Solo")
                     anchors {
                         top: soloMouseArea.bottom
@@ -229,7 +352,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 MouseArea {
                     id: poolMouseArea
-                    onPressed: poolRadioButton.checked=true
+                    onPressed: ResearcherSetup.chosenMode = ResearcherSetup.PoolChoice
+                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.PoolChoice)
+                    opacity: enabled ? 1 : 0.5
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: 180
                     width: 180
@@ -255,6 +380,11 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 RadioButton {
                     id: poolRadioButton
+                    objectName: "poolChoice"
+                    checked: ResearcherSetup.chosenMode === ResearcherSetup.PoolChoice
+                    onToggled: if (checked) ResearcherSetup.chosenMode = ResearcherSetup.PoolChoice
+                    enabled: ResearcherSetup.modeAvailable(ResearcherSetup.PoolChoice)
+                    opacity: enabled ? 1 : 0.5
                     text: qsTr("Pool")
                     anchors {
                         top: poolMouseArea.bottom
@@ -270,7 +400,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 MouseArea {
                     id: stakerMouseArea
-                    onPressed: stakerRadioButton.checked=true
+                    onPressed: ResearcherSetup.chosenMode = ResearcherSetup.NoncruncherChoice
                     anchors.right: parent.right
                     height: 180
                     width: 180
@@ -296,6 +426,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 RadioButton {
                     id: stakerRadioButton
+                    objectName: "stakerChoice"
+                    checked: ResearcherSetup.chosenMode === ResearcherSetup.NoncruncherChoice
+                    onToggled: if (checked) ResearcherSetup.chosenMode = ResearcherSetup.NoncruncherChoice
                     text: qsTr("Staker")
                     anchors {
                         top: stakerMouseArea.bottom
@@ -310,9 +443,39 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     }
                 }
             }
+            Text {
+                id: detailLink
+                text: qsTranslate("ResearcherWizardModePage", "Help me choose...")
+                color: MMPTheme.cWhite
+                font.pixelSize: 14
+                font.underline: true
+                MouseArea {
+                    objectName: "modeDetailLink"
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: ResearcherSetup.showModeDetail()
+                }
+                anchors {
+                    top: participationChoiceItem.bottom
+                    horizontalCenter: parent.horizontalCenter
+                    topMargin: 30
+                }
+            }
+            Text {
+                objectName: "wizardUnavailable"
+                text: ResearcherSetup.unavailableText
+                color: MMPTheme.cWhite
+                font.pixelSize: 13
+                opacity: 0.8
+                anchors {
+                    top: detailLink.bottom
+                    horizontalCenter: parent.horizontalCenter
+                    topMargin: 10
+                }
+            }
             Item {
                 id: buttonRow
-                height: backButton.implicitHeight
+                height: continueButton.implicitHeight
                 anchors {
                     bottom: parent.bottom
                     left: parent.left
@@ -320,14 +483,8 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     margins: 40
                     bottomMargin: 30
                 }
-                OnboardingButton {
-                    id: backButton
-                    text: qsTr("Back")
-                    onPressed: stackView.pop()
-                    anchors.left: parent.left
-                }
                 OnboardingPageIndicator {
-                    currentPage: 2
+                    currentPage: 1
                     anchors.centerIn: parent
                 }
 
@@ -336,21 +493,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     text: qsTr("Continue")
                     anchors.right: parent.right
                     focus: true
-                    enabled: soloRadioButton.checked || poolRadioButton.checked || stakerRadioButton.checked
-                    onPressed: {
-                        if (soloRadioButton.checked) {
-                            chosenRole = soloRole
-                            stackView.push(noBoincView)
-                        }
-                        if (poolRadioButton.checked) {
-                            chosenRole = poolRole
-                            stackView.push(noBoincView)
-                        }
-                        if (stakerRadioButton.checked) {
-                            chosenRole = stakerRole
-                            stackView.push(stakerAlmostThereView)
-                        }
-                    }
+                    objectName: "wizardContinue"
+                    enabled: ResearcherSetup.canContinue
+                    onClicked: ResearcherSetup.next()
                 }
             }
         }
@@ -703,6 +848,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: stakerAlmostThereView
         Item {
+            objectName: "stakerSavingView"
             Image {
                 id: plotImage
                 source: "qrc:/icons/onboarding/img_onboarding_non_cruncher.svg"
@@ -727,7 +873,8 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
             }
             Text {
                 id: finishText
-                text: qsTr("Click <b>Finish</b> to start syning your wallet")
+                text: qsTr("Saving your choice...")
+                visible: ResearcherSetup.busy
                 color: MMPTheme.cWhite
                 font.pixelSize: 14
                 opacity: 0.7
@@ -737,37 +884,11 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                     topMargin: 20
                 }
             }
-
-            Item {
-                id: buttonRow
-                height: backButton.implicitHeight
-                anchors {
-                    bottom: parent.bottom
-                    left: parent.left
-                    right: parent.right
-                    margins: 40
-                    bottomMargin: 30
-                }
-                OnboardingButton {
-                    id: backButton
-                    text: qsTr("Back")
-                    onPressed: stackView.pop()
-                    anchors.left: parent.left
-                }
-                OnboardingPageIndicator {
-                    currentPage: 3
-                    anchors.centerIn: parent
-                }
-
-                OnboardingButton {
-                    id: continueButton
-                    text: qsTr("Finish")
-                    anchors.right: parent.right
-                    focus: true
-                    onPressed: stackView.push(blockchainLoadingView)
-                }
-            }
         }
+    }
+    Component {
+        id: modeDetailView
+        WizardModeDetailPage { objectName: "modeDetailView" }
     }
     Component {
         id: blockchainLoadingView
@@ -1080,6 +1201,7 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
     Component {
         id: stakerCompleteView
         Item {
+            objectName: "stakerCompleteView"
             Image {
                 id: backgroundStarsImage
                 source: "qrc:/icons/onboarding/bg_onboarding_stars.svg"
@@ -1099,7 +1221,9 @@ Etiam convallis lectus magna, quis scelerisque augue dapibus sit amet. Lorem ips
                 }
                 Text {
                     id: subtitleText
-                    text: qsTr("You have successfully set up your wallet in staking mode")
+                    text: qsTranslate("ResearcherWizardNoncruncherPage", "You opted out of research rewards and will earn staking rewards only.")
+                          + "\n" + qsTranslate("ResearcherWizardNoncruncherPage", "Press \"Start Over\" if you want to switch modes.")
+                    horizontalAlignment: Text.AlignHCenter
                     color: MMPTheme.cWhite
                     font.pixelSize: 14
                     font.weight: Font.Medium
