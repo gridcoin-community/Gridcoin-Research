@@ -191,10 +191,25 @@ on show.
 | `completedShown`, `searchText` | properties, bool and string | The tab on show, and the text looked for in the titles. |
 | `busy`, `refresh()` | property, bool; invokable | The tab on show is being read; read it. |
 | `columnNames`, `sortColumn`, `sortAscending`, `chooseSort(column)` | properties; invokable | The sort of both lists, at first by expiration, ascending. A column chosen again turns the order round. |
-| `snapshot(id)` | invokable | The poll as plain values for a window, which later reads do not change; empty when no list holds it. `urlTarget` is the only address to open: it is empty unless the poll's own, with `http://` put before one without a web scheme, is a valid http or https address. |
+| `snapshot(id)` | invokable | The poll as plain values for a window, which later reads do not change; empty when no list holds it. `urlTarget` is the only address to open: it is empty unless the poll's own, with `http://` put before one without a web scheme, is a valid http or https address. `ballot` holds the answers in the poll's own order, by which `PollActions.vote` names them, and `multipleChoice` whether several can be picked; `choices` has the most weight first. |
+| `notice(title, text)` | signal | A notice to show the user, with the Widgets texts: a new poll, and once per run the active polls about to end that the wallet has not voted on, the stored `Settings.pollExpireNotification` hours before. The held polls are judged every 60 s, and the ones that read finds when it is delivered. Nothing while poll notifications are disabled; no poll counts as named then. |
 
 A property's change signal has its name, except `countsChanged` and `sortChanged`. Texts of a
 poll come from anyone: show them with `Text.PlainText`.
+
+`PollActions` (singleton): sends a vote for the vote window. One request at a time; the
+request lives here, not in the window, which the user can close at any time.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `requestId`, `unlockId` | properties, quint64 | The open request, and its id at `WalletOps`; 0 when there is none. |
+| `Outcome` | enum | `Sent`, `Aborted`, `Failed` or `Busy`. |
+| `vote(pollId, title, choices)` | invokable | Starts a vote for the answers at `choices`, places in the snapshot's `ballot`, and returns its id; `finished` comes later, never from inside the call. 0 while unattached, when `choices` is empty, or when one of them is below 0 or above 255. Asks `WalletOps` for the wallet, which may ask for the passphrase, and then sends the vote once. While polls are not available, at the call or once the wallet is granted, nothing is sent. Lane: serial (`VotingManager::submitVote`). |
+| `windowClosed(id)` | invokable | The user closed the window of the request `id`. Nothing is sent unless the send was under way already; its result is then told through `resultAfterClose`. Not to be called for a window that is only hidden. |
+| `finished(id, outcome, text, txid)` | signal | The request ended. `text` is the reason for `Failed` and `Busy`; `txid` is set for `Sent`. A connection lost during the send brings no signal, since the vote may have been sent; the request stays open until the detach. |
+| `resultAfterClose(title, text)` | signal | The result of a send whose window was closed. Plain text. |
+| `requestChanged` | signal | `requestId` or `unlockId` changed. |
 
 `AboutInfo` (singleton): the About window's version, copyright and version-information
 check.
@@ -452,6 +467,7 @@ previous seed. A value that `apply()` stored is its property's seed at once.
 | `proxyUse`, `proxyIp`, `proxyPort` | properties, bool, string, int | The proxy; the address and the port (1 to 65535) are checked on Apply only while `proxyUse` is staged true, and otherwise put back to the seed and not submitted. `proxyUse` reads as on only when the options model has it on and the core has a proxy, so a proxy an earlier version kept and the core was never given reads as off, with its address. Staging it on sends that address to the core on Apply; staging it on and off again drops the kept setting on Apply. Lane: none, but for the core's proxy, read with the seed (serial). |
 | `minimizeToTray`, `minimizeOnClose`, `confirmOnClose` | properties, bool | The window options pushed to `Shell`. Lane: none. |
 | `disableTrxNotifications`, `disablePollNotifications`, `displayAddresses`, `coinControlFeatures` | properties, bool | Lane: none. |
+| `pollExpireNotification` | property, string | How many hours before its end a poll is named in a notice, 0.25 to 168. Checked on Apply only while `disablePollNotifications` is staged false, and otherwise put back to the seed. Lane: none. |
 | `displayUnit` | property, int | A `displayUnits` value. Staging it formats `reserveBalance` again. Lane: none. |
 | `language` | property, string | A `languages` value; "" is the system default. Lane: none. |
 | `theme` | property, string | "dark" or "light", the stored stylesheet. Lane: none. |
@@ -696,6 +712,12 @@ seed's delivery and `sideStakes.refresh()` go through the same guard: the call r
 exception into QML. After any of these `saving` is true, so that the page starts no change, until `discard()`, a
 `leave()` with no request open, or the detach.
 
+`PollActions` uses it as well. The poll window it serves is a window of its own, which can cover the main one, so it has
+its own `UnlockDialog`. A dialog's `accepts` function says which requests it answers: the poll window's takes only its own
+request, and the main window's takes every one but `PollActions.unlockId`. When the user closes the poll window before the
+send, the request is cancelled; one whose lock state is still being read cannot be, so it is remembered, and cancelled when
+the gate asks for its passphrase or ended when the gate grants it.
+
 One answer blocks: `Security.confirmEncrypt(id, true)` returns only after the wallet's encryption call has returned
 (section 6). QML must call it directly from the handler of the input that confirms, never through `Qt.callLater`, a
 `Timer` or another queued hop: a quit already queued would run first, end the event loop, and the confirmed encryption
@@ -752,11 +774,12 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 `isCoreReady()` wait) is not reaped before `node` is destroyed on a throw between
 `makeNode()` and the guard. It was posted before `node` existed, so it cannot hold it.
 
-Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, and the `VotingManager&` that `VotingSummary` received at `attach()` from `ModelBundle::voting_manager`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
+Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, and the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
 The calls on the serial lane that stand in for a model method, or are one:
 
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
+- `VotingManager::submitVote`, called by `PollActions` in place of `VotingModel::sendVote`, once the gate has granted the wallet.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
 - `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
@@ -852,8 +875,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
-  the unlock dialog (`UnlockDialog.qml`), the voting page and its details window (`PollView.qml`
-  and `PollDetailsWindow.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`,
+  the unlock dialog (`UnlockDialog.qml`), the voting page and its details and vote windows
+  (`PollView.qml`, `PollDetailsWindow.qml` and `PollVoteWindow.qml`) and the new
+  `AddressMenu.qml`, `AddressPicker.qml`,
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
