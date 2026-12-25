@@ -47,8 +47,9 @@ integer literal.
 The status singletons below are owned by the provider, as `Shell` and `Splash` are, and are
 attached to the models by `QmlFrontEnd::attachModels` and detached by the matching detach
 hooks. Unattached, every invokable is safe and does nothing, or returns 0 or false, except that
-`DebugInfo.openDebugLog()` opens the log when a connection has told its path, and `Network`
-keeps the range and the count of visible windows. The
+`DebugInfo.openDebugLog()` opens the log when a connection has told its path, `Network`
+keeps the range and the count of visible windows, `Polls.chooseSort` still sorts, and
+`Polls.snapshot` still returns a poll that a list holds. The
 "Lane" of a name is where the read behind it runs (section 6): serial, pooled, or none (a
 model signal's argument, the model's cached state or the state the core pushes, read on the
 GUI thread). The state the core pushes (`GuiStateCache`, GUI thread only) is read on the GUI
@@ -177,6 +178,23 @@ Its roles are these twelve only, and none makes an address-book call.
 | `marker` | property, constant | As for `Shell`. |
 | `currentPollTitle` | property, string | `VotingManager::currentPollTitle()` with `VotingModel::getCurrentPollTitle`'s rule (cut to 80 characters, '_' shown as ' '), read while polls are available (`VotingModel::available`, read on the GUI thread): at attach, when they become available, on each new poll and every 60 s. While they are unavailable no read is posted. When they stop being available the title is emptied without a read; if a read is in flight then, it is emptied when that read is delivered, if they are still unavailable. Shown as plain text. Lane: serial. |
 | `currentPollTitleChanged` | signal | `currentPollTitle` changed. |
+
+`Polls` (singleton): the voting page's polls, and what the page keeps while another view is
+on show.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `available` | property, bool | `VotingModel::available`. While false nothing is read and both lists are empty. Lane: none. |
+| `activePolls`, `completedPolls` | models | One row per poll, with `PollCard`'s texts and markers as roles (`PollListModel::roleNames`); `accessibleText` is the Widgets table's row summary. A read is merged by poll id, without a reset. The active polls are read at attach, when polls become available, on a new poll or vote and every 60 s; the completed ones only by `refresh()`. A read that fails is logged and keeps the rows. Lane: pooled (`VotingManager::buildPollTable`). |
+| `activeCount`, `completedCount` | properties, int | The polls the last read found, whatever the search hides; -1 while the list has not been read. |
+| `completedShown`, `searchText` | properties, bool and string | The tab on show, and the text looked for in the titles. |
+| `busy`, `refresh()` | property, bool; invokable | The tab on show is being read; read it. |
+| `columnNames`, `sortColumn`, `sortAscending`, `chooseSort(column)` | properties; invokable | The sort of both lists, at first by expiration, ascending. A column chosen again turns the order round. |
+| `snapshot(id)` | invokable | The poll as plain values for a window, which later reads do not change; empty when no list holds it. `urlTarget` is the only address to open: it is empty unless the poll's own, with `http://` put before one without a web scheme, is a valid http or https address. |
+
+A property's change signal has its name, except `countsChanged` and `sortChanged`. Texts of a
+poll come from anyone: show them with `Text.PlainText`.
 
 `AboutInfo` (singleton): the About window's version, copyright and version-information
 check.
@@ -707,7 +725,8 @@ pooled lane (the global `QThreadPool`) runs calls whose results may arrive in an
 a core lock, so it is on neither the serial lane, where the status reads of that lane would wait behind
 it, nor the modal worker.
 `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate`, `Diagnostics.run()` runs
-`runDiagnostics`, and `ClientStatus` reads the scraper snapshot, on the pooled lane.
+`runDiagnostics`, `ClientStatus` reads the scraper snapshot, and `Polls` runs
+`buildPollTable`, which can take minutes, on the pooled lane.
 The RPC console's commands will run in the order they were
 typed, on an ordered lane, as the Widgets console runs them: a `walletpassphrase` must
 finish before the command typed after it starts. The pooled lane keeps no order, so the
@@ -742,7 +761,7 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
 - `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot and each of the two poll lists on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
 Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
 
@@ -833,7 +852,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
-  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`, `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
+  the unlock dialog (`UnlockDialog.qml`), the voting page and its details window (`PollView.qml`
+  and `PollDetailsWindow.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`,
+  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`), the debug window
@@ -867,8 +888,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   view's goes when another view is shown. The function returns the window, or null, with a
   warning in the GUI log, when the file cannot be opened. Once the user has closed the window it
   is destroyed; one that is only hidden is kept. A new window that a view opens goes the same
-  way; `ReceiveView.qml`, `FavoritesView.qml` and `PollView.qml` still create theirs
-  themselves.
+  way, as the voting page's three do.
 - A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
   URIs only once the main window exists.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
