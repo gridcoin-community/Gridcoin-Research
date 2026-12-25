@@ -186,7 +186,16 @@ void CoinSelectionModel::onCoinSourceLoadFailed(const QString& message)
 
 CoinSelectionModel::~CoinSelectionModel()
 {
-    m_source.unregisterView(m_view_id);
+    try {
+        m_source.unregisterView(m_view_id);
+    } catch (const std::exception& e) {
+        // The view went with the node when the connection was lost, and a
+        // destructor must not propagate. Log it, so that a failure for any
+        // other reason can still be seen.
+        GUILogPrint(GUILogCategory::VERBOSE, "CoinSelectionModel: unregisterView skipped: %s", e.what());
+    } catch (...) {
+        GUILogPrint(GUILogCategory::VERBOSE, "CoinSelectionModel: unregisterView skipped: non-standard exception");
+    }
 }
 
 // ---- id registry --------------------------------------------------------

@@ -34,12 +34,18 @@ private slots:
     void reportedIdResolvesToTheMovedRow();
 
     // The node connection is lost while the model reads: over a source that
-    // throws what a call across IPC throws then.
+    // throws what a call across IPC throws then. The two drain cases run the
+    // model under a WalletModel, whose event drain it calls around its reads.
     void lostConnectionInTheTimersReadIsKeptIn();
     void lostConnectionInAGroupReadIsKeptIn();
     void lostConnectionInASortOrModeSwitchKeepsTheRows();
     void lostConnectionInAResetEventKeepsTheRows();
     void anotherExceptionIsPassedOn();
+    void lostConnectionInTheDestructorIsKeptIn();
+    void lostConnectionInTheTimersGroupReadIsKeptIn();
+    void lostConnectionInTheDrainAfterASortOrModeSwitchIsKeptIn();
+    void lostConnectionInTheDrainBeforeARowReadIsKeptIn();
+    void nonStandardExceptionInTheDestructorIsKeptIn();
 };
 
 #endif // BITCOIN_QT_TEST_COINSELECTIONMODELTESTS_H

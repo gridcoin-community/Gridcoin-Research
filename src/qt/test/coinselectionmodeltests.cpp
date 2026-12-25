@@ -8,13 +8,16 @@
 #include "interfaces/wallet_coin_channel.h"
 #include "interfaces/wallet_coin_source.h"
 #include "qt/coinselectionmodel.h"
+#include "qt/optionsmodel.h"
 #include "qt/test/interfacefakes.h"
+#include "qt/walletmodel.h"
 
 #include <QMetaObject>
 #include <QSignalSpy>
 #include <QString>
 #include <QTimer>
 
+#include <cstddef>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -72,16 +75,29 @@ constexpr int kManyCoins = 1000;
 constexpr int kFarRow = 900;
 const char* const LOST = "IPC client method called after disconnect.";
 
-//! A synthetic source that throws m_error, while it is set, from the reads and,
-//! unless m_reads_only is set, from the changes of the view.
+//! A synthetic source that throws m_error, while it is set, from the reads,
+//! from unregisterView() and, unless m_reads_only is set, from the changes of
+//! the view. drainEvents() throws m_drain_error instead, while that is set.
 class LosableCoinSource : public qt_test::FakeCoinSource
 {
 public:
-    LosableCoinSource() : FakeCoinSource(kManyCoins, kGroups) {}
+    explicit LosableCoinSource(int groups = kGroups) : FakeCoinSource(kManyCoins, groups) {}
 
     std::string m_error;
+    std::string m_drain_error;
     bool m_reads_only{false};
+    //! unregisterView() throws something that is not a std::exception.
+    bool m_unregister_throws_int{false};
+    int m_unregistered{0};
+    int m_drains{0};
 
+    void unregisterView(int view_id) override
+    {
+        ++m_unregistered;
+        if (m_unregister_throws_int) throw 1;
+        check();
+        FakeCoinSource::unregisterView(view_id);
+    }
     void setViewMode(int view_id, GRC::CoinViewMode mode) override
     {
         if (!m_reads_only) check();
@@ -107,6 +123,12 @@ public:
         check();
         return FakeCoinSource::getGroupRows(view_id, group_address, first, count);
     }
+    std::vector<GRC::WalletCoinEvent> drainEvents(std::size_t max_batch) override
+    {
+        ++m_drains;
+        if (!m_drain_error.empty()) throw std::runtime_error(m_drain_error);
+        return FakeCoinSource::drainEvents(max_batch);
+    }
 
 private:
     void check() const
@@ -119,6 +141,20 @@ struct LosableFixture {
     LosableCoinSource source;
     interfaces::WalletCoinControl coin_control;
     CoinSelectionModel model{source, &coin_control, GRC::VIEW_COIN_CONTROL};
+};
+
+//! The model as the coin selection window has it: under a WalletModel, whose
+//! drainCoinEventQueue() it calls.
+struct WalletFixture {
+    qt_test::FakeNode node;
+    qt_test::FakeSideStakeManager sidestakes;
+    qt_test::UnencryptedFakeWallet wallet;
+    qt_test::FakeWalletTxSource tx_source;
+    LosableCoinSource source;
+    OptionsModel options{node, sidestakes};
+    WalletModel wallet_model{wallet, tx_source, source, &options};
+    interfaces::WalletCoinControl coin_control;
+    CoinSelectionModel model{&wallet_model, &coin_control, GRC::VIEW_COIN_CONTROL};
 };
 
 //! The text of the exception that leaves \p work, "" for none.
@@ -321,8 +357,8 @@ void CoinSelectionModelTests::lostConnectionInAResetEventKeepsTheRows()
     const std::vector<GRC::WalletCoinEvent> batch{
         {/*seqno=*/1, /*emit_time_us=*/0, GRC::CoinResetPayload{GRC::VIEW_COIN_CONTROL, /*epoch=*/0}}};
 
-    // The drain that delivers the events handles the exception, so it goes
-    // through; the model must not be left inside a reset.
+    // The exception goes through to the drain that delivers the events. The
+    // model must not be left inside a reset.
     f.source.m_error = LOST;
     QCOMPARE(Thrown([&] { f.model.applyCoinEventBatch(batch); }), QString::fromLatin1(LOST));
     QCOMPARE(begun.count(), 0);
@@ -342,4 +378,104 @@ void CoinSelectionModelTests::anotherExceptionIsPassedOn()
     QCOMPARE(Thrown([&] { f.model.fetchMore(f.model.index(kMidRow, 0)); }), error);
     QCOMPARE(Thrown([&] { f.model.sort(CoinSelectionModel::COLUMN_LABEL, Qt::AscendingOrder); }), error);
     QCOMPARE(Thrown([&] { f.model.setDisplayMode(GRC::CoinViewMode::Flat); }), error);
+    f.source.m_error.clear(); // the destructor has a case of its own
+}
+
+void CoinSelectionModelTests::lostConnectionInTheDestructorIsKeptIn()
+{
+    LosableCoinSource source;
+    interfaces::WalletCoinControl coin_control;
+    auto model = std::make_unique<CoinSelectionModel>(source, &coin_control, GRC::VIEW_COIN_CONTROL);
+
+    // An exception that leaves a destructor ends the process, so reaching the
+    // next line is the check.
+    source.m_error = LOST;
+    model.reset();
+    QCOMPARE(source.m_unregistered, 1);
+}
+
+void CoinSelectionModelTests::lostConnectionInTheTimersGroupReadIsKeptIn()
+{
+    // One group with every coin, more than the read that opens it takes.
+    LosableCoinSource source(/*groups=*/1);
+    interfaces::WalletCoinControl coin_control;
+    CoinSelectionModel model(source, &coin_control, GRC::VIEW_COIN_CONTROL);
+    const QModelIndex parent = model.index(0, 0);
+    model.fetchMore(parent);
+    QCOMPARE(model.rowCount(parent), kManyCoins);
+    QTimer* timer = model.findChild<QTimer*>();
+    QVERIFY(timer);
+    COutPoint outpoint;
+    const auto fetch = [&] {
+        model.onVisibleIndexes({model.index(kFarRow, 0, parent)});
+        timer->stop();
+        QMetaObject::invokeMethod(&model, "onFetchTimeout", Qt::DirectConnection);
+    };
+
+    source.m_error = LOST;
+    QCOMPARE(Thrown(fetch), QString());
+    QVERIFY(!timer->isActive());
+    QCOMPARE(model.rowCount(parent), kManyCoins);
+    QVERIFY(model.outpointAt(model.index(0, 0, parent), outpoint));
+    QVERIFY(!model.outpointAt(model.index(kFarRow, 0, parent), outpoint));
+
+    source.m_error.clear();
+    fetch();
+    QVERIFY(model.outpointAt(model.index(kFarRow, 0, parent), outpoint));
+}
+
+void CoinSelectionModelTests::lostConnectionInTheDrainAfterASortOrModeSwitchIsKeptIn()
+{
+    WalletFixture f;
+    QCOMPARE(f.model.rowCount(), kGroups);
+
+    f.source.m_drain_error = LOST;
+    f.source.m_drains = 0;
+    QCOMPARE(Thrown([&] { f.model.sort(CoinSelectionModel::COLUMN_LABEL, Qt::AscendingOrder); }), QString());
+    QCOMPARE(f.source.m_drains, 1);
+    QCOMPARE(f.model.rowCount(), kGroups);
+
+    // The read that came before the drain stands.
+    QCOMPARE(Thrown([&] { f.model.setDisplayMode(GRC::CoinViewMode::Flat); }), QString());
+    QCOMPARE(f.source.m_drains, 2);
+    QVERIFY(f.model.displayMode() == GRC::CoinViewMode::Flat);
+    QCOMPARE(f.model.rowCount(), kManyCoins);
+}
+
+void CoinSelectionModelTests::lostConnectionInTheDrainBeforeARowReadIsKeptIn()
+{
+    WalletFixture f;
+    f.model.setDisplayMode(GRC::CoinViewMode::Flat);
+    QCOMPARE(f.model.rowCount(), kManyCoins);
+    QTimer* timer = f.model.findChild<QTimer*>();
+    QVERIFY(timer);
+    COutPoint outpoint;
+    const auto fetch = [&] {
+        f.model.onVisibleIndexes({f.model.index(kFarRow, 0)});
+        timer->stop();
+        QMetaObject::invokeMethod(&f.model, "onFetchTimeout", Qt::DirectConnection);
+    };
+
+    f.source.m_drain_error = LOST;
+    f.source.m_drains = 0;
+    QCOMPARE(Thrown(fetch), QString());
+    QCOMPARE(f.source.m_drains, 1);
+    QVERIFY(!timer->isActive());
+    QVERIFY(!f.model.outpointAt(f.model.index(kFarRow, 0), outpoint));
+
+    f.source.m_drain_error.clear();
+    fetch();
+    QVERIFY(f.model.outpointAt(f.model.index(kFarRow, 0), outpoint));
+}
+
+void CoinSelectionModelTests::nonStandardExceptionInTheDestructorIsKeptIn()
+{
+    LosableCoinSource source;
+    interfaces::WalletCoinControl coin_control;
+    auto model = std::make_unique<CoinSelectionModel>(source, &coin_control, GRC::VIEW_COIN_CONTROL);
+
+    // As above, reaching the next line is the check.
+    source.m_unregister_throws_int = true;
+    model.reset();
+    QCOMPARE(source.m_unregistered, 1);
 }
