@@ -479,6 +479,25 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `finished(id, result, title, text)` | signal | The backup ended. The text is plain: what became of each file that was tried, or why the copy did not begin; it is empty when there is nothing to tell. After a failure or a cancel the files that follow are neither tried nor named. After a lost connection a backup finishes nothing: the front end's `on_disconnect` has it, and the log names the files that were saved. Any other exception from reading the core's paths, or while `WalletOps` asks for the passphrase, goes to `on_failure` in the same way. In both cases the backup stays open until detach. |
 | `formChanged`, `progressChanged` | signals | A matching property changed. |
 
+`PsgtPool` (singleton): the network's pool of PSGTs, as a list model, and the notice that one of them wants this wallet's
+signature. The pooled entries come first, then up to 20 of this wallet's that have left the pool, newest first. It has the
+rules and texts of the Widgets table `PSGTPoolTableModel`, and follows the pool for the whole session, whether anything
+shows it or not. No view shows the list yet. Lane: serial.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `active` | property, bool | Block v15 has activated and the node is in sync, as the core last pushed it. |
+| `bannerText` | property, string | Why the pool is not active; empty while it is. |
+| `statusText` | role, string | Who has yet to sign or, for an entry that has left, how it ended. |
+| `destination`, `amountText`, `address` | roles, string | Where the largest payment goes, how much in the display unit, and the multisig address. The destination comes from the network: show it as plain text. |
+| `signaturesText`, `ageText` | roles, string | The signatures present, needed and possible; the time since the entry arrived, as of the last read. |
+| `pooled` | role, bool | False for an entry that has left the pool. |
+| `signatureRequested(title, text)` | signal | An entry waits for this wallet's signature. Emitted once per spend, not for each co-signer's signature on it. The root shows it through `showNotice` (section 7). |
+
+One read of the pool runs at a time. It takes every change reported since the one before, asks for each new revision whether
+this wallet has to sign it, and then reads the entries once. A removal names only a revision, so an entry that was added and
+removed between two reads never reaches the list of finished ones. In rare cases the notice comes twice for one spend.
+
 ### `Shell` (singleton)
 
 | Name | Kind | Meaning |
@@ -847,7 +866,7 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 `isCoreReady()` wait) is not reaped before `node` is destroyed on a throw between
 `makeNode()` and the guard. It was posted before `node` existed, so it cannot hold it.
 
-Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, the `ResearcherContext&` that `PollActions` and `ResearcherSetup` received there from `ModelBundle::researcher_context`, and the `PSGTPoolContext&` that `PsgtWorkbench` received from `ModelBundle::psgt`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
+Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, the `ResearcherContext&` that `PollActions` and `ResearcherSetup` received there from `ModelBundle::researcher_context`, and the `PSGTPoolContext&` that `PsgtWorkbench` and `PsgtPool` received from `ModelBundle::psgt`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
 The calls on the serial lane that stand in for a model method, or are one:
 
@@ -932,6 +951,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
 - Under `QApplication`, `QCoreApplication::quit()` and a quit the platform posts close only
   top-level widgets: no quit closes a QML window, so the root's close handler sees only the
   closes of its own windows.
+
+Notices. The root's `showNotice(kind, title, text)` shows a notice outside the wallet's windows, through the tray icon;
+`kind` is `"information"`, `"warning"` or `"error"`, and both texts are plain and already translated. The root calls it for
+`PsgtPool.signatureRequested`. A desktop without a tray shows no notice.
 
 ## 8. The carried tree
 
