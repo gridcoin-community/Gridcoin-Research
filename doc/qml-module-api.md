@@ -116,28 +116,37 @@ the options model.
 | `actionNeeded` | property, bool | The overview's "Action Needed" label, as `OverviewPage::updateResearcherAlert` shows it. |
 | `summaryChanged` | signal | Any property changed. |
 
-`ResearcherSetup` (singleton): the researcher wizard's pages, choices and calls. Lane: serial for
-`next()` with staking only, none for the rest. Only the two mode pages and the staking-only page exist yet: a wizard
-that would start on another starts on the mode page, and solo and pool cannot be chosen.
+`ResearcherSetup` (singleton): the researcher wizard's pages, choices and calls. Lane: serial for `next()` on the
+email page, for staking only and on the project page, and for `refresh()`; pooled for the project rows those lead to;
+none for the rest. The beacon, summary and pool pages do not exist yet: a wizard that would start on one starts on the
+mode page, the pool cannot be chosen, and a solo setup ends after the project table.
 
 | Name | Kind | Meaning |
 |---|---|---|
 | `marker` | property, constant | As for `Shell`. |
 | `page` | property, enum `Page` | `ModePage`, `ModeDetailPage`, `EmailPage`, `ProjectsPage`, `BeaconPage`, `AuthPage`, `SummaryPage`, `NoncruncherPage`, `PoolPage`, `PoolSummaryPage` or `ProofPage`, the Widgets wizard's pages. |
+| `boincMissing` | property, bool | On the project page: the read after the save or the last `refresh()` found no BOINC folder and no eligible project, and the core is not in staking-only mode. The window shows its "BOINC installation required" page then. |
 | `saved` | property, bool | On the staking-only page: the core has the mode. |
 | `chosenMode` | property, read and write, enum `Choice` | `NoChoice`, `SoloChoice`, `PoolChoice` or `NoncruncherChoice`. Refused while `busy`, and for a mode that is not available. |
-| `modeAvailable(choice)` | method, returns bool | Whether the mode's pages exist: false for solo and the pool for now. |
-| `unavailableText` | property, constant, string | The sentence on the mode pages about the modes that cannot be chosen. |
+| `modeAvailable(choice)` | method, returns bool | Whether the mode's pages exist: false for the pool for now. |
+| `unavailableText` | property, constant, string | The sentence on the mode pages about the mode that cannot be chosen. |
+| `email` | property, read and write, string | The email typed. |
 | `canGoBack`, `canContinue`, `canStartOver` | properties, bool | Whether `back()`, `next()` and `startOver()` do anything; false while `busy`. |
-| `busy` | property, bool | The wizard saves a mode. |
+| `busy` | property, bool | A save, a reload or a state read of the wizard runs. |
+| `loadingProjects` | property, bool | The page waits for its project rows. |
 | `errorText` | property, string | Why the last step failed, or empty. Plain text. |
+| `eligible`, `cpid`, `boincPath` | properties | The researcher as last read or pushed; the CPID is masked as `ResearcherSummary.cpid` is. |
+| `projects` | property, constant, list model | `ProjectTableModel`'s columns, with its `stateIcon` role ("check", "warning", "cross" or empty) and the magnitude cells, and the CPID cells that are not empty, masked with `cpid`. |
 | `requestOpen()` | method | Opens the wizard from its start, or brings the open one to the front. Does nothing unattached or after a quit request. |
 | `close()` | method | The user closed the window; only the root calls it. A mode being saved is still saved, also when the wallet quits before the call has started (section 5). |
 | `back()`, `next()`, `startOver()`, `showModeDetail()` | methods | Move between the pages. |
+| `refresh()` | method | On the project page: the core reads the BOINC folder again. |
+| `sortProjects(column)` | method | Sorts the table, the other way round the second time. |
 | `openRequested()` | signal | The root shows or raises the window. |
 | `notInSync(title, text)` | signal | `requestOpen()` was refused because the wallet is out of sync; shown in the main window. |
+| `finished()` | signal | The setup is complete: the window closes itself. |
 | `resultAfterClose(title, text)` | signal | A save failed after its wizard was closed; shown in the main window, which the root brings up for it. |
-| `viewChanged()`, `changed()` | signals | `page` or `saved` changed; any other property changed. |
+| `viewChanged()`, `changed()` | signals | `page`, `boincMissing` or `saved` changed; any other property changed. |
 
 `RecentTransactions` (singleton): the overview's recent transaction list, a list model over
 the `VIEW_OVERVIEW` cursor.
@@ -779,8 +788,9 @@ pooled lane (the global `QThreadPool`) runs calls whose results may arrive in an
 a core lock, so it is on neither the serial lane, where the status reads of that lane would wait behind
 it, nor the modal worker.
 `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate`, `Diagnostics.run()` runs
-`runDiagnostics`, `ClientStatus` reads the scraper snapshot, and `Polls` runs
-`buildPollTable`, which can take minutes, on the pooled lane.
+`runDiagnostics`, `ClientStatus` reads the scraper snapshot, `ResearcherSetup`
+reads the project rows, which can be slow, and `Polls` runs `buildPollTable`, which
+can take minutes, on the pooled lane.
 The RPC console's commands will run in the order they were
 typed, on an ordered lane, as the Widgets console runs them: a `walletpassphrase` must
 finish before the command typed after it starts. The pooled lane keeps no order, so the
@@ -818,11 +828,11 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::submitPoll`, `estimatePollFee`, `getPollTypes` and `pollV3Enabled`, and `ResearcherContext::whitelistProjects`, `maxProjectNameLength` and `maxProjectUrlLength`, called by `PollActions` in place of the `VotingModel` methods that make these calls on the GUI thread.
 - `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot and each of the two poll lists on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()`, `PollActions.readPollForm()` and the fee read of `PollActions.createPoll()` are the exceptions: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot, the project rows and each of the two poll lists on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()`, `PollActions.readPollForm()` and the fee read of `PollActions.createPoll()` are the exceptions: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
-Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
+Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight. `ResearcherSetup.refresh()` does nothing while `busy`, and a wizard opened again after `close()` can post its `snapshot()` read while the closed one's is in flight.
 
-The researcher wizard. `ResearcherSetup` calls `ResearcherContext` itself, because `ResearcherModel`'s methods for the same calls block the GUI thread. `switchMode()` runs on the serial lane, and `busy` holds until its result is delivered. The page follows from the user's choice and that result, never from a push, which can be older than the call. The call takes `cs_main`, so the module's other serial calls wait behind it. After `close()` a delivery changes nothing the wizard shows; it still asks the core for a push, and a save that failed is reported by `resultAfterClose`.
+The researcher wizard. `ResearcherSetup` calls `ResearcherContext` itself, because `ResearcherModel`'s methods for the same calls, except `reload()`, block the GUI thread. `switchMode()`, `reload()` (for solo and Refresh; the core reloads by itself when the mode changes) and the `snapshot()` read after them are one job of the serial lane, and `busy` holds until that read is delivered: a push that arrives meanwhile can be older than the call. The next page follows from the user's choice and that read, never from a push. A `reload()` that throws is logged and the job goes on (`ResearcherModel` goes on too, but logs nothing), but for a lost connection, which is thrown on to the runner. The calls take `cs_main`, so the module's other serial calls wait behind them. After `close()` a delivery changes nothing the wizard shows; that of a save or a reload still asks the core for a push, and a save that failed is reported by `resultAfterClose`. The model shows a saved mode only with a later push. Until then a wizard opened again starts on the mode page, with the mode and the email of that save.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
@@ -914,7 +924,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   the unlock dialog (`UnlockDialog.qml`), the voting page and its details, vote and create windows
   (`PollView.qml`, `PollDetailsWindow.qml`, `PollVoteWindow.qml` and
   `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new
-  `WizardModeDetailPage.qml`, `AddressMenu.qml`, `AddressPicker.qml`,
+  `WizardModeDetailPage.qml`, `WizardProjectsPage.qml`, `WizardProjectTable.qml`, `AddressMenu.qml`, `AddressPicker.qml`,
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
