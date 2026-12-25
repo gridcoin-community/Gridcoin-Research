@@ -24,37 +24,58 @@
 namespace {
 
 //! Strip all whitespace (newlines/spaces from pasted text) so DecodeBase64 sees
-//! a clean base64 string.
+//! a clean base64 string. A character that has no byte would end the string
+//! there, so it becomes one that base64 refuses.
 std::string CleanBase64(const QString& in)
 {
     std::string out;
     out.reserve(in.size());
     for (const QChar& c : in)
     {
-        if (!c.isSpace())
-            out.push_back(c.toLatin1());
+        if (c.isSpace()) continue;
+        const char byte = c.toLatin1();
+        out.push_back(byte != 0 ? byte : '?');
     }
     return out;
 }
 
 } // namespace
 
-QString MultisignPSGTDialog::FormatAmount(int64_t nValue) const
+int MultisignPSGTDialog::displayUnit() const
 {
-    // Match the rest of the GUI: format in the wallet's selected display unit
-    // (GRC/mGRC/uBTC) with thin-space grouping, rather than core FormatMoney().
-    int unit = BitcoinUnits::BTC; // BTC == GRC display
+    // Match the rest of the GUI: the wallet's selected display unit
+    // (GRC/mGRC/uBTC).
     if (model && model->getOptionsModel())
-        unit = model->getOptionsModel()->getDisplayUnit();
+        return model->getOptionsModel()->getDisplayUnit();
 
-    return BitcoinUnits::formatWithUnit(unit, nValue);
+    return BitcoinUnits::BTC; // BTC == GRC display
+}
+
+bool MultisignPSGTDialog::DecodePSGTText(const QString& text, std::vector<unsigned char>& bytes)
+{
+    bool invalid = false;
+    bytes = DecodeBase64(CleanBase64(text).c_str(), &invalid);
+    return !invalid;
+}
+
+QString MultisignPSGTDialog::EncodePSGTText(const std::vector<unsigned char>& psgt_bytes)
+{
+    // Guard the empty case: an empty vector's data() may be nullptr, and
+    // EncodeBase64 does pointer arithmetic (pch + len) that is UB for a null
+    // pointer even when len == 0.
+    if (psgt_bytes.empty()) return QString();
+    return QString::fromStdString(EncodeBase64(psgt_bytes.data(), psgt_bytes.size()));
 }
 
 //! Build a human-readable description of a decoded PSGT (mirrors the data
 //! surfaced by the decodepsgt RPC, formatted for display) from the node-side
 //! value description.
-QString MultisignPSGTDialog::DescribePSGT(const interfaces::PSGTDescription& d) const
+QString MultisignPSGTDialog::DescribePSGT(const interfaces::PSGTDescription& d, int unit)
 {
+    // Thin-space grouping as in the rest of the GUI, rather than core
+    // FormatMoney().
+    const auto format_amount = [unit](CAmount amount) { return BitcoinUnits::formatWithUnit(unit, amount); };
+
     QString out;
 
     out += tr("Transaction id: %1\n").arg(QString::fromStdString(d.txid));
@@ -77,7 +98,7 @@ QString MultisignPSGTDialog::DescribePSGT(const interfaces::PSGTDescription& d) 
         {
             switch (in.amount_state)
             {
-            case interfaces::PSGTInputAmountState::HAVE:       amount = FormatAmount(in.amount);   break;
+            case interfaces::PSGTInputAmountState::HAVE:       amount = format_amount(in.amount);   break;
             case interfaces::PSGTInputAmountState::MISMATCH:   amount = tr("(prev tx mismatch)");  break;
             case interfaces::PSGTInputAmountState::NOT_LOADED: amount = tr("(prev tx not loaded)"); break;
             }
@@ -139,7 +160,7 @@ QString MultisignPSGTDialog::DescribePSGT(const interfaces::PSGTDescription& d) 
                 dest = QString("%1-of-%2 [%3]").arg(o.n_required).arg(o.destinations.size()).arg(dest);
         }
 
-        out += QString("  [%1] %2   %3\n").arg(i).arg(dest).arg(FormatAmount(o.amount));
+        out += QString("  [%1] %2   %3\n").arg(i).arg(dest).arg(format_amount(o.amount));
     }
 
     out += tr("\nSigned inputs: %1/%2   Complete: %3\n")
@@ -194,16 +215,15 @@ bool MultisignPSGTDialog::syncWorkingFromInput()
         return false;
     }
 
-    std::string b64 = CleanBase64(ui->psgtInEdit->toPlainText());
-    if (b64.empty())
+    const QString text = ui->psgtInEdit->toPlainText();
+    if (text.trimmed().isEmpty())
     {
         setStatus(tr("Paste a base64 PSGT first."), true);
         return false;
     }
 
-    bool invalid = false;
-    const std::vector<unsigned char> bytes = DecodeBase64(b64.c_str(), &invalid);
-    if (invalid)
+    std::vector<unsigned char> bytes;
+    if (!DecodePSGTText(text, bytes))
     {
         setStatus(tr("Could not decode PSGT: %1").arg(tr("invalid base64")), true);
         return false;
@@ -226,12 +246,7 @@ void MultisignPSGTDialog::setWorking(const std::vector<unsigned char>& psgt_byte
 {
     m_working = psgt_bytes;
 
-    // Guard the empty case: an empty vector's data() may be nullptr, and
-    // EncodeBase64 does pointer arithmetic (pch + len) that is UB for a null
-    // pointer even when len == 0.
-    const QString b64 = m_working.empty()
-        ? QString()
-        : QString::fromStdString(EncodeBase64(m_working.data(), m_working.size()));
+    const QString b64 = EncodePSGTText(m_working);
 
     // The input box stays the working PSGT so it can be re-signed/combined/finalized;
     // the result box mirrors it for copy-out. The decoded view is refreshed
@@ -247,7 +262,7 @@ bool MultisignPSGTDialog::walletHasSignature() const
 
 void MultisignPSGTDialog::renderDecoded(const interfaces::PSGTDescription& description)
 {
-    QString text = DescribePSGT(description);
+    QString text = DescribePSGT(description, displayUnit());
 
     if (m_psgt_context)
     {
@@ -327,17 +342,15 @@ void MultisignPSGTDialog::on_combineButton_clicked()
     psgts.push_back(m_working);
 
     // Plain split (no Qt::SkipEmptyParts, which is Qt >= 5.14 only): the loop
-    // below skips empty/whitespace-only lines after CleanBase64.
+    // below skips empty and whitespace-only lines.
     const QStringList lines = ui->combineInEdit->toPlainText().split('\n');
     for (const QString& line : lines)
     {
-        std::string b64 = CleanBase64(line);
-        if (b64.empty())
+        if (line.trimmed().isEmpty())
             continue;
 
-        bool invalid = false;
-        std::vector<unsigned char> bytes = DecodeBase64(b64.c_str(), &invalid);
-        if (invalid)
+        std::vector<unsigned char> bytes;
+        if (!DecodePSGTText(line, bytes))
         {
             setStatus(tr("Could not decode a co-signer PSGT: %1").arg(tr("invalid base64")), true);
             return;
