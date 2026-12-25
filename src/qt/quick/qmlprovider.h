@@ -14,6 +14,7 @@ class Clipboard;
 class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
+class PsgtWorkbench;
 class PollsAdapter;
 class PollSubmitter;
 class NetworkAdapter;
@@ -69,6 +70,7 @@ public:
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
     SecurityAdapter& security();
+    PsgtWorkbench& psgtWorkbench();
     ResearcherSetup& researcherSetup();
     WalletBackup& walletBackup();
     NetworkAdapter& network();
@@ -96,6 +98,7 @@ private:
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;
     std::unique_ptr<SecurityAdapter> m_security;
+    std::unique_ptr<PsgtWorkbench> m_psgt_workbench;
     std::unique_ptr<ResearcherSetup> m_researcher_setup;
     std::unique_ptr<WalletBackup> m_wallet_backup;
     std::unique_ptr<NetworkAdapter> m_network;

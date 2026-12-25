@@ -8,6 +8,7 @@
 #include <qt/quick/addressbookadapter.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
+#include <qt/quick/psgtworkbench.h>
 #include <qt/quick/pollsadapter.h>
 #include <qt/quick/pollsubmitter.h>
 #include <qt/quick/debuginfo.h>
@@ -63,6 +64,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
     m_researcher_setup = std::make_unique<ResearcherSetup>(m_marker, *m_shell);
+    m_psgt_workbench = std::make_unique<PsgtWorkbench>(m_marker, *m_wallet_ops, *m_clipboard);
     m_network = std::make_unique<NetworkAdapter>(m_marker);
     m_debug_info = std::make_unique<DebugInfo>(m_marker, *m_shell);
     m_diagnostics = std::make_unique<Diagnostics>(m_marker);
@@ -168,6 +170,11 @@ SettingsAdapter& QmlProvider::settings()
 SecurityAdapter& QmlProvider::security()
 {
     return *m_security;
+}
+
+PsgtWorkbench& QmlProvider::psgtWorkbench()
+{
+    return *m_psgt_workbench;
 }
 
 ResearcherSetup& QmlProvider::researcherSetup()

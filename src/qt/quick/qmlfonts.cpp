@@ -5,12 +5,14 @@
 #include <qt/quick/qmlfonts.h>
 
 #include <qt/guilog.h>
+#include <qt/guiutil.h>
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QtGlobal>
 
 namespace {
@@ -57,8 +59,11 @@ int LoadQmlFonts()
 FontsAdapter::FontsAdapter(QObject* parent)
     : QObject(parent),
       m_ui_family(ChooseUiFontFamily(APPLE_PLATFORM,
-                                     QFontDatabase::systemFont(QFontDatabase::GeneralFont).family()))
+                                     QFontDatabase::systemFont(QFontDatabase::GeneralFont).family())),
+      m_fixed_family(QFontInfo(GUIUtil::bitcoinAddressFont()).family())
 {
 }
 
 QString FontsAdapter::uiFamily() const { return m_ui_family; }
+
+QString FontsAdapter::fixedFamily() const { return m_fixed_family; }

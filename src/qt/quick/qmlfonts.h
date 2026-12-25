@@ -30,6 +30,7 @@ int LoadQmlFonts();
 
 //! The Fonts singleton of Gridcoin.Qml. uiFamily is ChooseUiFontFamily() for
 //! the platform this build targets, with QFontDatabase's general system font.
+//! fixedFamily is the family that GUIUtil::bitcoinAddressFont() gives here.
 //! A constant with no state of its own, so each engine creates its own.
 class FontsAdapter : public QObject
 {
@@ -37,13 +38,16 @@ class FontsAdapter : public QObject
     QML_NAMED_ELEMENT(Fonts)
     QML_SINGLETON
     Q_PROPERTY(QString uiFamily READ uiFamily CONSTANT)
+    Q_PROPERTY(QString fixedFamily READ fixedFamily CONSTANT)
 
 public:
     explicit FontsAdapter(QObject* parent = nullptr);
     QString uiFamily() const;
+    QString fixedFamily() const;
 
 private:
     QString m_ui_family;
+    QString m_fixed_family;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLFONTS_H
