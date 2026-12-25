@@ -18,6 +18,7 @@ class PollsAdapter;
 class PollSubmitter;
 class NetworkAdapter;
 class RecentTransactions;
+class ResearcherSetup;
 class ResearcherSummary;
 class SecurityAdapter;
 class SendAdapter;
@@ -68,6 +69,7 @@ public:
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
     SecurityAdapter& security();
+    ResearcherSetup& researcherSetup();
     WalletBackup& walletBackup();
     NetworkAdapter& network();
     DebugInfo& debugInfo();
@@ -94,6 +96,7 @@ private:
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;
     std::unique_ptr<SecurityAdapter> m_security;
+    std::unique_ptr<ResearcherSetup> m_researcher_setup;
     std::unique_ptr<WalletBackup> m_wallet_backup;
     std::unique_ptr<NetworkAdapter> m_network;
     std::unique_ptr<DebugInfo> m_debug_info;

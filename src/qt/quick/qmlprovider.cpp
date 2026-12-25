@@ -14,6 +14,7 @@
 #include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/recenttransactions.h>
+#include <qt/quick/researchersetup.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/securityadapter.h>
 #include <qt/quick/sendadapter.h>
@@ -61,6 +62,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
+    m_researcher_setup = std::make_unique<ResearcherSetup>(m_marker, *m_shell);
     m_network = std::make_unique<NetworkAdapter>(m_marker);
     m_debug_info = std::make_unique<DebugInfo>(m_marker, *m_shell);
     m_diagnostics = std::make_unique<Diagnostics>(m_marker);
@@ -166,6 +168,11 @@ SettingsAdapter& QmlProvider::settings()
 SecurityAdapter& QmlProvider::security()
 {
     return *m_security;
+}
+
+ResearcherSetup& QmlProvider::researcherSetup()
+{
+    return *m_researcher_setup;
 }
 
 NetworkAdapter& QmlProvider::network()

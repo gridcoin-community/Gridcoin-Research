@@ -17,6 +17,7 @@
 #include <qt/quick/pollsubmitter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
+#include <qt/quick/researchersetup.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/securityadapter.h>
 #include <qt/quick/sendadapter.h>
@@ -207,6 +208,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
     m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
                                   m_callbacks.is_disconnect);
+    m_provider->researcherSetup().attach(models.researcher, models.researcher_context, *m_runner);
     // Flatpak puts that file into every sandbox it makes.
     m_provider->walletBackup().attach(models.client.node(), models.wallet_interface, *m_runner,
                                       m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
@@ -353,6 +355,7 @@ void QmlFrontEnd::detachResearcher()
 {
     m_researcher = nullptr;
     m_provider->researcherSummary().detach();
+    m_provider->researcherSetup().detach();
 }
 
 void QmlFrontEnd::detachVoting()

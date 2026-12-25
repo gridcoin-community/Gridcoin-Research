@@ -199,6 +199,9 @@ signals:
 public slots:
     //! Reload the core's researcher state (a user action), off the GUI thread.
     void reload();
+    //! Ask the core for a push now rather than at its own cadence. For a caller
+    //! that changed the researcher state without going through this model.
+    void requestUpdate();
     bool switchToSolo(const QString& email);
     bool switchToPool();
     bool switchToNoncruncher();
