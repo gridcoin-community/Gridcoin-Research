@@ -70,6 +70,34 @@ public:
         bool in_pool = true; //!< false for a history (recently-completed) row.
     };
 
+    //! The entries of this wallet that have left the pool, newest first. Keeps
+    //! one row per image, and at most MAX_ROWS.
+    class History
+    {
+    public:
+        static constexpr int MAX_ROWS = 20;
+
+        //! Adds \p row, which left the pool for \p reason (a PSGTRemovalReason
+        //! as the PSGTPoolChanged signal carries it), as a row that is no longer
+        //! pooled. Ignores a row this wallet has no part in.
+        void Add(const Row& row, int reason);
+        const QList<Row>& Rows() const { return m_rows; }
+
+    private:
+        QList<Row> m_rows;
+    };
+
+    // The rules and texts of a row, shared with the QML front end. They read
+    // only their arguments.
+
+    //! The display row of a pool entry.
+    static Row MapRow(const interfaces::PSGTPoolRow& src);
+    static QString StatusText(RowStatus status);
+    static QString SignaturesText(const Row& row);
+    //! The age at \p now of a row received at \p time_received, both in seconds
+    //! since the epoch.
+    static QString AgeText(qint64 time_received, qint64 now);
+
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -94,11 +122,9 @@ private:
     WalletModel* m_wallet_model;
     QList<Row> m_rows;
 
-    //! Recently-completed/removed rows this wallet cared about, newest first,
-    //! bounded. Merged after the live pool rows in refresh().
-    QList<Row> m_history;
-
-    Row MapRow(const interfaces::PSGTPoolRow& src) const;
+    //! Recently-completed/removed rows this wallet cared about. Merged after the
+    //! live pool rows in refresh().
+    History m_history;
 };
 
 #endif // BITCOIN_QT_PSGTPOOLTABLEMODEL_H
