@@ -2205,3 +2205,42 @@ void QmlSettingsAdapterTests::cleanupTestCase()
 {
     QCOMPARE(qml_test::g_live_harnesses, 0);
 }
+
+void QmlSettingsAdapterTests::hoursSetting()
+{
+    qml_test::ModelHarness harness;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    SettingsAdapter& settings = fe.provider().settings();
+    QVERIFY2(SeedAfter(settings, 0), "the first seed was not delivered");
+    QCOMPARE(settings.pollExpireNotification(), QStringLiteral("8"));
+
+    for (const char* refused : {"0.24", "168.1", "abc", "nan", ""}) {
+        settings.setPollExpireNotification(QString::fromLatin1(refused));
+        QVERIFY2(!settings.apply(), refused);
+        QCOMPARE(settings.lastError(), QStringLiteral("The supplied time for notification before poll expires must be "
+                                                      "between 0.25 and 168 hours."));
+        QCOMPARE(harness.options.getPollExpireNotification(), 8.0);
+    }
+    for (const char* accepted : {"0.25", "168"}) {
+        const QString text = QString::fromLatin1(accepted);
+        settings.setPollExpireNotification(text);
+        const int before = settings.seedGeneration();
+        QVERIFY2(Save(settings), accepted);
+        QVERIFY2(SeedAfter(settings, before), "apply() posted no seed");
+        QCOMPARE(harness.options.getPollExpireNotification(), text.toDouble());
+        QCOMPARE(settings.pollExpireNotification(), text);
+        QVERIFY(!settings.dirty());
+    }
+
+    // The field is hidden while poll notifications are disabled, so what was
+    // typed there neither stops the Save nor is stored.
+    settings.setPollExpireNotification(QStringLiteral("abc"));
+    settings.setDisablePollNotifications(true);
+    QVERIFY(Save(settings));
+    QVERIFY(harness.options.getDisablePollNotifications());
+    QCOMPARE(harness.options.getPollExpireNotification(), 168.0);
+    QCOMPARE(settings.pollExpireNotification(), QStringLiteral("168"));
+}

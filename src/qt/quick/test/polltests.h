@@ -8,8 +8,8 @@
 #include <QObject>
 #include <QTest>
 
-//! PollsAdapter and PollListModel over a real VotingModel, a fake
-//! VotingManager and the test's own call runner.
+//! PollsAdapter, PollListModel and PollSubmitter over a real VotingModel, a
+//! fake VotingManager and the test's own call runner.
 class QmlPollTests : public QObject
 {
     Q_OBJECT
@@ -32,6 +32,13 @@ private Q_SLOTS:
     void lostConnection();
     void readFailureKeepsList();
     void rowText();
+    void voteAsksFirst();
+    void voteOutcomes();
+    void lockedAgain();
+    void syncLostBeforeSubmit();
+    void lostDuringSend();
+    void detachedMidway();
+    void notices();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_POLLTESTS_H

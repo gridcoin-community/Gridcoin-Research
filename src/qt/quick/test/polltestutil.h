@@ -9,7 +9,9 @@
 
 #include <amount.h>
 #include <interfaces/voting.h>
+#include <qt/guiipcworker.h>
 #include <qt/quick/polllistmodel.h>
+#include <qt/quick/qmlcallrunner.h>
 
 #include <QAbstractItemModel>
 #include <QString>
@@ -19,6 +21,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace poll_test {
@@ -79,6 +82,23 @@ inline void Settle()
         QThreadPool::globalInstance()->waitForDone();
         qml_test::PumpFor(std::chrono::milliseconds(10));
     }
+}
+
+//! Runs what the modal worker and the serial lane were given to its delivery,
+//! and what those deliveries ask of them in turn: a passphrase check, the call
+//! it allows, and one that follows its result. False when the lane takes no
+//! call or does not end. Neither may be held.
+inline bool SettleCalls(GuiIpcWorker& worker, QmlCallRunner& runner)
+{
+    for (int i = 0; i < 3; ++i) {
+        worker.Drain();
+        const auto done = std::make_shared<bool>(false);
+        if (!runner.postSerial([] {}, [done] { *done = true; })) return false;
+        if (!qml_test::PumpUntil([&done] { return *done; }, qml_test::WAIT_BOUND)) return false;
+    }
+    // What the last delivery queued.
+    qml_test::PumpFor(std::chrono::milliseconds(30));
+    return true;
 }
 
 } // namespace poll_test

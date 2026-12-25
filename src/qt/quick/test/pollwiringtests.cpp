@@ -11,11 +11,17 @@
 #include "settingsadaptertests.h"
 
 #include <interfaces/voting.h>
+#include <interfaces/wallet.h>
+#include <qt/guiipcworker.h>
 #include <qt/guiutil.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/clipboard.h>
 #include <qt/quick/pollsadapter.h>
+#include <qt/quick/pollsubmitter.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/walletopgate.h>
+#include <qt/test/modelfakes.h>
 #include <util/string.h>
 
 #include <QColor>
@@ -26,6 +32,7 @@
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QList>
+#include <QMetaMethod>
 #include <QMetaObject>
 #include <QPointer>
 #include <QQmlContext>
@@ -34,6 +41,7 @@
 #include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -43,6 +51,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -79,6 +89,12 @@ QString Text(QQuickItem* root, const char* name)
 {
     QQuickItem* item = Item(root, QString::fromLatin1(name));
     return item ? item->property("text").toString() : QStringLiteral("<missing>");
+}
+
+//! The signal `signature` of a QML object, whose C++ type a test cannot name.
+QMetaMethod SignalOf(const QObject* object, const char* signature)
+{
+    return object->metaObject()->method(object->metaObject()->indexOfSignal(signature));
 }
 
 //! Every text at and below `item`.
@@ -129,6 +145,7 @@ struct PollRoot
     PollRoot() { qApp->setQuitOnLastWindowClosed(false); }
     ~PollRoot()
     {
+        latch.open = true;
         fe.detachModels();
         QThreadPool::globalInstance()->waitForDone();
         qApp->setQuitOnLastWindowClosed(m_quit);
@@ -196,8 +213,91 @@ struct PollRoot
         return openBy(Item(card(index), QString::fromLatin1(button)));
     }
 
+    //! Pumps until the vote window `window` shows its `count` answers.
+    static bool answersShown(QQuickWindow* window, int count)
+    {
+        QObject* list = Item(window->contentItem(), QStringLiteral("voteOptionsList"));
+        return list && qml_test::PumpUntil([&] {
+            QQuickItem* last = row(list, count - 1);
+            QQuickItem* label = last ? Item(last, QStringLiteral("voteChoiceLabel")) : nullptr;
+            return label && label->width() > 0 && last->height() > 0;
+        }, qml_test::WAIT_BOUND);
+    }
+    static QQuickItem* answer(QQuickWindow* window, int index)
+    {
+        return row(Item(window->contentItem(), QStringLiteral("voteOptionsList")), index);
+    }
+    //! Clicks the button of the answer `index`, or its text.
+    static void pick(QQuickWindow* window, int index, const char* part = "voteChoiceLabel")
+    {
+        QQuickItem* item = Item(answer(window, index), QString::fromLatin1(part));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item->mapToScene(QPointF(8, item->height() / 2)).toPoint());
+    }
+    //! The answers shown as picked.
+    static QList<int> picked(QQuickWindow* window, int count)
+    {
+        QList<int> indexes;
+        for (int i = 0; i < count; ++i) {
+            if (Item(answer(window, i), QStringLiteral("voteChoice"))->property("checked").toBool()) indexes << i;
+        }
+        return indexes;
+    }
+    static QQuickItem* voteButton(QQuickWindow* window)
+    {
+        return Item(window->contentItem(), QStringLiteral("submitVoteButton"));
+    }
+    //! Opens the vote window of the card `index`, picks the first answer and
+    //! presses Vote; null when a step failed.
+    QQuickWindow* vote(int index)
+    {
+        QQuickWindow* window = openFromCard(index, "voteButton");
+        if (!window || !answersShown(window, 2)) return nullptr;
+        pick(window, 0);
+        return Click(voteButton(window)) ? window : nullptr;
+    }
+    //! Closes `window` as the user does and pumps until it is destroyed.
+    static bool closeForGood(QQuickWindow* window)
+    {
+        const QPointer<QQuickWindow> closed = window;
+        window->close();
+        return qml_test::PumpUntil([&] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            return closed.isNull();
+        }, qml_test::WAIT_BOUND);
+    }
+
+    static bool shown(QObject* popup) { return popup->property("visible").toBool(); }
+    static bool waitShown(QObject* popup, bool visible)
+    {
+        return qml_test::PumpUntil([&] { return shown(popup) == visible; }, qml_test::WAIT_BOUND);
+    }
+    void lock()
+    {
+        wallet.setPassphrase("right");
+        wallet.setLockState(true, true, false);
+    }
+    static bool enterPassphrase(QObject* dialog)
+    {
+        QObject* field = dialog->findChild<QObject*>(QStringLiteral("unlockPassphrase"));
+        return field && field->setProperty("text", QStringLiteral("right")) &&
+               Click(dialog->findChild<QObject*>(QStringLiteral("unlockOk")));
+    }
+    //! Nothing is left on the modal worker or the serial lane.
+    bool settle() { return SettleCalls(worker, fe.callRunner()); }
+    //! No wallet operation is open, and no call of one is left.
+    bool gateFree()
+    {
+        return qml_test::PumpUntil([&] { return !fe.provider().walletOps().busy(); }, qml_test::WAIT_BOUND) && settle();
+    }
+    size_t votes() const { return harness.voting_manager.voteCalls().size(); }
+
     const bool m_quit{qApp->quitOnLastWindowClosed()};
-    qml_test::ModelHarness harness;
+    //! Its wallet needs no passphrase until a test locks it.
+    qml_test::ModelHarness harness{std::make_unique<qt_test::ScriptedWallet>()};
+    qt_test::ScriptedWallet& wallet{static_cast<qt_test::ScriptedWallet&>(harness.wallet())};
+    qt_test::FakeLatch latch;
+    GuiIpcWorker worker{GuiIpcWorker::Role::Modal};
     std::atomic<int> disconnects{0};
     qml_test::CountingQuitFrontEnd fe{ROOT_URL, qml_test::CountingCallbacks(disconnects)};
     QObject* main{nullptr};
@@ -306,7 +406,40 @@ void QmlPollWiringTests::plainText()
     QVERIFY(window);
     QVERIFY(click_link(window));
     QCOMPARE(recorder.m_opened.size(), 1);
+
+    // The vote window: the title, the question, the link and the answer.
+    QQuickWindow* vote = root.openFromCard(0, "voteButton");
+    QVERIFY(vote);
+    QVERIFY(root.answersShown(vote, 1));
+    const QList<QQuickItem*> in_vote = Items(vote->contentItem(), is_marked);
+    QCOMPARE(in_vote.size(), 4);
+    for (QQuickItem* item : in_vote) {
+        QVERIFY2(item->property("textFormat").toInt() == Qt::PlainText, qPrintable(item->objectName()));
+    }
+    QVERIFY(!click_link(vote));
+    QCOMPARE(recorder.m_opened.size(), 1);
     QCOMPARE(QUrl(recorder.m_opened.at(0)).toEncoded(), QByteArray("https://example.com/%C3%A4"));
+
+    // What it says of the vote is plain text too: why it failed, and the
+    // answer it was sent with.
+    const auto is_plain = [](QQuickItem* item) { return item->property("textFormat").toInt() == Qt::PlainText; };
+    const QString marks = QString::fromStdString(marked);
+    QQuickItem* content = vote->contentItem();
+    root.harness.voting_manager.setVoteResult({interfaces::VotingSubmitStatus::FAILED, "", marked});
+    root.pick(vote, 0);
+    QVERIFY(Click(root.voteButton(vote)));
+    QVERIFY(qml_test::PumpUntil([&] { return Text(content, "voteFailure") == marks; }, qml_test::WAIT_BOUND));
+    QVERIFY(is_plain(Item(content, QStringLiteral("voteFailure"))));
+    QCOMPARE(Text(content, "votedAnswers"), marks);
+    QVERIFY(is_plain(Item(content, QStringLiteral("votedAnswers"))));
+
+    // Its link opens the checked address, as the details window's does.
+    window = root.openFromCard(1, "voteButton");
+    QVERIFY(window);
+    QVERIFY(root.answersShown(window, 2));
+    QVERIFY(click_link(window));
+    QCOMPARE(recorder.m_opened.size(), 2);
+    QCOMPARE(QUrl(recorder.m_opened.at(1)).toEncoded(), QByteArray("https://example.com/%C3%A4"));
 }
 
 void QmlPollWiringTests::windowsOutliveThePage()
@@ -353,20 +486,11 @@ void QmlPollWiringTests::windowsOutliveThePage()
         }
         QVERIFY2(qml_test::PumpUntil([&] { return Texts(window->contentItem()) != before; }, qml_test::WAIT_BOUND), button);
 
-        // Nothing sends a vote or a poll yet.
-        if (QLatin1String(button) != QLatin1String("detailsButton")) {
-            if (create) {
-                QVERIFY(ClickNext(window->contentItem()));
-            } else {
-                // Not with a chosen answer either.
-                QQuickItem* answer = Items(window->contentItem(), [](QQuickItem* item) {
-                    return item->property("checkable").toBool();
-                }).value(0);
-                QVERIFY(answer && answer->setProperty("checked", true));
-            }
-            QQuickItem* send = Item(window->contentItem(), create ? QStringLiteral("createPollButton")
-                                                                  : QStringLiteral("submitVoteButton"));
-            QVERIFY2(send && !send->isEnabled(), button);
+        // Nothing sends a poll yet.
+        if (create) {
+            QVERIFY(ClickNext(window->contentItem()));
+            QQuickItem* send = Item(window->contentItem(), QStringLiteral("createPollButton"));
+            QVERIFY(send && !send->isEnabled());
         }
 
         // And its Close key closes it, for good.
@@ -646,4 +770,369 @@ void QmlPollWiringTests::outOfSyncRefuses()
     QObject* overview = root.child("viewLoader")->property("item").value<QObject*>();
     QVERIFY(QMetaObject::invokeMethod(overview, "navigateRequested", Q_ARG(QString, QStringLiteral("PollView.qml"))));
     QVERIFY(refused());
+}
+
+void QmlPollWiringTests::voteWindow()
+{
+    using Status = interfaces::VotingSubmitStatus;
+    interfaces::PollTableItem one = Poll("01", "One", FAR_END);
+    one.choices = {{"A", 1, 1}, {"B", 1, 3}, {"C", 1, 2}};
+    interfaces::PollTableItem many = Poll("02", "Many", FAR_END + 1);
+    many.choices = one.choices;
+    many.multiple_choice = true;
+    PollRoot root;
+    QVERIFY(root.startWithPolls({one, many}));
+    root.harness.voting_manager.setVoteResult({Status::OK, "aa", ""});
+
+    // One choice: the last one picked, by its text or its button.
+    QQuickWindow* window = root.openFromCard(0, "voteButton");
+    QVERIFY(window);
+    QVERIFY(root.answersShown(window, 3));
+    QVERIFY(!root.voteButton(window)->isEnabled());
+    root.pick(window, 1);
+    root.pick(window, 2, "voteChoice");
+    QCOMPARE(root.picked(window, 3), QList<int>({2}));
+    QVERIFY(Click(root.voteButton(window)));
+    QVERIFY(qml_test::PumpUntil([&] { return root.votes() == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(root.harness.voting_manager.voteCalls()[0].poll_txid, std::string("01"));
+    QVERIFY(root.harness.voting_manager.voteCalls()[0].choice_offsets == (std::vector<uint8_t>{2}));
+    QVERIFY(root.closeForGood(window));
+
+    // Many choices; the first vote fails.
+    root.harness.voting_manager.setVoteResult({Status::FAILED, "", "No luck."});
+    window = root.openFromCard(1, "voteButton");
+    QVERIFY(window);
+    QVERIFY(root.answersShown(window, 3));
+    root.pick(window, 2);
+    root.pick(window, 1);
+    root.pick(window, 1);
+    root.pick(window, 0, "voteChoice");
+    QCOMPARE(root.picked(window, 3), QList<int>({0, 2}));
+    QVERIFY(Click(root.voteButton(window)));
+    QQuickItem* content = window->contentItem();
+    QVERIFY(qml_test::PumpUntil([&] { return Text(content, "voteFailure") == QStringLiteral("No luck."); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.harness.voting_manager.voteCalls()[1].choice_offsets == (std::vector<uint8_t>{0, 2}));
+    QCOMPARE(root.picked(window, 3), QList<int>({0, 2}));
+    QVERIFY(!Item(content, QStringLiteral("voteSummary"))->isVisible());
+
+    // The next one goes through with the same answers.
+    root.harness.voting_manager.setVoteResult({Status::OK, "beef", ""});
+    QVERIFY(Click(root.voteButton(window)));
+    // The old failure goes at the press, not at the result.
+    QCOMPARE(Text(content, "voteFailure"), QString());
+    QVERIFY(qml_test::PumpUntil([&] { return Item(content, QStringLiteral("voteSummary"))->isVisible(); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.harness.voting_manager.voteCalls()[2].choice_offsets == (std::vector<uint8_t>{0, 2}));
+    QCOMPARE(Text(content, "voteFailure"), QString());
+    QCOMPARE(Text(content, "pollTitleLabel"), QStringLiteral("Many"));
+    QCOMPARE(Text(content, "votedAnswers"), QStringLiteral("A\nC"));
+    QCOMPARE(Text(content, "voteIdLabel"), QStringLiteral("beef"));
+    QVERIFY(!root.voteButton(window)->isVisible());
+    QVERIFY(Click(Item(content, QStringLiteral("copyVoteIdButton"))));
+    QCOMPARE(root.fe.provider().clipboard().lastText(), QStringLiteral("beef"));
+}
+
+// The page's list is sorted, searched and read again while a vote window is
+// open: the vote is for the poll and the answer the window shows.
+void QmlPollWiringTests::voteAfterTheListMoved()
+{
+    interfaces::PollTableItem one = Poll("01", "One", FAR_END);
+    one.choices = {{"A", 1, 1}, {"B", 1, 3}, {"C", 1, 2}};
+    const interfaces::PollTableItem two = Poll("02", "Two", FAR_END + 1);
+    PollRoot root;
+    QVERIFY(root.startWithPolls({one, two}));
+    PollsAdapter& polls = root.fe.provider().polls();
+    QQuickWindow* window = root.openFromCard(0, "voteButton");
+    QVERIFY(window);
+    QVERIFY(root.answersShown(window, 3));
+    root.pick(window, 1);
+
+    // Another order, another first poll, and then the poll itself is gone.
+    polls.chooseSort(PollListModel::Title);
+    polls.chooseSort(PollListModel::Title);
+    root.harness.voting_manager.setPolls(interfaces::ACTIVE, {Poll("03", "Zed", FAR_END - 1), two});
+    polls.tick();
+    QVERIFY(qml_test::PumpUntil([&] { return Ids(polls.activePolls()) == QStringList({"03", "02"}); }, qml_test::WAIT_BOUND));
+    polls.setSearchText(QStringLiteral("two"));
+    QCOMPARE(Ids(polls.activePolls()), QStringList({"02"}));
+    qml_test::PumpFor(30ms);
+
+    QQuickItem* content = window->contentItem();
+    QCOMPARE(Text(content, "pollTitleLabel"), QStringLiteral("One"));
+    QVERIFY(root.answersShown(window, 3));
+    QCOMPARE(root.picked(window, 3), QList<int>({1}));
+    root.harness.voting_manager.setVoteResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+    QVERIFY(Click(root.voteButton(window)));
+    QVERIFY(qml_test::PumpUntil([&] { return Item(content, QStringLiteral("voteSummary"))->isVisible(); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.gateFree());
+    const auto calls = root.harness.voting_manager.voteCalls();
+    QCOMPARE(calls.size(), size_t{1});
+    QCOMPARE(calls[0].poll_txid, std::string("01"));
+    QVERIFY(calls[0].choice_offsets == (std::vector<uint8_t>{1}));
+    QCOMPARE(Text(content, "votedAnswers"), QStringLiteral("B"));
+
+    // The one card left opens its own poll.
+    QVERIFY(qml_test::PumpUntil([&] {
+        return root.card(0) && Text(root.card(0), "titleLabel") == QStringLiteral("Two");
+    }, qml_test::WAIT_BOUND));
+    window = root.openFromCard(0, "voteButton");
+    QVERIFY(window);
+    QCOMPARE(Text(window->contentItem(), "pollTitleLabel"), QStringLiteral("Two"));
+}
+
+// While a vote is sent it can be neither sent again nor changed.
+void QmlPollWiringTests::oneVoteAtATime()
+{
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    root.harness.voting_manager.setVoteResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+    root.latch.open = false;
+    root.harness.voting_manager.m_vote_latch = &root.latch;
+    QQuickWindow* window = root.vote(0);
+    QVERIFY(window);
+    QVERIFY(qml_test::PumpUntil([&] { return root.votes() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(!root.voteButton(window)->isEnabled());
+    root.pick(window, 1);
+    root.pick(window, 1, "voteChoice");
+    QCOMPARE(root.picked(window, 2), QList<int>({0}));
+    root.latch.open = true;
+
+    QQuickItem* content = window->contentItem();
+    QVERIFY(qml_test::PumpUntil([&] { return Item(content, QStringLiteral("voteSummary"))->isVisible(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Text(content, "votedAnswers"), QStringLiteral("Yes"));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.votes(), size_t{1});
+}
+
+// Two vote windows: each has its own prompt and its own result.
+void QmlPollWiringTests::twoVoteWindows()
+{
+    using Status = interfaces::VotingSubmitStatus;
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One", FAR_END), Poll("02", "Two", FAR_END + 1)}));
+    root.lock();
+    const auto dialog = [](QQuickWindow* window) {
+        return window->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    };
+    const auto summary = [](QQuickWindow* window) {
+        return Item(window->contentItem(), QStringLiteral("voteSummary"))->isVisible();
+    };
+    const auto failure = [](QQuickWindow* window) { return Text(window->contentItem(), "voteFailure"); };
+
+    QQuickWindow* first = root.vote(0);
+    QVERIFY(first);
+    QVERIFY(root.waitShown(dialog(first), true));
+    QQuickWindow* second = root.vote(1);
+    QVERIFY(second);
+    QVERIFY(qml_test::PumpUntil([&] { return !failure(second).isEmpty(); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.settle());
+    const QString busy = failure(second);
+    QCOMPARE(failure(first), QString());
+    QVERIFY(!root.shown(dialog(second)));
+    QVERIFY(root.shown(dialog(first)));
+
+    root.harness.voting_manager.setVoteResult({Status::OK, "aa", ""});
+    QVERIFY(root.enterPassphrase(dialog(first)));
+    QVERIFY(qml_test::PumpUntil([&] { return summary(first); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.votes(), size_t{1});
+    QCOMPARE(root.harness.voting_manager.voteCalls()[0].poll_txid, std::string("01"));
+    QVERIFY(!summary(second));
+    QCOMPARE(failure(second), busy);
+
+    // Now the second one's turn.
+    root.harness.voting_manager.setVoteResult({Status::OK, "bb", ""});
+    QVERIFY(Click(root.voteButton(second)));
+    QVERIFY(root.waitShown(dialog(second), true));
+    QVERIFY(!root.shown(dialog(first)));
+    QVERIFY(root.enterPassphrase(dialog(second)));
+    QVERIFY(qml_test::PumpUntil([&] { return summary(second); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.votes(), size_t{2});
+    QCOMPARE(root.harness.voting_manager.voteCalls()[1].poll_txid, std::string("02"));
+    QCOMPARE(Text(second->contentItem(), "voteIdLabel"), QStringLiteral("bb"));
+    QCOMPARE(Text(first->contentItem(), "voteIdLabel"), QStringLiteral("aa"));
+}
+
+void QmlPollWiringTests::noVoteAfterTheDetach()
+{
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    PollSubmitter& actions = root.fe.provider().pollActions();
+    QVERIFY(actions.vote(QStringLiteral("01"), QStringLiteral("One"), {0}) != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return root.votes() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(root.gateFree());
+
+    root.fe.detachModels();
+    QCOMPARE(actions.vote(QStringLiteral("01"), QStringLiteral("One"), {0}), quint64{0});
+    // The detach closed the call runner, so no call can follow.
+    QCOMPARE(root.votes(), size_t{1});
+}
+
+void QmlPollWiringTests::promptInItsWindow()
+{
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    root.lock();
+    // Looked up while no poll window, which has one of the same name, is open.
+    QObject* main_dialog = root.child("unlockDialog");
+    QVERIFY(main_dialog);
+
+    QQuickWindow* window = root.vote(0);
+    QVERIFY(window);
+    QObject* dialog = window->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    QVERIFY(dialog);
+    QVERIFY(root.waitShown(dialog, true));
+    QVERIFY(!root.shown(main_dialog));
+    QVERIFY(Click(dialog->findChild<QObject*>(QStringLiteral("unlockCancel"))));
+    QVERIFY(root.waitShown(dialog, false));
+    QVERIFY(root.gateFree());
+
+    // A send's request, with the vote window still open.
+    WalletOpGate& gate = root.fe.provider().walletOps();
+    const quint64 id = gate.begin(CapabilityKind::Send, [](quint64) {}, [](quint64, WalletOpGate::Result) {});
+    QVERIFY(id != 0);
+    QVERIFY(root.waitShown(main_dialog, true));
+    QVERIFY(!root.shown(dialog));
+    QVERIFY(gate.cancelUnlock(id));
+    QVERIFY(root.waitShown(main_dialog, false));
+}
+
+void QmlPollWiringTests::closedAtPassphrase()
+{
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    root.lock();
+    QObject* main_dialog = root.child("unlockDialog");
+    QObject* result_prompt = root.child("resultPrompt");
+    QVERIFY(main_dialog);
+    QVERIFY(result_prompt);
+    QSignalSpy main_opened(main_dialog, SignalOf(main_dialog, "aboutToShow()"));
+    QSignalSpy result_opened(result_prompt, SignalOf(result_prompt, "aboutToShow()"));
+    QVERIFY(main_opened.isValid());
+    QVERIFY(result_opened.isValid());
+    // Presses Vote and returns its window once the read of the lock state is
+    // held.
+    const auto vote_with_read_held = [&]() -> QQuickWindow* {
+        root.latch.open = false;
+        root.wallet.m_read_latch = &root.latch;
+        const int reads = root.wallet.lockStateCalls();
+        QQuickWindow* window = root.vote(0);
+        if (!qml_test::PumpUntil([&] { return root.wallet.lockStateCalls() > reads; }, qml_test::WAIT_BOUND)) return nullptr;
+        return window;
+    };
+    const auto release_read = [&] {
+        root.latch.open = true;
+        root.wallet.m_read_latch = nullptr;
+    };
+
+    // (1) While the lock state is read, for a wallet that then needs the
+    // passphrase and for one that does not.
+    for (const bool locked : {true, false}) {
+        root.wallet.setLockState(true, locked, false);
+        QQuickWindow* window = vote_with_read_held();
+        QVERIFY(window);
+        QVERIFY(root.closeForGood(window));
+        release_read();
+        QVERIFY(root.gateFree());
+        QCOMPARE(main_opened.count(), 0);
+        QCOMPARE(root.votes(), size_t{0});
+    }
+    root.lock();
+
+    // (2) With the prompt open.
+    QQuickWindow* window = root.vote(0);
+    QVERIFY(window);
+    QVERIFY(root.waitShown(window->findChild<QObject*>(QStringLiteral("unlockDialog")), true));
+    QVERIFY(root.closeForGood(window));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.votes(), size_t{0});
+
+    // (3) While the passphrase is checked: the request ends with the check.
+    root.latch.open = false;
+    root.wallet.m_ignore_cancel = true;
+    root.wallet.m_begin_latch = &root.latch;
+    window = root.vote(0);
+    QVERIFY(window);
+    QObject* dialog = window->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    QVERIFY(root.waitShown(dialog, true));
+    QVERIFY(root.enterPassphrase(dialog));
+    QVERIFY(qml_test::PumpUntil([&] { return root.wallet.beginCalls() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(root.closeForGood(window));
+    QVERIFY(qml_test::PumpUntil([&] { return root.wallet.m_saw_cancel.load(); }, qml_test::WAIT_BOUND));
+    QVERIFY(root.fe.provider().walletOps().busy());
+    root.latch.open = true;
+    QVERIFY(root.gateFree());
+    root.wallet.m_begin_latch = nullptr;
+    QCOMPARE(root.votes(), size_t{0});
+    QVERIFY(qml_test::PumpUntil([&] { return !root.wallet.capability(); }, qml_test::WAIT_BOUND));
+
+    // Hidden, as with the main window to the tray, the vote goes on.
+    root.lock();
+    window = vote_with_read_held();
+    QVERIFY(window);
+    window->hide();
+    qml_test::PumpFor(30ms);
+    release_read();
+    dialog = window->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    QVERIFY(root.waitShown(dialog, true));
+    window->show();
+    QVERIFY(root.enterPassphrase(dialog));
+    QVERIFY(qml_test::PumpUntil([&] { return root.votes() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.votes(), size_t{1});
+    QCOMPARE(main_opened.count(), 0);
+    QCOMPARE(result_opened.count(), 0);
+}
+
+void QmlPollWiringTests::closedDuringSend()
+{
+    using Status = interfaces::VotingSubmitStatus;
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    QObject* prompt = root.child("resultPrompt");
+    QVERIFY(prompt);
+    QSignalSpy opened(prompt, SignalOf(prompt, "aboutToShow()"));
+    root.harness.voting_manager.m_vote_latch = &root.latch;
+
+    const std::vector<interfaces::VotingSubmitResult> results{{Status::OK, "beef", ""},
+                                                              {Status::FAILED, "", "No luck."}};
+    int count = 0;
+    for (const interfaces::VotingSubmitResult& result : results) {
+        root.latch.open = false;
+        root.harness.voting_manager.setVoteResult(result);
+        QQuickWindow* window = root.vote(0);
+        QVERIFY(window);
+        ++count;
+        QVERIFY(qml_test::PumpUntil([&] { return root.votes() == static_cast<size_t>(count); }, qml_test::WAIT_BOUND));
+        QVERIFY(root.closeForGood(window));
+        QCOMPARE(opened.count(), count - 1);
+        root.latch.open = true;
+
+        QVERIFY(root.waitShown(prompt, true));
+        QCOMPARE(prompt->property("title").toString(), result.status == Status::OK
+                                                            ? QStringLiteral("Vote Submitted")
+                                                            : QStringLiteral("Your vote was not sent"));
+        const QString text = prompt->property("text").toString();
+        QVERIFY2(text.contains(QStringLiteral("One")), qPrintable(text));
+        QVERIFY2(text.contains(QString::fromStdString(result.txid + result.error)), qPrintable(text));
+        QVERIFY(QMetaObject::invokeMethod(prompt, "close"));
+        QVERIFY(root.waitShown(prompt, false));
+        QVERIFY(root.gateFree());
+        QCOMPARE(opened.count(), count);
+        QCOMPARE(root.votes(), static_cast<size_t>(count));
+    }
+}
+
+void QmlPollWiringTests::newPollNotice()
+{
+    PollRoot root;
+    QVERIFY(root.startWithPolls({Poll("01", "One")}));
+    QObject* window_manager = root.fe.rootObject();
+    QCOMPARE(window_manager->property("noticeTitle").toString(), QString());
+    QSignalSpy recorded(window_manager, SignalOf(window_manager, "noticeTitleChanged()"));
+    emit root.harness.voting.newPollReceived();
+    QCOMPARE(recorded.count(), 1);
+    QCOMPARE(window_manager->property("noticeTitle").toString(), QStringLiteral("New Poll"));
+    QCOMPARE(window_manager->property("noticeText").toString(),
+             QStringLiteral("A new poll is available. Open Gridcoin to vote."));
 }

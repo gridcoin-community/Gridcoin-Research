@@ -1361,3 +1361,35 @@ void QmlSettingsWiringTests::themeSurvivesProviderRestart()
         QCOMPARE(theme, dark);
     }
 }
+
+void QmlSettingsWiringTests::pollHoursField()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    SettingsAdapter& settings = fe.provider().settings();
+    QObject* view = OpenSettings(fe);
+    QVERIFY2(view, "the settings screen did not open");
+    QVERIFY(SelectTab(view, "windowSettingsTabButton"));
+    QObject* field = Find(view, "pollExpireField");
+    QObject* disable = Find(view, "disablePollNotificationCheckbox");
+    QObject* save = Find(view, "settingsSaveButton");
+    QVERIFY(field);
+    QVERIFY(disable);
+    QVERIFY(save);
+    QCOMPARE(field->property("text").toString(), QStringLiteral("8"));
+
+    QVERIFY(Type(field, QStringLiteral("24.5")));
+    const int before = settings.seedGeneration();
+    QVERIFY(Press(save));
+    QVERIFY2(SeedAfter(settings, before), "Save posted no seed");
+    QCOMPARE(harness.options.getPollExpireNotification(), 24.5);
+
+    QVERIFY(field->property("visible").toBool());
+    QVERIFY(Toggle(disable));
+    QVERIFY(!field->property("visible").toBool());
+}

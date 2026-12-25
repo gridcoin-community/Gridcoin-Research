@@ -19,6 +19,7 @@ private Q_SLOTS:
     void screenSaveAppliesDiscardReverts();
     void eachBoxShowsItsOwnSetting();
     void themeSurvivesProviderRestart();
+    void pollHoursField();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SETTINGSWIRINGTESTS_H

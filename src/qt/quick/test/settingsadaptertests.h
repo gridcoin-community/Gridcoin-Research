@@ -39,6 +39,7 @@ private Q_SLOTS:
     void proxyPortInRange();
     void keptProxyShownOff();
     void minSplitAtLeastFloor();
+    void hoursSetting();
     void failedRowDoesNotStopApply();
     void savedValueSetBackAtOnce();
     void lateRefusalTextIsTrue();

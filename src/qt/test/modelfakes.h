@@ -350,8 +350,9 @@ private:
 //! thread of the last currentPollTitle() call recorded and the calls counted;
 //! currentPollTitle() can be held at its start on a FakeLatch. buildPollTable()
 //! answers with the polls set for its flags; each call is recorded at its
-//! start, can then be held on a FakeLatch, and can throw. Everything else
-//! answers with an empty default.
+//! start, can then be held on a FakeLatch, and can throw. submitVote() does the
+//! same, and answers with the result set for it. Everything else answers with an
+//! empty default.
 class QmlFakeVotingManager : public interfaces::VotingManager
 {
 public:
@@ -361,6 +362,36 @@ public:
         int flags{0};
         std::thread::id thread{};
     };
+
+    //! One submitVote call.
+    struct VoteCall
+    {
+        std::string poll_txid;
+        std::vector<uint8_t> choice_offsets;
+        std::thread::id thread{};
+    };
+
+    //! Waited on in submitVote, after the call is recorded, when set.
+    std::atomic<FakeLatch*> m_vote_latch{nullptr};
+
+    //! Sets what submitVote answers.
+    void setVoteResult(interfaces::VotingSubmitResult result)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_vote_result = std::move(result);
+    }
+    //! Called in submitVote after the latch when set; a test throws from it.
+    void setVoteHook(std::function<void()> hook)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_vote_hook = std::move(hook);
+    }
+    //! A copy of the recorded submitVote calls.
+    std::vector<VoteCall> voteCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_vote_calls;
+    }
 
     //! Waited on in buildPollTable, after the call is recorded, when set.
     std::atomic<FakeLatch*> m_poll_table_latch{nullptr};
@@ -428,10 +459,20 @@ public:
     }
     int64_t latestActivePollTime() override { return 0; }
     interfaces::VotingSubmitResult submitPoll(const interfaces::PollSubmission& /*poll*/) override { return {}; }
-    interfaces::VotingSubmitResult submitVote(const std::string& /*poll_txid*/,
-                                              const std::vector<uint8_t>& /*choice_offsets*/) override
+    interfaces::VotingSubmitResult submitVote(const std::string& poll_txid,
+                                              const std::vector<uint8_t>& choice_offsets) override
     {
-        return {};
+        FakeLatch* const latch = m_vote_latch;
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_vote_calls.push_back({poll_txid, choice_offsets, std::this_thread::get_id()});
+            hook = m_vote_hook;
+        }
+        if (latch) latch->wait();
+        if (hook) hook();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_vote_result;
     }
     std::unique_ptr<interfaces::Handler> handleNewPollReceived(interfaces::NewPollReceivedFn /*fn*/) override
     {
@@ -448,6 +489,9 @@ private:
     std::map<int, std::vector<interfaces::PollTableItem>> m_polls;
     std::vector<PollTableCall> m_poll_table_calls;
     std::function<void()> m_poll_table_hook;
+    interfaces::VotingSubmitResult m_vote_result;
+    std::vector<VoteCall> m_vote_calls;
+    std::function<void()> m_vote_hook;
 };
 
 //! Fake interfaces::MRC: empty defaults.

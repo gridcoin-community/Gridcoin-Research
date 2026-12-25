@@ -24,6 +24,15 @@ private Q_SLOTS:
     void pageWithoutSync();
     void refreshAndSortButtons();
     void outOfSyncRefuses();
+    void voteWindow();
+    void voteAfterTheListMoved();
+    void oneVoteAtATime();
+    void twoVoteWindows();
+    void noVoteAfterTheDetach();
+    void promptInItsWindow();
+    void closedAtPassphrase();
+    void closedDuringSend();
+    void newPollNotice();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_POLLWIRINGTESTS_H

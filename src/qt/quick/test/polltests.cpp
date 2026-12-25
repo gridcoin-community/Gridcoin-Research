@@ -10,13 +10,19 @@
 
 #include <amount.h>
 #include <interfaces/voting.h>
+#include <qt/guiipcworker.h>
 #include <qt/guiutil.h>
+#include <qt/optionsmodel.h>
 #include <qt/quick/polllistmodel.h>
 #include <qt/quick/pollsadapter.h>
+#include <qt/quick/pollsubmitter.h>
 #include <qt/quick/qmlcallrunner.h>
+#include <qt/quick/walletopgate.h>
+#include <qt/quick/walletpromptlatch.h>
 #include <qt/test/modelfakes.h>
 #include <qt/voting/polltablemodel.h>
 #include <qt/voting/votingmodel.h>
+#include <util/time.h>
 
 #include <QAbstractItemModel>
 #include <QByteArray>
@@ -40,6 +46,7 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -115,6 +122,65 @@ struct PollFixture
     PollsAdapter polls{1, std::chrono::hours(1)};
 };
 
+
+//! PollSubmitter over the wallet-operation gate and a locked wallet.
+struct VoteFixture
+{
+    VoteFixture()
+    {
+        wallet.setPassphrase("right");
+        wallet.setLockState(true, true, false);
+        manager.setVoteResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+        harness.pushSynced();
+        gate.attach(harness.wallet_fake, runner);
+        actions.attach(harness.voting, manager);
+    }
+    ~VoteFixture()
+    {
+        runner.drain();
+        gate.detach();
+        actions.detach();
+    }
+    VoteFixture(const VoteFixture&) = delete;
+    VoteFixture& operator=(const VoteFixture&) = delete;
+
+    quint64 vote() { return actions.vote(QStringLiteral("01"), QStringLiteral("Title"), {0, 2}); }
+    bool prompted(int count)
+    {
+        return qml_test::PumpUntil([&] { return unlock.count() >= count; }, qml_test::WAIT_BOUND) && unlock.count() == count;
+    }
+    bool answer(const char* text) { return gate.answerUnlock(actions.unlockId(), QString::fromLatin1(text)); }
+    //! Nothing is left on the modal worker or the serial lane.
+    bool settle() { return SettleCalls(worker, runner); }
+    //! Pumps until `count` requests have ended and no call is left that could
+    //! end one more.
+    bool ended(int count)
+    {
+        qml_test::PumpUntil([&] { return finished.count() >= count; }, qml_test::WAIT_BOUND);
+        return settle() && finished.count() == count;
+    }
+    PollSubmitter::Outcome outcome() const { return finished.last().at(1).value<PollSubmitter::Outcome>(); }
+    QString text() const { return finished.last().at(2).toString(); }
+
+    qml_test::ModelHarness harness{std::make_unique<qt_test::ScriptedWallet>()};
+    qt_test::ScriptedWallet& wallet{static_cast<qt_test::ScriptedWallet&>(harness.wallet())};
+    qt_test::QmlFakeVotingManager& manager{harness.voting_manager};
+    std::atomic<int> disconnects{0};
+    int failures{0};
+    GuiIpcWorker worker{GuiIpcWorker::Role::Modal};
+    QmlCallRunner runner{QmlCallRunner::DisconnectPolicy{
+        PollFixture::IsDisconnect,
+        [this](const std::string&) { ++disconnects; },
+        [this](std::exception_ptr) { ++failures; }}};
+    WalletPromptLatch prompt_latch;
+    WalletOpGate gate{1, prompt_latch};
+    PollSubmitter actions{1, gate};
+    QSignalSpy unlock{&gate, &WalletOpGate::unlockRequested};
+    QSignalSpy finished{&actions, &PollSubmitter::finished};
+};
+
+const QString SYNC_TEXT{QStringLiteral("Polls and voting are available once the wallet is synced.")};
+
 } // namespace
 
 void QmlPollTests::readsOffGuiThread()
@@ -168,6 +234,7 @@ void QmlPollTests::mappingMatchesWidgets()
     mapped.top_answer = "Do_nothing";
     mapped.url = "  example.com/a_b  ";
     mapped.validated = true;
+    mapped.multiple_choice = true;
     mapped.additional_fields = {{"field_name", "field_value", true}, {"other", "", false}};
     mapped.choices = {{"Do_nothing", 1.5, 3}, {"Something", 0.0, 0}};
     mapped.self_voted = true;
@@ -210,6 +277,7 @@ void QmlPollTests::mappingMatchesWidgets()
         QCOMPARE(row.validated.has_value(), !want.m_validated.toString().isEmpty());
         QCOMPARE(row.validated.value_or(false), want.m_validated.toBool());
         QCOMPARE(row.finished, want.m_finished);
+        QCOMPARE(row.multiple_choice, want.m_multiple_choice);
         QCOMPARE(row.fields.size(), want.m_additional_field_entries.size());
         for (size_t n = 0; n < row.fields.size(); ++n) {
             QCOMPARE(row.fields[n].name, want.m_additional_field_entries[n].m_name);
@@ -883,5 +951,405 @@ void QmlPollTests::rowText()
         const QString text = Value(f.polls.activePolls(), row, PollListModel::AccessibleTextRole).toString();
         QVERIFY2(text.contains(title), qPrintable(text));
         QCOMPARE(text, widgets[title]);
+    }
+}
+
+void QmlPollTests::voteAsksFirst()
+{
+    using Method = qt_test::ScriptedWallet::Method;
+    VoteFixture f;
+    std::optional<CapabilityKind> held;
+    f.manager.setVoteHook([&] {
+        held = f.wallet.capability();
+        f.wallet.recordOp();
+    });
+    QSignalSpy refused(&f.gate, &WalletOpGate::unlockFailed);
+
+    const quint64 id = f.vote();
+    QVERIFY(id != 0);
+    QCOMPARE(f.actions.requestId(), id);
+    QVERIFY(f.prompted(1));
+    QCOMPARE(f.unlock.at(0).at(0).toULongLong(), f.actions.unlockId());
+    QVERIFY(f.answer("wrong"));
+    QVERIFY(qml_test::PumpUntil([&] { return refused.count() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(f.settle());
+    QCOMPARE(f.manager.voteCalls().size(), size_t{0});
+    QVERIFY(f.answer("right"));
+    QVERIFY(f.ended(1));
+    QCOMPARE(f.finished.at(0).at(0).toULongLong(), id);
+    QCOMPARE(f.outcome(), PollSubmitter::Sent);
+    QCOMPARE(f.actions.requestId(), quint64{0});
+
+    const auto calls = f.manager.voteCalls();
+    QCOMPARE(calls.size(), size_t{1});
+    QCOMPARE(calls[0].poll_txid, std::string("01"));
+    QVERIFY(calls[0].choice_offsets == (std::vector<uint8_t>{0, 2}));
+
+    // The capability covers the call, is one for a contract, and has ended.
+    QVERIFY(qml_test::PumpUntil([&] { return f.wallet.endCalls() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(held == CapabilityKind::Contract);
+    QVERIFY(!f.wallet.capability());
+    std::vector<Method> order;
+    for (const auto& call : f.wallet.log()) {
+        if (call.method == Method::BeginElevation) QVERIFY(call.kind == CapabilityKind::Contract);
+        if (call.method == Method::EndElevation) QVERIFY(call.thread == calls[0].thread);
+        if (call.method != Method::GetLockState) order.push_back(call.method);
+    }
+    QVERIFY(order == (std::vector<Method>{Method::BeginElevation, Method::BeginElevation, Method::Op,
+                                          Method::EndElevation}));
+    QVERIFY(calls[0].thread != std::this_thread::get_id());
+}
+
+void QmlPollTests::voteOutcomes()
+{
+    using Status = interfaces::VotingSubmitStatus;
+    VoteFixture f;
+    f.wallet.setLockState(false, false, false);
+    struct Case
+    {
+        interfaces::VotingSubmitResult result;
+        PollSubmitter::Outcome outcome;
+        QString text;
+        QString txid;
+    };
+    const std::vector<Case> cases{
+        {{Status::OK, "beef", ""}, PollSubmitter::Sent, QString(), QStringLiteral("beef")},
+        {{Status::POLL_NOT_FOUND, "", ""}, PollSubmitter::Failed, QStringLiteral("Poll not found."), QString()},
+        {{Status::POLL_LOAD_FAILED, "", ""}, PollSubmitter::Failed, QStringLiteral("Failed to load poll from disk"),
+         QString()},
+        {{Status::FAILED, "", "No weight."}, PollSubmitter::Failed, QStringLiteral("No weight."), QString()},
+    };
+    int count = 0;
+    for (const Case& want : cases) {
+        f.manager.setVoteResult(want.result);
+        QVERIFY(f.vote() != 0);
+        QVERIFY(f.ended(++count));
+        QCOMPARE(f.outcome(), want.outcome);
+        QCOMPARE(f.text(), want.text);
+        QCOMPARE(f.finished.last().at(3).toString(), want.txid);
+    }
+    QCOMPARE(f.unlock.count(), 0);
+    const size_t sent = f.manager.voteCalls().size();
+    QCOMPARE(sent, cases.size());
+
+    // No such answer, or none.
+    QCOMPARE(f.actions.vote(QStringLiteral("01"), QString(), {}), quint64{0});
+    QCOMPARE(f.actions.vote(QStringLiteral("01"), QString(), {256}), quint64{0});
+    QCOMPARE(f.actions.vote(QStringLiteral("01"), QString(), {-1}), quint64{0});
+
+    // A cancelled prompt.
+    f.wallet.setLockState(true, true, false);
+    QVERIFY(f.vote() != 0);
+    QVERIFY(f.prompted(1));
+    // A second vote does not disturb the first.
+    const quint64 second = f.vote();
+    QVERIFY(f.ended(++count));
+    QCOMPARE(f.finished.last().at(0).toULongLong(), second);
+    QCOMPARE(f.outcome(), PollSubmitter::Busy);
+    // Nor does the close of the second one's window.
+    f.actions.windowClosed(second);
+    qml_test::PumpFor(30ms);
+    QVERIFY(f.actions.requestId() != 0);
+    QVERIFY(f.gate.cancelUnlock(f.actions.unlockId()));
+    QVERIFY(f.ended(++count));
+    QCOMPARE(f.outcome(), PollSubmitter::Aborted);
+    QCOMPARE(f.text(), QString());
+
+    // Another prompt of the module holds the latch.
+    QVERIFY(f.prompt_latch.tryAcquire(WalletPromptLatch::Owner::Security));
+    QVERIFY(f.vote() != 0);
+    QCOMPARE(f.finished.count(), count);
+    QVERIFY(f.ended(++count));
+    QCOMPARE(f.outcome(), PollSubmitter::Busy);
+    QVERIFY(!f.text().isEmpty());
+    QCOMPARE(f.actions.requestId(), quint64{0});
+    f.prompt_latch.release(WalletPromptLatch::Owner::Security);
+    QCOMPARE(f.manager.voteCalls().size(), sent);
+}
+
+void QmlPollTests::lockedAgain()
+{
+    VoteFixture f;
+    const std::string locked = "Please unlock the wallet.";
+    f.manager.setVoteResult({interfaces::VotingSubmitStatus::FAILED, "", locked});
+    for (int round = 1; round <= 2; ++round) {
+        QVERIFY(f.vote() != 0);
+        QVERIFY(f.prompted(round));
+        QVERIFY(f.answer("right"));
+        QVERIFY(f.ended(round));
+        QCOMPARE(f.outcome(), PollSubmitter::Failed);
+        QCOMPARE(f.text(), QString::fromStdString(locked));
+        // Nothing is sent again, and nothing asked, until the next press.
+        QCOMPARE(f.manager.voteCalls().size(), static_cast<size_t>(round));
+        QCOMPARE(f.unlock.count(), round);
+    }
+}
+
+void QmlPollTests::syncLostBeforeSubmit()
+{
+    VoteFixture f;
+    QVERIFY(f.vote() != 0);
+    QVERIFY(f.prompted(1));
+    f.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QVERIFY(f.answer("right"));
+    QVERIFY(f.ended(1));
+    QCOMPARE(f.manager.voteCalls().size(), size_t{0});
+    QCOMPARE(f.outcome(), PollSubmitter::Failed);
+    QCOMPARE(f.text(), SYNC_TEXT);
+    QVERIFY(qml_test::PumpUntil([&] { return f.wallet.endCalls() == 1; }, qml_test::WAIT_BOUND));
+
+    // Not available at the press: the wallet is not asked either.
+    QSignalSpy gate_used(&f.gate, &WalletOpGate::busyChanged);
+    QVERIFY(f.vote() != 0);
+    QVERIFY(f.ended(2));
+    QCOMPARE(gate_used.count(), 0);
+    QCOMPARE(f.unlock.count(), 1);
+    QCOMPARE(f.manager.voteCalls().size(), size_t{0});
+    QCOMPARE(f.outcome(), PollSubmitter::Failed);
+    QCOMPARE(f.text(), SYNC_TEXT);
+}
+
+void QmlPollTests::lostDuringSend()
+{
+    VoteFixture f;
+    f.wallet.setLockState(false, false, false);
+    f.manager.setVoteHook([] { throw std::runtime_error(LOST_CONNECTION); });
+    QSignalSpy after_close(&f.actions, &PollSubmitter::resultAfterClose);
+    const quint64 id = f.vote();
+    QVERIFY(id != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return f.disconnects.load() == 1; }, qml_test::WAIT_BOUND));
+    f.actions.windowClosed(id);
+    QVERIFY(f.settle());
+    // The vote may have been sent, so nothing says that it failed.
+    QCOMPARE(f.finished.count(), 0);
+    QCOMPARE(after_close.count(), 0);
+    QCOMPARE(f.manager.voteCalls().size(), size_t{1});
+    QCOMPARE(f.failures, 0);
+}
+
+// The front end goes away while the passphrase is asked for: the answer sends
+// nothing, and nothing is told afterwards.
+void QmlPollTests::detachedMidway()
+{
+    {
+        VoteFixture f;
+        QSignalSpy after_close(&f.actions, &PollSubmitter::resultAfterClose);
+        QVERIFY(f.vote() != 0);
+        QVERIFY(f.prompted(1));
+        const quint64 prompt = f.actions.unlockId();
+        f.actions.detach();
+        QCOMPARE(f.actions.requestId(), quint64{0});
+        QVERIFY(f.gate.answerUnlock(prompt, QStringLiteral("right")));
+        QVERIFY(qml_test::PumpUntil([&] { return !f.gate.busy(); }, qml_test::WAIT_BOUND));
+        QVERIFY(f.settle());
+        QCOMPARE(f.manager.voteCalls().size(), size_t{0});
+        QCOMPARE(f.finished.count(), 0);
+        QCOMPARE(after_close.count(), 0);
+        QCOMPARE(f.failures, 0);
+        QCOMPARE(f.vote(), quint64{0});
+    }
+
+    // A refusal that was on its way when the front end went.
+    VoteFixture f;
+    f.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QVERIFY(f.vote() != 0);
+    f.actions.detach();
+    qml_test::PumpFor(30ms);
+    QCOMPARE(f.finished.count(), 0);
+}
+
+void QmlPollTests::notices()
+{
+    constexpr int64_t NOW = 1800000000;
+    constexpr int64_t EIGHT_HOURS = 8 * 60 * 60;
+    qml_test::ScopeExit real_time([] { SetMockTime(int64_t{0}); });
+    const auto expiring = [](const char* titles) {
+        return QStringLiteral("The following poll(s) are about to expire:\n%1\nOpen Gridcoin to vote.")
+            .arg(QString::fromLatin1(titles));
+    };
+    const auto setDisabled = [](PollFixture& f, bool disabled) {
+        f.harness.options.setData(f.harness.options.index(OptionsModel::DisablePollNotifications), disabled,
+                                  Qt::EditRole);
+    };
+
+    // The rule, with the default of eight hours.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        interfaces::PollTableItem ended = Poll("3", "Ended", NOW + 60);
+        ended.finished = true;
+        interfaces::PollTableItem voted = Poll("4", "Voted", NOW + 60);
+        voted.self_voted = true;
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "<b>A & B</b>", NOW + EIGHT_HOURS),
+                                                   Poll("2", "Later", NOW + EIGHT_HOURS + 1), ended, voted});
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+
+        setDisabled(f, true);
+        f.polls.tick();
+        emit f.harness.voting.newPollReceived();
+        Settle();
+        QCOMPARE(notice.count(), 0);
+
+        // Enabled again, the poll has not been named yet; then it has.
+        setDisabled(f, false);
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(0).toString(), QStringLiteral("Poll(s) about to expire"));
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("<b>A & B</b>"));
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 1);
+
+        emit f.harness.voting.newPollReceived();
+        Settle();
+        QCOMPARE(notice.count(), 2);
+        QCOMPARE(notice.at(1).at(0).toString(), QStringLiteral("New Poll"));
+        QCOMPARE(notice.at(1).at(1).toString(), QStringLiteral("A new poll is available. Open Gridcoin to vote."));
+    }
+
+    // The time the user has set.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.options.setData(f.harness.options.index(OptionsModel::PollExpireNotification), 24.0, Qt::EditRole);
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "In a day", NOW + 3 * EIGHT_HOURS),
+                                                   Poll("2", "Later", NOW + 3 * EIGHT_HOURS + 1)});
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("In a day"));
+    }
+
+    // With the completed polls on show, a poll the tick's read finds.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.polls.setCompletedShown(true);
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Found", NOW + 60)});
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("Found"));
+    }
+
+    // A poll that is held already does not wait for the tick's read.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Held", NOW + EIGHT_HOURS + 60)});
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.hold(f.latch);
+        SetMockTime(NOW + 60);
+        f.polls.tick();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("Held"));
+        f.latch.open = true;
+        Settle();
+        QCOMPARE(notice.count(), 1);
+    }
+
+    // The tick comes during a read that does not find the poll yet: the read
+    // after it does.
+    {
+        SetMockTime(NOW);
+        std::atomic<int> calls{0};
+        PollFixture f;
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.harness.voting_manager.setPollTableHook([&] {
+            if (++calls == 2) f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Found", NOW + 60)});
+        });
+        f.hold(f.latch);
+        const size_t before = f.readCount();
+        f.polls.refresh();
+        QVERIFY(f.waitForReads(before + 1));
+        f.polls.tick();
+        f.latch.open = true;
+        Settle();
+        QCOMPARE(calls.load(), 2);
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("Found"));
+    }
+
+    // The completed polls are read and delivered first: the active polls of
+    // that tick are still judged.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Found", NOW + 60)});
+        f.hold(f.latch);
+        const size_t before = f.readCount();
+        f.polls.tick();
+        QVERIFY(f.waitForReads(before + 1));
+        f.harness.voting_manager.m_poll_table_latch = nullptr;
+        f.polls.setCompletedShown(true);
+        f.polls.refresh();
+        QVERIFY(qml_test::PumpUntil([&] { return f.polls.completedCount() == 0; }, qml_test::WAIT_BOUND));
+        QCOMPARE(notice.count(), 0);
+        f.latch.open = true;
+        Settle();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("Found"));
+    }
+
+    // The tick's read fails: the next one that works judges the polls.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Found", NOW + 60)});
+        f.harness.voting_manager.setPollTableHook([] { throw std::runtime_error("disk error"); });
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 0);
+        f.harness.voting_manager.setPollTableHook({});
+        f.polls.refresh();
+        Settle();
+        QCOMPARE(notice.count(), 1);
+        QCOMPARE(notice.at(0).at(1).toString(), expiring("Found"));
+    }
+
+    // Nothing is told once detached; attached again, a new poll is told once.
+    {
+        SetMockTime(NOW);
+        PollFixture f;
+        f.harness.voting_manager.setPolls(ACTIVE, {Poll("1", "Soon", NOW + 60)});
+        f.harness.pushSynced();
+        QSignalSpy notice(&f.polls, &PollsAdapter::notice);
+        f.attach();
+        Settle();
+        f.polls.detach();
+        emit f.harness.voting.newPollReceived();
+        f.polls.tick();
+        Settle();
+        QCOMPARE(notice.count(), 0);
+        f.attach();
+        emit f.harness.voting.newPollReceived();
+        Settle();
+        QCOMPARE(notice.count(), 1);
     }
 }
