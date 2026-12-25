@@ -23,6 +23,7 @@ private slots:
     void webLinkHtml_data();
     void webLinkHtml();
     void pollTitleLabelsShowPlainText();
+    void transactionDetailsShowPlainText();
 };
 
 #endif // BITCOIN_QT_TEST_GUIUTILTESTS_H

@@ -181,10 +181,10 @@ QString TransactionDesc::toHTML(const WalletTxDetail& detail)
     if (!detail.map_comment.empty())
         strHTML += "<br><b>" + tr("Comment") + ":</b><br>" + GUIUtil::HtmlEscape(detail.map_comment, true) + "<br>";
 
-    strHTML += "<b>" + tr("TX ID") + ":</b> " + QString::fromStdString(detail.txid) + "<br>";
+    strHTML += "<b>" + tr("TX ID") + ":</b> " + GUIUtil::HtmlEscape(detail.txid) + "<br>";
 
     if (detail.has_block_hash)
-        strHTML += "<b>" + tr("Block Hash") + ":</b> " + QString::fromStdString(detail.block_hash) + "<br>";
+        strHTML += "<b>" + tr("Block Hash") + ":</b> " + GUIUtil::HtmlEscape(detail.block_hash) + "<br>";
     else
         strHTML += "<b>" + tr("Block Hash") + ":</b> Not yet in chain<br>";
 
@@ -203,9 +203,9 @@ QString TransactionDesc::toHTML(const WalletTxDetail& detail)
         for (const auto& info : detail.stake_info)
         {
             strHTML += "<b>";
-            strHTML += QString::fromStdString(info.first);
+            strHTML += GUIUtil::HtmlEscape(info.first);
             strHTML += ": </b>";
-            strHTML += QString::fromStdString(info.second);
+            strHTML += GUIUtil::HtmlEscape(info.second);
             strHTML += "<br>";
         }
 
@@ -232,7 +232,7 @@ QString TransactionDesc::toHTML(const WalletTxDetail& detail)
         strHTML += "<li>";
 
         if (input.has_address)
-            strHTML += QString::fromStdString(input.address);
+            strHTML += GUIUtil::HtmlEscape(input.address);
 
         strHTML += " " + tr("Amount") + "=" + BitcoinUnits::formatWithUnit(BitcoinUnits::BTC, input.amount);
         strHTML += " IsMine=" + (input.is_mine ? tr("true") : tr("false")) + "</li>";
