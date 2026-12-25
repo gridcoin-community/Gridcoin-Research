@@ -293,7 +293,8 @@ as a generic creation failure. Appended, so it renumbers nothing — and still n
 additive, which is why it is a major: the enum crosses as a raw integer with an
 unchecked cast on receipt, and the GUI's switch over it carries no `default:`, so
 an already-shipped GUI has no arm for the new value and reaches `assert(false)`,
-which is live in release because the build strips `NDEBUG` globally.
+which is live in release because the build strips `NDEBUG` globally. The value
+now also covers a wallet that is locked when the spend is built.
 
 Note this is a RUNTIME failure. `-Wall` is back on the main targets (issue
 #3387), so `-Wswitch` does flag a missing arm when this tree is built as a
