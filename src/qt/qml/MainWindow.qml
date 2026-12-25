@@ -40,6 +40,23 @@ ApplicationWindow {
         objectName: "walletPrompts"
     }
 
+    // It lives here, not in a page, so a page change does not close it.
+    SignVerifyDialog {
+        id: signVerifyDialog
+    }
+
+    // Opens the sign or the verify tab; an empty address leaves the fields as
+    // they are. While a prompt is open it does nothing: the dialog would cover
+    // the prompt and take the keyboard from its passphrase field.
+    function openSignVerify(verify, address) {
+        if (unlockDialog.visible || walletPrompts.promptOpen) return
+        if (verify) {
+            signVerifyDialog.openVerify(address)
+        } else {
+            signVerifyDialog.openSign(address)
+        }
+    }
+
     // The view on show: the path the tab menu last switched to. The loader's
     // source holds a resolved URL, so it is not compared with a path.
     property string currentPath: "OverviewView.qml"
@@ -120,11 +137,14 @@ ApplicationWindow {
         }
     }
 
-    // A view asks for another view by its path; the tab menu switches to it.
+    // A view asks for another view by its path; the tab menu switches to it. An
+    // address page asks to sign with, or verify against, its current address.
     Connections {
         target: loader.item
         ignoreUnknownSignals: true
         function onNavigateRequested(path) { menu.select(path) }
+        function onSignRequested(address) { window.openSignVerify(false, address) }
+        function onVerifyRequested(address) { window.openSignVerify(true, address) }
     }
 
     // An accepted URI has filled the send page: switch to it. The root shows

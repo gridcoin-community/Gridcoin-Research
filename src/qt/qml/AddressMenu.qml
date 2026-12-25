@@ -1,8 +1,8 @@
 /*
     The context menu of an address-book row: AddressBookPage's Copy, Copy Label,
-    Edit, and Delete for an entry that can be deleted, without its QR code, sign
-    and verify entries. The page that opens it answers its signals for the
-    current row.
+    Edit, Delete for an entry that can be deleted, and Sign Message for an
+    address of this wallet or Verify Message for somebody else's; without its QR
+    code entry. The page that opens it answers its signals for the current row.
 */
 import QtQuick
 import QtQuick.Controls
@@ -15,11 +15,18 @@ Menu {
     // Delete is offered, and can be used now.
     property bool canDelete: false
     property bool deleteEnabled: true
+    // Sign Message and Verify Message are offered, and can be used while the
+    // page has a current row.
+    property bool canSign: false
+    property bool canVerify: false
+    property bool entryCurrent: true
 
     signal copyLabel()
     signal copyAddress()
     signal edit()
     signal remove()
+    signal sign()
+    signal verify()
 
     // The labels are AddressBookPage's, with the translations those have. The
     // mnemonic marker is removed, as in WalletPromptDialog.
@@ -65,5 +72,21 @@ Menu {
         height: addressMenu.canDelete ? implicitHeight : 0
         enabled: addressMenu.deleteEnabled
         onTriggered: addressMenu.remove()
+    }
+    MenuItem {
+        objectName: "menuSign"
+        text: addressMenu.mnemonicFree(qsTranslate("AddressBookPage", "Sign &Message"))
+        visible: addressMenu.canSign
+        height: addressMenu.canSign ? implicitHeight : 0
+        enabled: addressMenu.entryCurrent
+        onTriggered: addressMenu.sign()
+    }
+    MenuItem {
+        objectName: "menuVerify"
+        text: addressMenu.mnemonicFree(qsTranslate("AddressBookPage", "&Verify Message"))
+        visible: addressMenu.canVerify
+        height: addressMenu.canVerify ? implicitHeight : 0
+        enabled: addressMenu.entryCurrent
+        onTriggered: addressMenu.verify()
     }
 }

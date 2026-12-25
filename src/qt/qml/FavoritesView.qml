@@ -15,6 +15,13 @@ Rectangle {
     // is none.
     property string pendingAddress: ""
 
+    // The user wants to verify a message signed with `address`.
+    signal verifyRequested(string address)
+
+    function requestVerify() {
+        if (addressListView.currentItem) main.verifyRequested(addressListView.currentItem.entryAddress)
+    }
+
     // Makes the row of `address` current, now or once the list has it: the
     // wallet's notification can arrive after the answer.
     function selectAddress(address) {
@@ -70,9 +77,12 @@ Rectangle {
         id: addressMenu
         canDelete: true
         deleteEnabled: main.canDelete
+        canVerify: true
+        entryCurrent: addressListView.currentItem !== null
         onCopyLabel: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryLabel)
         onCopyAddress: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryAddress)
         onEdit: if (addressListView.currentItem) addressListView.currentItem.launchEditDialog()
+        onVerify: main.requestVerify()
         onRemove: main.askDelete()
     }
 
@@ -403,21 +413,14 @@ Rectangle {
                 }
             }
             Button {
-                id: verifyMessageButton
+                objectName: "verifyMessageButton"
                 text: qsTr("Verify Message")
+                enabled: addressListView.currentItem !== null
+                onClicked: main.requestVerify()
                 icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_verify_light.svg","qrc:/icons/buttons/ic_btn_verify_dark.svg")
                 anchors {
                     verticalCenter: parent.verticalCenter
                     right: parent.right
-                    rightMargin: 10
-                }
-            }
-            Button {
-                text: qsTr("Sign Message")
-                icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
-                anchors {
-                    verticalCenter: parent.verticalCenter
-                    right: verifyMessageButton.left
                     rightMargin: 10
                 }
             }

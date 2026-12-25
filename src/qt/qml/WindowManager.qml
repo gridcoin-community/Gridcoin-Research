@@ -110,6 +110,18 @@ Item {
         }
         menu: Menu {
             MenuItem {
+                objectName: "traySignMessage"
+                text: qsTranslate("BitcoinGUI", "Sign &message...")
+                enabled: Shell.shown
+                onTriggered: showSignVerify(false)
+            }
+            MenuItem {
+                objectName: "trayVerifyMessage"
+                text: qsTranslate("BitcoinGUI", "&Verify message...")
+                enabled: Shell.shown
+                onTriggered: showSignVerify(true)
+            }
+            MenuItem {
                 id: trayQuit
                 text: qsTr("Quit")
                 // As in the Widgets front end, the tray offers no action until
@@ -134,6 +146,22 @@ Item {
             }
             MenuItem { text: qsTr("Snapshot Download")}
             MenuItem {text: qsTr("Export")}
+            Menu {
+                objectName: "signMenu"
+                title: qsTranslate("BitcoinGUI", "Sign &message")
+                MenuItem {
+                    objectName: "fileSignMessage"
+                    text: qsTranslate("BitcoinGUI", "Sign &message...")
+                    enabled: Shell.shown
+                    onTriggered: showSignVerify(false)
+                }
+                MenuItem {
+                    objectName: "fileVerifyMessage"
+                    text: qsTranslate("BitcoinGUI", "&Verify message...")
+                    enabled: Shell.shown
+                    onTriggered: showSignVerify(true)
+                }
+            }
             MenuItem {
                 id: aboutMenuItem
                 role: MenuItem.AboutRole
@@ -200,6 +228,7 @@ Item {
     // The main window's state is changed only through the QWindow methods:
     // Qt 6.7 and later defer a QML property write that shows or minimizes a
     // window whose parent is this Item, which is in no window itself.
+    // Returns true when the main window is the one activated.
     function showMainWindow() {
         createMainWindow()
         // setVisible(true) keeps a maximized window maximized; show() would
@@ -223,7 +252,18 @@ Item {
         }
         const notice = securityHost.raiseNotices()
         if (notice !== null) active = notice
-        if (!Shell.raiseModalWindow()) active.requestActivate()
+        if (Shell.raiseModalWindow()) return false
+        active.requestActivate()
+        return active === mainWindow
+    }
+
+    // Brings the main window back and opens its sign or verify tab, unless
+    // showMainWindow() activated another window: that one has the keyboard,
+    // and a field here would get it when it closes. Nothing happens before the
+    // main window was first shown, or once Shell.quitRequested is set.
+    function showSignVerify(verify) {
+        if (!Shell.shown || Shell.quitRequested) return
+        if (showMainWindow()) mainWindow.openSignVerify(verify, "")
     }
 
     function showMainWindowMinimized() {

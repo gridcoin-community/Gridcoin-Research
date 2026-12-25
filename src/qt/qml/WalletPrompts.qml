@@ -15,6 +15,9 @@ Item {
     // none is open.
     property double sendConfirmId: 0
     property double feeId: 0
+    // A prompt is on show.
+    readonly property bool promptOpen: sendConfirmPrompt.visible || feePrompt.visible
+                                       || resultPrompt.visible || outOfSyncPrompt.visible
     // Results that arrived while resultPrompt was open or waiting to reopen,
     // as {title, text}, in arrival order.
     property var pendingResults: []

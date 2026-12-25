@@ -15,6 +15,13 @@ Rectangle {
     // is none.
     property string pendingAddress: ""
 
+    // The user wants to sign a message with `address`.
+    signal signRequested(string address)
+
+    function requestSign() {
+        if (addressListView.currentItem) main.signRequested(addressListView.currentItem.entryAddress)
+    }
+
     // Makes the row of `address` current, now or once the list has it: the
     // wallet's notification can arrive after the answer.
     function selectAddress(address) {
@@ -54,9 +61,12 @@ Rectangle {
 
     AddressMenu {
         id: addressMenu
+        canSign: true
+        entryCurrent: addressListView.currentItem !== null
         onCopyLabel: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryLabel)
         onCopyAddress: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryAddress)
         onEdit: if (addressListView.currentItem) addressListView.currentItem.launchEditDialog()
+        onSign: main.requestSign()
     }
 
     Rectangle {
@@ -405,7 +415,10 @@ Rectangle {
                 }
             }
             Button {
+                objectName: "signMessageButton"
                 text: qsTr("Sign Message")
+                enabled: addressListView.currentItem !== null
+                onClicked: main.requestSign()
                 icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
                 anchors {
                     verticalCenter: parent.verticalCenter
