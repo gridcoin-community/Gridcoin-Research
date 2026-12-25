@@ -114,6 +114,14 @@ Item {
         }
     }
 
+    // Shown as the Widgets window shows it, whatever the user is looking at.
+    Connections {
+        target: PsgtPool
+        function onSignatureRequested(title, text) {
+            showNotice("information", title, text)
+        }
+    }
+
     // The wallet's passphrase window and its notices. It hides its own windows
     // on Shell.hideMainRequested, as the root does.
     SecurityHost {
