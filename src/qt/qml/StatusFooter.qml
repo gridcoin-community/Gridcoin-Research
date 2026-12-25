@@ -138,6 +138,8 @@ Rectangle {
                          : MMPTheme.themeSelect("qrc:/icons/statusbar/ic_beacon_offline_light.svg","qrc:/icons/statusbar/ic_beacon_offline_dark.svg")
             iconSize: iconsRow.iconSize
             text: ResearcherSummary.beaconToolTip
+            cursorShape: Qt.PointingHandCursor
+            onClicked: ResearcherSetup.requestOpen()
         }
         HelpHover {
             id: scraperIcon

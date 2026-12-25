@@ -517,6 +517,28 @@ Rectangle {
                                 verticalCenter: parent.verticalCenter
                             }
                         }
+                        Row {
+                            spacing: 8
+                            anchors {
+                                right: researcherHelp.left
+                                rightMargin: 8
+                                verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                objectName: "researcherActionNeeded"
+                                visible: ResearcherSummary.actionNeeded
+                                text: qsTranslate("OverviewPage", "Action Needed")
+                                color: MMPTheme.cCarminePink
+                            }
+                            HelpHover {
+                                objectName: "researcherSetupButton"
+                                imageSource: MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_settings_blue.svg",
+                                                                  "qrc:/icons/tabmenu/ic_menu_settings_white.svg")
+                                text: qsTranslate("OverviewPage", "Open the researcher/beacon configuration wizard.")
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ResearcherSetup.requestOpen()
+                            }
+                        }
                     }
 
                     GridLayout {

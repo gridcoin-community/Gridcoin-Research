@@ -1,9 +1,9 @@
 /*
     The wallet operations' prompts: the send confirmation, the fee question,
     the send result, a rejected URI, the out-of-sync warning, an address-book
-    change that failed when nobody waited for it, and the result of a vote
-    whose window was closed. They live in the main window, so a prompt never
-    closes with the view that asked for it.
+    change that failed when nobody waited for it, the result of a vote whose
+    window was closed, and the researcher wizard's notices. They live in the
+    main window, so a prompt never closes with the view that asked for it.
 */
 import QtQuick
 import Gridcoin.Qml
@@ -73,6 +73,18 @@ Item {
             if (message !== "") walletPrompts.showResult(title, message)
         }
         function onUriRejected(title, text) {
+            walletPrompts.showResult(title, text)
+        }
+    }
+
+    Connections {
+        target: ResearcherSetup
+        // The wizard does not open while the wallet is out of sync.
+        function onNotInSync(title, text) {
+            walletPrompts.showResult(title, text)
+        }
+        // A save that failed when the wizard was closed already.
+        function onResultAfterClose(title, text) {
             walletPrompts.showResult(title, text)
         }
     }

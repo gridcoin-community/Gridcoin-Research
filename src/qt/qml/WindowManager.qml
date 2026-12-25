@@ -91,6 +91,19 @@ Item {
         }
     }
 
+    // The researcher wizard. Its window belongs to the root, so the tray can
+    // open it while the main window is hidden.
+    Connections {
+        target: ResearcherSetup
+        function onOpenRequested() {
+            showOnboardingWindow()
+        }
+        // The notice is shown in the main window, by WalletPrompts.
+        function onNotInSync(title, text) {
+            showMainWindow()
+        }
+    }
+
     Connections {
         target: Polls
         function onNotice(title, text) {
@@ -119,6 +132,12 @@ Item {
             if (reason === SystemTrayIcon.Trigger && Shell.shown && !Shell.quitRequested) showMainWindow()
         }
         menu: Menu {
+            MenuItem {
+                id: trayResearcher
+                text: qsTranslate("BitcoinGUI", "&Researcher Wizard...")
+                enabled: Shell.shown
+                onTriggered: ResearcherSetup.requestOpen()
+            }
             MenuItem {
                 id: trayQuit
                 text: qsTr("Quit")
@@ -183,6 +202,12 @@ Item {
                          && (WalletSummary.encryptionStatus === WalletSummary.Unlocked
                              || WalletSummary.encryptionStatus === WalletSummary.UnlockedForStakingOnly)
                 onTriggered: Security.lock()
+            }
+            MenuItem {
+                id: researcherMenuItem
+                text: qsTranslate("BitcoinGUI", "&Researcher Wizard...")
+                enabled: Shell.shown
+                onTriggered: ResearcherSetup.requestOpen()
             }
         }
         Menu {
@@ -303,10 +328,25 @@ Item {
     }
 
     function showOnboardingWindow() {
-        var component = Qt.createComponent("OnboardingWindow.qml")
-        onboardingWindow = component.createObject(root)
-        onboardingWindow.onboardingFinished.connect(showMainWindow)
-        onboardingWindow.show()
+        if (!onboardingWindow) {
+            var component = Qt.createComponent("OnboardingWindow.qml")
+            onboardingWindow = component.createObject(root)
+            onboardingWindow.onboardingFinished.connect(showMainWindow)
+            onboardingWindow.onClosing.connect(onboardingWindowClosed)
+        }
+        onboardingWindow.showNormal()
+        onboardingWindow.raise()
+        if (!Shell.raiseModalWindow()) onboardingWindow.requestActivate()
+    }
+
+    // The user closed the wizard's window, or it closed itself at the end.
+    // Hiding it, as the teardown does, is no close.
+    function onboardingWindowClosed() {
+        const closed = onboardingWindow
+        onboardingWindow = null
+        ResearcherSetup.close()
+        // Destroyed only after its close has finished.
+        Qt.callLater(() => closed.destroy())
     }
 
     function showAboutWindow() {
