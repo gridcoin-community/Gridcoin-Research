@@ -281,6 +281,18 @@ void PollListModel::setNow(qint64 now)
     emit dataChanged(index(0), index(rowCount() - 1), {RemainingRole, UrgentRole, CanVoteRole});
 }
 
+QStringList PollListModel::nameExpiring(qint64 now, double hours, QSet<QString>& named) const
+{
+    QStringList titles;
+    for (const PollRow& row : m_rows) {
+        if (row.finished || row.self_voted || named.contains(row.id)) continue;
+        if (static_cast<double>(row.expiration - now) > hours * 3600.0) continue;
+        named.insert(row.id);
+        titles << row.title;
+    }
+    return titles;
+}
+
 QVariantMap PollListModel::snapshot(const QString& id) const
 {
     const int i = find(id);

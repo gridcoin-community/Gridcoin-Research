@@ -146,6 +146,12 @@ public:
     //! Sets the clock the remaining times are told by, in Unix seconds.
     void setNow(qint64 now);
 
+    //! The titles of the polls to remind the user of, by the rule of
+    //! VotingModel::getExpiringPollsNotNotified: not finished, not voted on,
+    //! ending within `hours` of `now`, in Unix seconds, and not in `named`
+    //! yet, which takes their ids.
+    QStringList nameExpiring(qint64 now, double hours, QSet<QString>& named) const;
+
     //! The poll `id` as plain values for a window, or an empty map. It does not
     //! follow later reads.
     QVariantMap snapshot(const QString& id) const;

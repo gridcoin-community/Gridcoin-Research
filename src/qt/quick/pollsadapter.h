@@ -30,6 +30,7 @@
 class QmlCallRunner;
 class QQmlEngine;
 class QJSEngine;
+class OptionsModel;
 class VotingModel;
 
 namespace interfaces {
@@ -48,6 +49,10 @@ class VotingManager;
 //! refresh(). While VotingModel::available() is false nothing is read and the
 //! lists are empty. A read that fails is logged and keeps the lists; one that
 //! lost the connection is the runner's to report.
+//!
+//! It also tells what the Widgets front end tells of polls with notices, while
+//! the user has them enabled: a new poll, and once per run each poll that is
+//! about to end without the user's vote.
 class PollsAdapter : public QObject
 {
     Q_OBJECT
@@ -95,8 +100,9 @@ public:
     //! not change. Empty when no list holds the poll.
     Q_INVOKABLE QVariantMap snapshot(const QString& id) const;
 
-    //! What the timer does: tells the remaining times anew and reads the
-    //! active polls.
+    //! What the timer does: tells the remaining times anew, reads the active
+    //! polls and gives notice of those about to end, among the ones held now
+    //! and, once the read has been delivered, among the ones it found.
     void tick();
     //! Replaces the system clock, which tells Unix seconds.
     void setClock(std::function<qint64()> clock);
@@ -126,6 +132,9 @@ signals:
     void completedShownChanged();
     void searchTextChanged();
     void sortChanged();
+    //! A notice to show the user. The text can hold polls' titles, which anyone
+    //! can write, so it is plain text.
+    void notice(const QString& title, const QString& text);
 
 private:
     //! One tab: its polls, the sorted and searched view of them, and its read.
@@ -149,7 +158,10 @@ private:
 
     const List& shown() const { return m_completed_shown ? m_completed : m_active; }
     void onAvailableChanged();
+    void onNewPoll();
     void onNewVote(const QString& id);
+    //! Gives one notice of the active polls that are about to end.
+    void nameExpiring();
     void readActive() { postRead(m_active); }
     void postRead(List& list);
     void deliverRead(List& list, uint64_t epoch, const ReadResult& result);
@@ -158,6 +170,7 @@ private:
 
     int m_marker;
     VotingModel* m_voting{nullptr};
+    OptionsModel* m_options{nullptr};
     interfaces::VotingManager* m_voting_manager{nullptr};
     QmlCallRunner* m_runner{nullptr};
     std::function<bool(const std::string&)> m_is_disconnect;
@@ -170,6 +183,11 @@ private:
     List m_active;
     List m_completed;
     bool m_available{false};
+    //! The ids of the polls a notice has named; kept for the life of the process.
+    QSet<QString> m_named;
+    //! The next active polls that arrive are to be judged for a notice. Set by
+    //! the timer, and kept when its read fails.
+    bool m_name_after_read{false};
     bool m_completed_shown{false};
     QString m_search_text;
     int m_sort_column{PollListModel::Expiration};

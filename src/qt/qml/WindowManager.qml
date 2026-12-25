@@ -23,6 +23,9 @@ Item {
     // The window of the current message, or of the last dismissed one until
     // showNextCoreMessage() destroys it.
     property var coreMessageWindow: null
+    // The last notice showNotice() was given.
+    property string noticeTitle: ""
+    property string noticeText: ""
 
     // The stored theme. The root loads before the models attach, so this
     // first shows the default and then follows Settings.appliedTheme, at
@@ -85,6 +88,13 @@ Item {
             // A quit was requested first, as for the tray.
             if (Shell.quitRequested) return
             if (mainWindow) showMainWindow()
+        }
+    }
+
+    Connections {
+        target: Polls
+        function onNotice(title, text) {
+            showNotice("information", title, text)
         }
     }
 
@@ -188,6 +198,16 @@ Item {
             title: qsTr("&Help")
         }
 
+    }
+
+    // Shows a notice outside the wallet's windows. `kind` is "information",
+    // "warning" or "error"; both texts are plain and already translated.
+    function showNotice(kind, title, text) {
+        noticeTitle = title
+        noticeText = text
+        trayIcon.showMessage(title, text, kind === "error" ? SystemTrayIcon.Critical
+                                          : kind === "warning" ? SystemTrayIcon.Warning
+                                                               : SystemTrayIcon.Information)
     }
 
     function showSplashScreen() {
