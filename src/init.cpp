@@ -1169,13 +1169,18 @@ void SetupServerArgs()
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-maintainbackupretention", "Activate retention management of backup files (default: 0)",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
-    argsman.AddArg("-walletbackupretainnumfiles=<n>", "Specify maximum number of backup files to retain (default: 365). "
-                                                  "Note that the actual files retained is the greater of this setting "
-                                                  "and the other setting -walletbackupretainnumdays.",
+    argsman.AddArg("-walletbackupretainnumfiles=<n>", "Number of newest backup files of each type to keep (default: 365 when "
+                                                  "-walletbackupretainnumdays is not set either, otherwise 0). A backup is "
+                                                  "kept if either setting keeps it. 0 keeps none by number, so "
+                                                  "-walletbackupretainnumdays alone decides and older backups are deleted. "
+                                                  "If at least one is given and none given is 7 or more, both count as 7.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
-    argsman.AddArg("-walletbackupretainnumdays=<n>", "Specify maximum number of backup files to retain (default: 365). "
-                                                  "Note that the actual files retained is the greater of this setting "
-                                                  "and the other setting -walletbackupretainnumfiles.",
+    argsman.AddArg("-walletbackupretainnumdays=<n>", "Number of days of backups to keep (default: 365 when "
+                                                  "-walletbackupretainnumfiles is not set either, otherwise 0). A backup is "
+                                                  "kept if either setting keeps it. 0 keeps none by age, so "
+                                                  "-walletbackupretainnumfiles alone decides and backups past that number "
+                                                  "are deleted. If at least one is given and none given is 7 or more, "
+                                                  "both count as 7.",
                    ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-enableaccounts", "DEPRECATED: Enable accounting functionality (default: 0)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::WALLET);
