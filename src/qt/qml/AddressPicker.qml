@@ -1,7 +1,7 @@
 /*
     Picks one address from a list of the address book, as AddressBookPage does
     when it is opened for sending: a double click, Return or OK picks the
-    selected entry. The page that opens it answers picked().
+    selected entry. What opens it answers picked().
 */
 import QtQuick
 import QtQuick.Controls
