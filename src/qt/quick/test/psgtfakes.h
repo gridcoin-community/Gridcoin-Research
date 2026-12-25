@@ -8,6 +8,7 @@
 #include <interfaces/psgt.h>
 #include <qt/test/modelfakes.h>
 
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -17,14 +18,16 @@
 namespace qml_test {
 
 //! A scripted interfaces::PSGTPoolContext. It logs every workbench call with
-//! its thread and its bytes, and can hold one kind of call at a latch. It takes
-//! any bytes for a PSGT, and a description's txid is the bytes as text, so a
-//! report shows which PSGT it is about. Set the canned answers while no call
-//! runs.
+//! its thread and its bytes, and each of the pool's reads with its thread, and
+//! can hold one kind of call at a latch. It takes any bytes for a PSGT, and a
+//! description's txid is the bytes as text, so a report shows which PSGT it is
+//! about. Set the canned answers while no call runs; setPool() works at any
+//! time.
 class ScriptedPSGTPool : public interfaces::PSGTPoolContext
 {
 public:
-    enum class Method { Decode, Describe, Sign, Combine, PoolStatus, HasSignature, Submit, Finalize };
+    enum class Method { Decode, Describe, Sign, Combine, PoolStatus, HasSignature, Submit, Finalize, Entries, MustSign };
+    using Rows = std::vector<interfaces::PSGTPoolRow>;
 
     struct Call {
         Method method;
@@ -32,6 +35,8 @@ public:
         //! The PSGTs the call was given: one, combinePSGTs()'s list, or none
         //! for poolStatus().
         std::vector<interfaces::PSGTBytes> psgts;
+        //! The revision walletMustSignRevision() was asked about.
+        std::string revision;
     };
 
     // The canned answers. A sign or a combine that succeeds without a PSGT of
@@ -61,6 +66,14 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_held = method;
         m_latch = &latch;
+    }
+
+    //! The pool: entries() answers with each of `reads` in turn, and with the
+    //! last one from then on. A held read takes its answer when it is let go.
+    void setPool(const std::vector<Rows>& reads)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pools.assign(reads.begin(), reads.end());
     }
 
     std::vector<Call> log() const
@@ -142,20 +155,38 @@ public:
         return m_finalize;
     }
 
-    // The pool page's calls, which the workbench does not make.
-    std::vector<interfaces::PSGTPoolRow> entries() override { return {}; }
+    std::vector<interfaces::PSGTPoolRow> entries() override
+    {
+        Enter(Method::Entries, {});
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Rows rows = m_pools.front();
+        if (m_pools.size() > 1) m_pools.pop_front();
+        return rows;
+    }
+    //! As the node answers: about the pool as it is, so false for a revision
+    //! that is not in the next entries() list.
+    bool walletMustSignRevision(const std::string& revision) override
+    {
+        Enter(Method::MustSign, {}, revision);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const interfaces::PSGTPoolRow& row : m_pools.front()) {
+            if (row.revision_hex == revision) return row.relevance == interfaces::PSGTRelevance::MINE_AWAITING_YOU;
+        }
+        return false;
+    }
+
+    // Not called by the module.
     interfaces::PSGTSignStatus signPoolEntry(const std::string&, std::string&, std::string&) override { return {}; }
     bool removePoolEntry(const std::string&) override { return false; }
     interfaces::PSGTBytes poolEntryPsgt(const std::string&) override { return {}; }
-    bool walletMustSignRevision(const std::string&) override { return false; }
 
 private:
-    void Enter(Method method, std::vector<interfaces::PSGTBytes> psgts)
+    void Enter(Method method, std::vector<interfaces::PSGTBytes> psgts, const std::string& revision = {})
     {
         qt_test::FakeLatch* latch = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_log.push_back(Call{method, std::this_thread::get_id(), std::move(psgts)});
+            m_log.push_back(Call{method, std::this_thread::get_id(), std::move(psgts), revision});
             if (method == m_held) latch = m_latch;
         }
         if (latch) latch->wait();
@@ -163,6 +194,8 @@ private:
 
     mutable std::mutex m_mutex;
     std::vector<Call> m_log;
+    //! Never empty; it starts as one read of an empty pool.
+    std::deque<Rows> m_pools = std::deque<Rows>(1);
     Method m_held{Method::Decode};
     qt_test::FakeLatch* m_latch{nullptr};
 };
