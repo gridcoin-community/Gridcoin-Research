@@ -141,7 +141,7 @@ static void RegisterMetaTypes()
 
 int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& optionsModel,
                     interfaces::Node& gui_node, interfaces::Init* interface_init,
-                    const GuiIpcInfo& ipc_info);
+                    const GuiIpcInfo& ipc_info, bool& core_started);
 
 //! Early, deliberately LIMITED local settings read — run in main() BEFORE the Qt
 //! translator is installed and BEFORE the Intro data-directory dialog.
@@ -1541,10 +1541,20 @@ int main(int argc, char *argv[])
     }
 
     /** Start Qt as normal before it was moved into this function **/
-    StartGridcoinQt(argc, argv, app, *optionsModel, *gui_node, interface_init, ipc_info);
+    bool core_started = false;
+    StartGridcoinQt(argc, argv, app, *optionsModel, *gui_node, interface_init, ipc_info, core_started);
 
     // We received a request to remove blockchain data so client user can start to sync from 0
-    if (fResetBlockchainRequest)
+    const UpgradeQt::ResetAction reset_action =
+        UpgradeQt::DecideReset(fResetBlockchainRequest, core_started, StopWasRequested());
+
+    if (reset_action == UpgradeQt::ResetAction::Keep)
+    {
+        GUILogPrintf("A reset of the blockchain data was requested during the start, and the wallet was asked to "
+                     "stop. The data is kept; the next start checks it again.");
+    }
+
+    else if (reset_action != UpgradeQt::ResetAction::None)
     {
         UpgradeQt resetblockchain;
 
@@ -1558,7 +1568,7 @@ int main(int argc, char *argv[])
         //
         CTxDB().Close();
 
-        if (resetblockchain.ResetBlockchain(app))
+        if (resetblockchain.ResetBlockchain(app, reset_action == UpgradeQt::ResetAction::Delete))
             GUILogPrintf("ResetBlockchainData: success");
 
         else
@@ -1570,7 +1580,7 @@ int main(int argc, char *argv[])
 
 int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& optionsModel,
                     interfaces::Node& gui_node, interfaces::Init* interface_init,
-                    const GuiIpcInfo& ipc_info)
+                    const GuiIpcInfo& ipc_info, bool& core_started)
 {
     // Set global boolean to indicate intended presence of GUI to core.
     fQtActive = true;
@@ -1724,7 +1734,10 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
             if (splashref)
                 splash.finish();
 
-            if (!ShutdownRequested()) {
+            // A start that failed has requested the shutdown before the core counts as ready.
+            core_started = !ShutdownRequested();
+
+            if (core_started) {
                 // Put this in a block, so that the Model objects are cleaned up
                 // before calling Shutdown(). interface_init (created above, ahead
                 // of the readiness wait) outlives every model constructed here.
