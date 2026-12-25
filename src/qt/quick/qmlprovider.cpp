@@ -8,6 +8,7 @@
 #include <qt/quick/addressbookadapter.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
+#include <qt/quick/psgtpooladapter.h>
 #include <qt/quick/psgtworkbench.h>
 #include <qt/quick/pollsadapter.h>
 #include <qt/quick/pollsubmitter.h>
@@ -70,6 +71,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_diagnostics = std::make_unique<Diagnostics>(m_marker);
     m_wallet_backup = std::make_unique<WalletBackup>(m_marker, *m_shell, *m_wallet_ops);
     m_address_book = std::make_unique<AddressBookAdapter>(m_marker, *m_wallet_ops);
+    m_psgt_pool = std::make_unique<PsgtPool>(m_marker);
 }
 
 QmlProvider::~QmlProvider()
@@ -205,6 +207,11 @@ WalletBackup& QmlProvider::walletBackup()
 AddressBookAdapter& QmlProvider::addressBook()
 {
     return *m_address_book;
+}
+
+PsgtPool& QmlProvider::psgtPool()
+{
+    return *m_psgt_pool;
 }
 
 int QmlProvider::marker() const

@@ -15,6 +15,7 @@
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/pollsadapter.h>
 #include <qt/quick/pollsubmitter.h>
+#include <qt/quick/psgtpooladapter.h>
 #include <qt/quick/psgtworkbench.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
@@ -229,6 +230,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->settings().attach(models.client, models.client.getOptionsModel(), *m_runner);
     if (models.psgt) {
         m_provider->psgtWorkbench().attach(*models.psgt, models.client.getOptionsModel(), *m_runner);
+        m_provider->psgtPool().attach(*models.psgt, models.client, *m_runner);
     }
     m_provider->network().attach(models.client, *m_runner);
     m_provider->debugInfo().attach(models.client, *m_runner);
@@ -375,6 +377,7 @@ void QmlFrontEnd::detachPSGT()
 {
     m_psgt = nullptr;
     m_provider->psgtWorkbench().detach();
+    m_provider->psgtPool().detach();
 }
 
 void QmlFrontEnd::onDetachStarting() noexcept

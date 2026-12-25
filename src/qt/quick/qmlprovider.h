@@ -14,6 +14,7 @@ class Clipboard;
 class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
+class PsgtPool;
 class PsgtWorkbench;
 class PollsAdapter;
 class PollSubmitter;
@@ -77,6 +78,7 @@ public:
     DebugInfo& debugInfo();
     Diagnostics& diagnostics();
     AddressBookAdapter& addressBook();
+    PsgtPool& psgtPool();
     int marker() const;
 
 private:
@@ -105,6 +107,7 @@ private:
     std::unique_ptr<DebugInfo> m_debug_info;
     std::unique_ptr<Diagnostics> m_diagnostics;
     std::unique_ptr<AddressBookAdapter> m_address_book;
+    std::unique_ptr<PsgtPool> m_psgt_pool;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H
