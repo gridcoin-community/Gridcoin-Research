@@ -173,6 +173,18 @@ namespace ipc {
 //! Major 5 carries everything major 4 had through minor 2 (above), and the
 //! minor restarts at 0.
 //!
+//! Minor 1 (under major 5): WalletTxDetail gained `feePresent @39` and
+//! `blockHashPresent @40`, and its DebitOut and InputInfo each gained
+//! `addressPresent @4` (wallet_tx_source.capnp), which carry `has_fee`,
+//! `has_block_hash` and `has_address`. The released `hasFee`, `hasBlockHash` and
+//! `hasAddress` sit beside fields named `fee`, `blockHash` and `address`, so
+//! mpgen read each as that field's presence companion and mapped no member to
+//! it: none of the flags crossed. Additive, so an old node still talks to a new
+//! GUI, but it leaves the flags false, and the transaction details then show
+//! every transaction as not yet in the chain and leave out the fee, the address
+//! each debit paid and the address of each input. The minor turns that into the
+//! "Update the node" hard fail at connect.
+//!
 //! Protocol 2: on Windows the GUI identifies itself to the node before it
 //! authenticates. It calls Init.beginAttest (@17), writes the nonce into the
 //! one-shot named pipe that names, and calls Init.finishAttest (@18)
@@ -182,7 +194,7 @@ namespace ipc {
 //! meets UNIMPLEMENTED from an older node's beginAttest and stops before it
 //! presents its cookie. On POSIX the order is unchanged.
 constexpr uint32_t IPC_SCHEMA_MAJOR = 5;
-constexpr uint32_t IPC_SCHEMA_MINOR = 0;
+constexpr uint32_t IPC_SCHEMA_MINOR = 1;
 constexpr uint32_t IPC_PROTOCOL_VERSION = 2;
 
 //! Domain-separation tag hashed into the node identity token. Bump the suffix if
