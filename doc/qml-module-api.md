@@ -113,7 +113,31 @@ the options model.
 | `accrualText` | property, string | The pending accrual in the display unit, masked; "..." while out of sync. |
 | `accrualNearLimit` | property, bool | The accrual is near its limit. |
 | `beaconVisible`, `beaconActive`, `beaconToolTip` | properties | The beacon icon: hidden for a non-cruncher and in pool mode; its tooltip (rich text, values escaped) is refreshed every 60 s for the beacon age. |
+| `actionNeeded` | property, bool | The overview's "Action Needed" label, as `OverviewPage::updateResearcherAlert` shows it. |
 | `summaryChanged` | signal | Any property changed. |
+
+`ResearcherSetup` (singleton): the researcher wizard's pages, choices and calls. Lane: serial for
+`next()` with staking only, none for the rest. Only the two mode pages and the staking-only page exist yet: a wizard
+that would start on another starts on the mode page, and solo and pool cannot be chosen.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `page` | property, enum `Page` | `ModePage`, `ModeDetailPage`, `EmailPage`, `ProjectsPage`, `BeaconPage`, `AuthPage`, `SummaryPage`, `NoncruncherPage`, `PoolPage`, `PoolSummaryPage` or `ProofPage`, the Widgets wizard's pages. |
+| `saved` | property, bool | On the staking-only page: the core has the mode. |
+| `chosenMode` | property, read and write, enum `Choice` | `NoChoice`, `SoloChoice`, `PoolChoice` or `NoncruncherChoice`. Refused while `busy`, and for a mode that is not available. |
+| `modeAvailable(choice)` | method, returns bool | Whether the mode's pages exist: false for solo and the pool for now. |
+| `unavailableText` | property, constant, string | The sentence on the mode pages about the modes that cannot be chosen. |
+| `canGoBack`, `canContinue`, `canStartOver` | properties, bool | Whether `back()`, `next()` and `startOver()` do anything; false while `busy`. |
+| `busy` | property, bool | The wizard saves a mode. |
+| `errorText` | property, string | Why the last step failed, or empty. Plain text. |
+| `requestOpen()` | method | Opens the wizard from its start, or brings the open one to the front. Does nothing unattached or after a quit request. |
+| `close()` | method | The user closed the window; only the root calls it. |
+| `back()`, `next()`, `startOver()`, `showModeDetail()` | methods | Move between the pages. |
+| `openRequested()` | signal | The root shows or raises the window. |
+| `notInSync(title, text)` | signal | `requestOpen()` was refused because the wallet is out of sync; shown in the main window. |
+| `resultAfterClose(title, text)` | signal | A save failed after its wizard was closed; shown in the main window. |
+| `viewChanged()`, `changed()` | signals | `page` or `saved` changed; any other property changed. |
 
 `RecentTransactions` (singleton): the overview's recent transaction list, a list model over
 the `VIEW_OVERVIEW` cursor.
@@ -781,7 +805,7 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 `isCoreReady()` wait) is not reaped before `node` is destroyed on a throw between
 `makeNode()` and the guard. It was posted before `node` existed, so it cannot hold it.
 
-Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, and the `ResearcherContext&` that `PollActions` received from `ModelBundle::researcher_context`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
+Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, the `VotingManager&` that `VotingSummary` and `PollActions` received at `attach()` from `ModelBundle::voting_manager`, and the `ResearcherContext&` that `PollActions` and `ResearcherSetup` received there from `ModelBundle::researcher_context`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
 The calls on the serial lane that stand in for a model method, or are one:
 
@@ -789,12 +813,15 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::submitVote`, called by `PollActions` in place of `VotingModel::sendVote`, once the gate has granted the wallet.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
+- The `ResearcherContext` calls of `ResearcherSetup` that `ResearcherModel` has a method for; "The researcher wizard" below names them.
 - `VotingManager::submitPoll`, `estimatePollFee`, `getPollTypes` and `pollV3Enabled`, and `ResearcherContext::whitelistProjects`, `maxProjectNameLength` and `maxProjectUrlLength`, called by `PollActions` in place of the `VotingModel` methods that make these calls on the GUI thread.
 - `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
 
 Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot and each of the two poll lists on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()`, `PollActions.readPollForm()` and the fee read of `PollActions.createPoll()` are the exceptions: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
 Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
+
+The researcher wizard. `ResearcherSetup` calls `ResearcherContext` itself, because `ResearcherModel`'s methods for the same calls block the GUI thread. `switchMode()` runs on the serial lane, and `busy` holds until its result is delivered. The page follows from the user's choice and that result, never from a push, which can be older than the call. The call takes `cs_main`, so the module's other serial calls wait behind it. After `close()` a delivery changes nothing the wizard shows; it still asks the core for a push, and a save that failed is reported by `resultAfterClose`.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
@@ -885,7 +912,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
   the unlock dialog (`UnlockDialog.qml`), the voting page and its details, vote and create windows
   (`PollView.qml`, `PollDetailsWindow.qml`, `PollVoteWindow.qml` and
-  `PollCreationWindow.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`,
+  `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new
+  `WizardModeDetailPage.qml`, `AddressMenu.qml`, `AddressPicker.qml`,
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
@@ -905,13 +933,14 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
 - Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
-  accepted URI too. It then raises an open core message, the wallet's notices and, last, the
-  application's modal window, and requests activation only for the window it raised last: X11
-  carries out the activation of a window that is being shown once it has appeared, after the
-  raises. A core message, a wallet notice, the About window, its version window and a window
-  opened through `openWindow()` end the same way when they open: one that is not modal stays
-  below an open modal window. When the last core message is closed, the modal window it covered
-  is raised again. A minimized core message or modal window is restored. The window manager has
+  accepted URI too, for the wizard's out-of-sync notice and at the wizard's end. It then raises
+  an open core message, the wallet's notices and, last, the application's modal window, and
+  requests activation only for the window it raised last: X11 carries out the activation of a
+  window that is being shown once it has appeared, after the raises. A core message, a wallet
+  notice, the About window, its version window, the researcher wizard and a window opened
+  through `openWindow()` end the same way when they open: one that is not modal stays below an
+  open modal window. When the last core message is closed, the modal window it covered is
+  raised again. A minimized core message or modal window is restored. The window manager has
   the last word on the order, under Wayland above all. A new application-modal window needs no
   line of its own in any of these places.
 - The debug window, and the diagnostics and command-line options windows that its buttons open,
