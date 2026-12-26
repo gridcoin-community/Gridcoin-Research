@@ -47,6 +47,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -2482,6 +2483,81 @@ BOOST_AUTO_TEST_CASE(the_scraper_reads_the_v15_rules_from_the_chain_tip)
 
     WITH_LOCK(cs_main, nBestHeight = V15_HEIGHT);
     BOOST_CHECK(ScraperTipAtV15());
+}
+
+namespace {
+
+//! Adds a convergence of the time \p timestamp to the past convergences, as the only owner of its manifest.
+void AddPastConvergence(ConvergedScraperStats& stats, const uint32_t key, const int64_t timestamp,
+                        const CScraperManifest_shared_ptr& manifest)
+{
+    ConvergedManifest convergence;
+
+    convergence.timestamp = timestamp;
+    convergence.CScraperConvergedManifest_ptr = manifest;
+
+    stats.PastConvergences[key] = std::make_pair(GRC::QuorumHash(), convergence);
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(a_past_convergence_is_deleted_once_it_is_older_than_the_manifest_retention_time)
+{
+    grc_test::StateGuard guard;
+
+    SetMockTime(1700000000);
+
+    const int64_t oldest_kept = GetAdjustedTime()
+        - WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CMANIFEST_RETENTION_TIME);
+
+    ConvergedScraperStats stats;
+
+    AddPastConvergence(stats, 1, oldest_kept - 1, nullptr);
+    AddPastConvergence(stats, 2, oldest_kept, nullptr);
+    AddPastConvergence(stats, 3, oldest_kept - 3600, nullptr);
+    AddPastConvergence(stats, 4, oldest_kept + 3600, nullptr);
+
+    BOOST_CHECK_EQUAL(stats.DeleteOldConvergenceFromPastConvergencesMap(), 2U);
+
+    BOOST_CHECK_EQUAL(stats.PastConvergences.size(), 2U);
+    BOOST_CHECK_EQUAL(stats.PastConvergences.count(2), 1U);
+    BOOST_CHECK_EQUAL(stats.PastConvergences.count(4), 1U);
+}
+
+// cs_ScraperGlobals is not held while a past convergence is deleted, so another thread can read the scraper settings.
+BOOST_AUTO_TEST_CASE(the_scraper_settings_can_be_read_while_a_past_convergence_is_deleted)
+{
+    grc_test::StateGuard guard;
+
+    SetMockTime(1700000000);
+
+    const int64_t oldest_kept = GetAdjustedTime()
+        - WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CMANIFEST_RETENTION_TIME);
+
+    unsigned int destroyed = 0;
+    unsigned int destroyed_with_settings_free = 0;
+
+    const auto destroy = [&destroyed, &destroyed_with_settings_free](CScraperManifest* manifest) {
+        // The lock is recursive, so only another thread can tell whether it is free.
+        std::thread([&destroyed_with_settings_free]() {
+            TRY_LOCK(cs_ScraperGlobals, settings_lock);
+
+            if (settings_lock) ++destroyed_with_settings_free;
+        }).join();
+
+        ++destroyed;
+        delete manifest;
+    };
+
+    ConvergedScraperStats stats;
+
+    AddPastConvergence(stats, 1, oldest_kept - 1, CScraperManifest_shared_ptr(new CScraperManifest(), destroy));
+    AddPastConvergence(stats, 2, oldest_kept - 2, CScraperManifest_shared_ptr(new CScraperManifest(), destroy));
+
+    BOOST_REQUIRE_EQUAL(stats.DeleteOldConvergenceFromPastConvergencesMap(), 2U);
+    BOOST_REQUIRE_EQUAL(destroyed, 2U);
+
+    BOOST_CHECK_EQUAL(destroyed_with_settings_free, 2U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
