@@ -137,8 +137,9 @@ thread (section 4).
 | Name | Kind | Meaning |
 |---|---|---|
 | `marker` | property, constant | As for `Shell`. |
+| `available` | property, bool | `VotingModel::available()`: polls are available once the wallet is in sync. False while no model is attached. It changes at once, also while a title read is in flight. |
 | `currentPollTitle` | property, string | `VotingManager::currentPollTitle()` with `VotingModel::getCurrentPollTitle`'s rule (cut to 80 characters, '_' shown as ' '), read while polls are available (`VotingModel::available`, read on the GUI thread): at attach, when they become available, on each new poll and every 60 s. While they are unavailable no read is posted. When they stop being available the title is emptied without a read; if a read is in flight then, it is emptied when that read is delivered, if they are still unavailable. Shown as plain text. Lane: serial. |
-| `currentPollTitleChanged` | signal | `currentPollTitle` changed. |
+| `availableChanged`, `currentPollTitleChanged` | signals | The matching property changed. |
 
 `AboutInfo` (singleton): the About window's version, copyright and version-information
 check.

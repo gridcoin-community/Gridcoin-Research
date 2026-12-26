@@ -21,6 +21,7 @@ private Q_SLOTS:
     void footerFollowsState();
     void buildBannerFromShellState();
     void pollTitleNavigates();
+    void pollCardSaysWhyItIsEmpty();
     void unconfirmedAmountsInBrackets();
     void balanceLabelStaysBelowTheBalance();
     void aboutWindowBindings();

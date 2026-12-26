@@ -36,13 +36,15 @@ class VotingManager;
 //! VotingModel::available() is read on the GUI thread, and while it is false
 //! no read is posted. When polls stop being available the title is emptied
 //! without a read; if a read is in flight then, that happens once the read
-//! is delivered, if polls are still unavailable.
+//! is delivered, if polls are still unavailable. `available` follows the
+//! model at once, so a view can say why there is no title.
 class VotingSummary : public QObject
 {
     Q_OBJECT
     QML_NAMED_ELEMENT(VotingSummary)
     QML_SINGLETON
     Q_PROPERTY(int marker READ marker CONSTANT)
+    Q_PROPERTY(bool available READ available NOTIFY availableChanged)
     Q_PROPERTY(QString currentPollTitle READ currentPollTitle NOTIFY currentPollTitleChanged)
 
 public:
@@ -59,13 +61,16 @@ public:
     //! matching detach().
     void attach(VotingModel& voting, interfaces::VotingManager& voting_manager, QmlCallRunner& runner);
     //! Disconnects, stops the timer; a read still in flight delivers nothing.
-    //! The title is kept. A detach() before attach() does nothing.
+    //! The title is kept; available becomes false. A detach() before attach() does nothing.
     void detach();
 
     int marker() const { return m_marker; }
+    //! VotingModel::available(); false while unattached.
+    bool available() const { return m_available; }
     QString currentPollTitle() const { return m_current_poll_title; }
 
 signals:
+    void availableChanged();
     void currentPollTitleChanged();
 
 private:
@@ -73,6 +78,7 @@ private:
 
     void postRead();
     void deliverRead(uint64_t epoch, const TitleResult& result);
+    void setAvailable(bool available);
     void setTitle(const QString& title);
 
     int m_marker;
@@ -83,6 +89,7 @@ private:
     QTimer m_refresh_timer;
     //! Moved by every detach(); a delivery of an earlier epoch does nothing.
     uint64_t m_epoch{0};
+    bool m_available{false};
     QString m_current_poll_title;
     bool m_read_in_flight{false};
     bool m_read_dirty{false};

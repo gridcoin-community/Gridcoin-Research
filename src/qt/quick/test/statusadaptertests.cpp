@@ -2721,15 +2721,28 @@ void QmlStatusAdapterTests::pollTitleReadWhenAvailable()
     QVERIFY(SettleSerial(runner));
     QCOMPARE(voting.currentPollTitle(), QString());
     QCOMPARE(harness.voting_manager.m_current_poll_title_calls.load(), 0);
+    QVERIFY(!voting.available());
+    QSignalSpy available_changed(&voting, &VotingSummary::availableChanged);
 
     harness.pushSynced();
     QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle() == QStringLiteral("first"); }, 2s),
              "the push that made polls available did not read the title");
+    QVERIFY(voting.available());
+    QCOMPARE(available_changed.count(), 1);
 
     // And the push that makes them unavailable again empties it.
     harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
     QVERIFY2(qml_test::PumpUntil([&] { return voting.currentPollTitle().isEmpty(); }, 2s),
              "the push that made polls unavailable did not empty the title");
+    QVERIFY(!voting.available());
+    QCOMPARE(available_changed.count(), 2);
+
+    // A detach leaves none available.
+    harness.pushSynced();
+    QVERIFY(voting.available());
+    runner.drain();
+    voting.detach();
+    QVERIFY(!voting.available());
 }
 
 void QmlStatusAdapterTests::pollTitleEmptyWhenSyncLostInFlight()
@@ -2774,6 +2787,8 @@ void QmlStatusAdapterTests::pollTitleEmptyWhenSyncLostInFlight()
     harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
     QCOMPARE(voting.currentPollTitle(), QStringLiteral("first"));
     QCOMPARE(title_changed.count(), 1);
+    // The availability does not wait for the read.
+    QVERIFY(!voting.available());
     latch.open = true;
     QVERIFY(qml_test::PumpUntil([&] { return harness.voting_manager.m_current_poll_title_calls > calls; }, 2s));
     QVERIFY(SettleSerial(runner));

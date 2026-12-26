@@ -627,7 +627,8 @@ Rectangle {
                         objectName: "pollsInfo"
                         color: MMPTheme.textColor
                         textFormat: Text.PlainText
-                        text: VotingSummary.currentPollTitle
+                        text: VotingSummary.available ? VotingSummary.currentPollTitle
+                                                      : qsTranslate("BitcoinGUI", "Available once the wallet is in sync")
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
 

@@ -588,6 +588,31 @@ void QmlOverviewWiringTests::pollTitleNavigates()
     QCOMPARE(clicked.count(), 1);
 }
 
+void QmlOverviewWiringTests::pollCardSaysWhyItIsEmpty()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    harness.voting_manager.setCurrentPollTitle("A poll");
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QObject* polls = MainItem(fe, "pollsInfo");
+    QVERIFY(polls);
+    const QString waiting = QStringLiteral("Available once the wallet is in sync");
+    QCOMPARE(Text(polls), waiting);
+
+    harness.pushSynced();
+    QVERIFY(qml_test::PumpUntil([&] { return Text(polls) == QStringLiteral("A poll"); }, 2s));
+    // No current poll: empty, not the sync's text.
+    harness.voting_manager.setCurrentPollTitle("");
+    emit harness.voting.newPollReceived();
+    QVERIFY2(qml_test::PumpUntil([&] { return Text(polls).isEmpty(); }, 2s), qPrintable(Text(polls)));
+    harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QCOMPARE(Text(polls), waiting);
+}
+
 void QmlOverviewWiringTests::unconfirmedAmountsInBrackets()
 {
     NoQuitOnLastWindow no_quit;

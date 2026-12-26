@@ -76,11 +76,14 @@ void VotingSummary::detach()
     m_voting = nullptr;
     m_voting_manager = nullptr;
     m_runner = nullptr;
+    setAvailable(false);
 }
 
 void VotingSummary::postRead()
 {
     if (!m_voting || !m_voting_manager || !m_runner) return;
+    // Before the in-flight return, so the change shows without the read.
+    setAvailable(m_voting->available());
     if (m_read_in_flight) {
         m_read_dirty = true;
         return;
@@ -117,6 +120,13 @@ void VotingSummary::deliverRead(uint64_t epoch, const TitleResult& result)
     // no title, whatever the read found.
     setTitle(m_voting->available() ? result.title : QString());
     if (m_read_dirty) postRead();
+}
+
+void VotingSummary::setAvailable(bool available)
+{
+    if (available == m_available) return;
+    m_available = available;
+    emit availableChanged();
 }
 
 void VotingSummary::setTitle(const QString& title)
