@@ -10,6 +10,9 @@ Item {
     id: main
     property string amountText
     property bool negative
+    property bool confirmed
+    // An unconfirmed amount is in brackets, sign and unit included.
+    readonly property string signedAmount: (negative ? "" : Qt.locale().positiveSign) + amountText
     property date transactionDate
     property alias account: addressLabel.text
     property alias icon: transactionIcon.source
@@ -45,7 +48,8 @@ Item {
 
             Text {
                 id: amountLabel
-                text: (negative ? "" : Qt.locale().positiveSign) + amountText
+                objectName: "amountLabel"
+                text: confirmed ? signedAmount : "[" + signedAmount + "]"
                 clip: true
                 color: negative ? MMPTheme.cCarminePink : MMPTheme.cDullLime
                 anchors {

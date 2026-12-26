@@ -588,6 +588,42 @@ void QmlOverviewWiringTests::pollTitleNavigates()
     QCOMPARE(clicked.count(), 1);
 }
 
+void QmlOverviewWiringTests::unconfirmedAmountsInBrackets()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::vector<TransactionRecord> rows(3);
+    rows[0].address = "in";
+    rows[0].credit = COIN;
+    rows[1].address = "out";
+    rows[1].debit = -2 * COIN;
+    rows[2].address = "settled";
+    rows[2].credit = 3 * COIN;
+    rows[2].status.countsForBalance = true;
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+
+    QQuickItem* list = qobject_cast<QQuickItem*>(MainItem(fe, "recentTransactionList"));
+    QVERIFY(list);
+    // Rows are created only inside the list's height.
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    const auto amount = [&](int row) {
+        QQuickItem* item = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, row));
+        return item ? Text(item->findChild<QObject*>(QStringLiteral("amountLabel"))) : QStringLiteral("no row");
+    };
+    QVERIFY2(qml_test::PumpUntil([&] { return amount(2) != QStringLiteral("no row"); }, 2s), "no third row");
+    QCOMPARE(amount(0), QStringLiteral("[+1.00 GRC]"));
+    QCOMPARE(amount(1), QStringLiteral("[-2.00 GRC]"));
+    QCOMPARE(amount(2), QStringLiteral("+3.00 GRC"));
+}
+
 void QmlOverviewWiringTests::balanceLabelStaysBelowTheBalance()
 {
     NoQuitOnLastWindow no_quit;

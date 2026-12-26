@@ -699,6 +699,7 @@ Rectangle {
                             delegate: RecentTransactionItem {
                                 amountText: model.amountText
                                 negative: model.negative
+                                confirmed: model.confirmed
                                 icon: model.iconSource
                                 account: model.addressText
                                 transactionDate: model.date
