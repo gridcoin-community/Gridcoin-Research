@@ -81,6 +81,8 @@ Rectangle {
                     Layout.rowSpan: 2
                 }
 
+                // Each item names its cell: without them a hidden magnitude moves
+                // "Your Balance" from below the balance to beside it.
                 GridLayout {
                     id: headerStats
                     columnSpacing: 10
@@ -91,7 +93,10 @@ Rectangle {
 
                     Text {
                         id: magValue
+                        objectName: "headerMagnitude"
                         visible: ResearcherSummary.showMagnitude
+                        Layout.row: 0
+                        Layout.column: 0
                         text: ResearcherSummary.magnitudeText
                         color: MMPTheme.highlightColor
                         font.pixelSize: 18
@@ -105,13 +110,20 @@ Rectangle {
                         visible: ResearcherSummary.showMagnitude
                         color: MMPTheme.separatorColor
                         Layout.preferredWidth: 1
-                        Layout.preferredHeight: headerStats.implicitHeight - 10
+                        // Not from headerStats: a layout whose item takes its size from the
+                        // layout keeps its first width when a value grows.
+                        Layout.preferredHeight: balanceValue.implicitHeight + balanceLabel.implicitHeight - 10
+                        Layout.row: 0
+                        Layout.column: 1
                         Layout.rowSpan: 2
                         Layout.alignment: Qt.AlignVCenter
                     }
 
                     Text {
                         id: balanceValue
+                        objectName: "headerBalance"
+                        Layout.row: 0
+                        Layout.column: 2
                         text: WalletSummary.balanceRoundedText
                         color: MMPTheme.highlightColor
                         font.pixelSize: 18
@@ -122,7 +134,10 @@ Rectangle {
 
                     Text {
                         id: magLabel
+                        objectName: "headerMagnitudeLabel"
                         visible: ResearcherSummary.showMagnitude
+                        Layout.row: 1
+                        Layout.column: 0
                         text: qsTr("Magnitude")
                         color: MMPTheme.textColor
                         horizontalAlignment: Text.AlignHCenter
@@ -133,6 +148,9 @@ Rectangle {
 
                     Text {
                         id: balanceLabel
+                        objectName: "headerBalanceLabel"
+                        Layout.row: 1
+                        Layout.column: 2
                         text: qsTr("Your Balance")
                         color: MMPTheme.textColor
                         horizontalAlignment: Text.AlignHCenter

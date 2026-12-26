@@ -21,6 +21,7 @@ private Q_SLOTS:
     void footerFollowsState();
     void buildBannerFromShellState();
     void pollTitleNavigates();
+    void balanceLabelStaysBelowTheBalance();
     void aboutWindowBindings();
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();

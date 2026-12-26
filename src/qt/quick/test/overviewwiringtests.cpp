@@ -18,6 +18,7 @@
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/researchersummary.h>
 #include <qt/quick/walletsummary.h>
 #include <util.h>
 
@@ -31,6 +32,7 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRectF>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
@@ -584,6 +586,55 @@ void QmlOverviewWiringTests::pollTitleNavigates()
              qPrintable(loader->property("source").toUrl().toString()));
     QCOMPARE(menu_list->property("currentIndex").toInt(), 5);
     QCOMPARE(clicked.count(), 1);
+}
+
+void QmlOverviewWiringTests::balanceLabelStaysBelowTheBalance()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    QQuickItem* value = qobject_cast<QQuickItem*>(MainItem(fe, "headerBalance"));
+    QQuickItem* label = qobject_cast<QQuickItem*>(MainItem(fe, "headerBalanceLabel"));
+    QVERIFY(value);
+    QVERIFY(label);
+    QQuickItem* magnitude = qobject_cast<QQuickItem*>(MainItem(fe, "headerMagnitude"));
+    QQuickItem* magnitude_label = qobject_cast<QQuickItem*>(MainItem(fe, "headerMagnitudeLabel"));
+    QVERIFY(magnitude);
+    QVERIFY(magnitude_label);
+    const auto rect = [](QQuickItem* item) {
+        return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+    };
+    const auto centred_below = [&](QQuickItem* lower, QQuickItem* upper) {
+        return rect(lower).top() >= rect(upper).bottom() &&
+               qAbs(rect(lower).center().x() - rect(upper).center().x()) <= 1;
+    };
+    const auto below = [&] { return centred_below(label, value); };
+
+    // Not a cruncher: the magnitude is hidden. The balance grows after the
+    // page has been laid out.
+    QVERIFY(!fe.provider().researcherSummary().showMagnitude());
+    QVERIFY2(qml_test::PumpUntil(below, 2s), "the label is not below the balance without a magnitude");
+    emit harness.wallet_model.balanceChanged(12345678 * COIN, 0, 0, 0);
+    QVERIFY2(qml_test::PumpUntil([&] { return below() && value->width() >= value->implicitWidth(); }, 2s),
+             "the label is not below a longer balance without a magnitude");
+
+    // And with one.
+    harness.researcher_context.m_snapshot.has_eligible_projects = true;
+    harness.pushResearcher();
+    QVERIFY(fe.provider().researcherSummary().showMagnitude());
+    QVERIFY2(qml_test::PumpUntil(below, 2s), "the label is not below the balance beside a magnitude");
+    emit harness.wallet_model.balanceChanged(1234567890 * COIN, 0, 0, 0);
+    QVERIFY2(qml_test::PumpUntil([&] { return below() && value->width() >= value->implicitWidth(); }, 2s),
+             "the label is not below a longer balance beside a magnitude");
+    QVERIFY(centred_below(magnitude_label, magnitude));
+    QVERIFY(rect(magnitude).right() < rect(value).left());
 }
 
 void QmlOverviewWiringTests::aboutWindowBindings()
