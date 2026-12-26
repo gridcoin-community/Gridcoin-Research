@@ -13,6 +13,7 @@
 #include <QString>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -32,21 +33,46 @@ namespace qml_test {
 //! Every event pump and no-pump window under the watchdog: a deadlock never
 //! resolves, so a generous bound loses no power and keeps slow CI legs green.
 constexpr std::chrono::seconds WAIT_BOUND{30};
-//! The watchdog's bound: above 3 x WAIT_BOUND, the most any one test waits
-//! under it, so a failure that is not a deadlock fails its case instead of
-//! aborting the binary.
+//! The watchdog's bound, far above WAIT_BOUND: a wait that runs out ends its
+//! case well before the watchdog, which would abort the binary. Many slow waits
+//! that each succeed under one Watchdog can add up to it.
 constexpr std::chrono::seconds WATCHDOG_BOUND{120};
+//! The most that one turn of PumpUntil counts against its bound.
+constexpr std::chrono::milliseconds TURN_BOUND{100};
 
 //! Processes events until `done()` holds or `bound` passes; returns done().
-inline bool PumpUntil(const std::function<bool()>& done, std::chrono::milliseconds bound)
+//! On a loaded machine this thread can stand still for longer than `bound`. A
+//! turn therefore counts for TURN_BOUND at most, so that events queued
+//! meanwhile still get their turns. By the clock the wait ends after
+//! `clock_bound`, or after `bound` when that is longer, however slow the turns
+//! are. A wait in which a turn was cut says so on stderr.
+inline bool PumpUntil(const std::function<bool()>& done, std::chrono::milliseconds bound,
+                      std::chrono::milliseconds clock_bound = WAIT_BOUND)
 {
-    const auto deadline = std::chrono::steady_clock::now() + bound;
-    while (std::chrono::steady_clock::now() < deadline) {
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::duration time) { return std::chrono::duration_cast<std::chrono::milliseconds>(time).count(); };
+    const auto start = Clock::now();
+    const auto deadline = start + std::max(bound, clock_bound);
+    auto last = start;
+    Clock::duration counted{0};
+    Clock::duration longest{0};
+    bool held = false;
+    while (!held && counted < bound && last < deadline) {
         QCoreApplication::processEvents();
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        held = done();
+        if (!held) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const auto now = Clock::now();
+        const Clock::duration turn = now - last;
+        counted += std::min<Clock::duration>(turn, TURN_BOUND);
+        longest = std::max(longest, turn);
+        last = now;
     }
-    return done();
+    if (!held) held = done();
+    if (longest > TURN_BOUND) {
+        std::cerr << "PumpUntil: a turn took " << ms(longest) << " ms; bound " << bound.count() << " ms, waited "
+                  << ms(last - start) << " ms, " << (held ? "done" : "not done") << std::endl;
+    }
+    return held;
 }
 
 //! Processes events for `span`.

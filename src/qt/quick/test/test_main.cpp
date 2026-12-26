@@ -8,6 +8,7 @@
 #include "fonttests.h"
 #include "moduletests.h"
 #include "overviewwiringtests.h"
+#include "pumptests.h"
 #include "qmltestutil.h"
 #include "quittests.h"
 #include "rootwiringtests.h"
@@ -113,6 +114,9 @@ int main(int argc, char* argv[])
 
     QmlSecurityTests test15;
     if (QTest::qExec(&test15) != 0) fInvalid = true;
+
+    QmlPumpTests test16;
+    if (QTest::qExec(&test16) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
