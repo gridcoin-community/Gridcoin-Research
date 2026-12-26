@@ -78,7 +78,7 @@ public:
 
     //! The list shows `n` rows. Applies OverviewPage::updateTransactions'
     //! stairstep to this adapter's own served-row limit and posts a changed
-    //! limit on the serial lane; unattached, it only records `n`.
+    //! limit on the serial lane; unattached, it does nothing.
     Q_INVOKABLE void setVisibleRows(int n);
 
     int marker() const { return m_marker; }
@@ -111,8 +111,6 @@ private:
     bool m_masked{false};
     //! A BitcoinUnits::Unit value.
     int m_unit{0};
-    //! The last row count setVisibleRows() was given.
-    int m_visible_rows{0};
     //! This adapter's served-row limit; OverviewTxModel's own stays at the
     //! attach value.
     int m_limit{0};

@@ -131,7 +131,6 @@ void RecentTransactions::detach()
 
 void RecentTransactions::setVisibleRows(int n)
 {
-    m_visible_rows = n;
     if (!m_wallet || !m_runner) return;
 
     // OverviewPage::updateTransactions' stairstep: most resizes leave the
