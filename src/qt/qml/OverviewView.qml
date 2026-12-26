@@ -162,6 +162,9 @@ Rectangle {
 
                 MouseArea {
                     id: cpidButton
+                    objectName: "cpidButton"
+                    // Only a solo cruncher has a CPID to copy, and a masked one is not shown.
+                    enabled: ResearcherSummary.mode === ResearcherSummary.Solo && !WalletSummary.maskValues
                     implicitWidth: cpidRow.implicitWidth
                     implicitHeight: cpidRow.implicitHeight
                     Layout.alignment: Qt.AlignTop | Qt.AlignLeft
@@ -211,6 +214,7 @@ Rectangle {
                     }
 
                     ToolTip {
+                        objectName: "cpidCopiedTip"
                         x: parent.width/2-width/2
                         y: 20
                         visible: cpidButton.pressed || visible   //Stay visible until timeout

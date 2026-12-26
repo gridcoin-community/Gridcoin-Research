@@ -22,9 +22,11 @@
 #include <qt/quick/walletsummary.h>
 #include <util.h>
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
+#include <QGuiApplication>
 #include <QList>
 #include <QMetaMethod>
 #include <QMetaObject>
@@ -696,6 +698,62 @@ void QmlOverviewWiringTests::balanceLabelStaysBelowTheBalance()
              "the label is not below a longer balance beside a magnitude");
     QVERIFY(centred_below(magnitude_label, magnitude));
     QVERIFY(rect(magnitude).right() < rect(value).left());
+}
+
+void QmlOverviewWiringTests::onlyASoloCruncherCopiesTheCpid()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    QQuickItem* button = qobject_cast<QQuickItem*>(MainItem(fe, "cpidButton"));
+    QVERIFY(button);
+    QVERIFY(qml_test::PumpUntil([&] { return window->width() == 720 && button->width() > 1; }, 2s));
+
+    QObject* copied = button->findChild<QObject*>(QStringLiteral("cpidCopiedTip"));
+    QVERIFY(copied);
+
+    // Not a cruncher: the node has a word there, which is no CPID.
+    harness.researcher_context.m_snapshot.cpid = "NONCRUNCHER";
+    harness.pushResearcher();
+    QCOMPARE(fe.provider().researcherSummary().cpid(), QStringLiteral("NONCRUNCHER"));
+    QGuiApplication::clipboard()->setText(QStringLiteral("untouched"));
+    QVERIFY(MouseClick(button));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("untouched"));
+    QVERIFY(!copied->property("visible").toBool());
+
+    // In a pool.
+    harness.researcher_context.m_snapshot.has_pool_projects = true;
+    harness.pushResearcher();
+    QCOMPARE(fe.provider().researcherSummary().mode(), ResearcherSummary::Pool);
+    QVERIFY(MouseClick(button));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("untouched"));
+    QVERIFY(!copied->property("visible").toBool());
+
+    // Solo, with the values masked: the CPID reads as a row of '#'.
+    harness.researcher_context.m_snapshot.cpid = "0123456789abcdef0123456789abcdef";
+    harness.researcher_context.m_snapshot.has_eligible_projects = true;
+    harness.pushResearcher();
+    QCOMPARE(fe.provider().researcherSummary().mode(), ResearcherSummary::Solo);
+    fe.provider().walletSummary().setMaskValues(true);
+    QVERIFY(fe.provider().researcherSummary().cpid().startsWith(QLatin1Char('#')));
+    QVERIFY(MouseClick(button));
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("untouched"));
+    QVERIFY(!copied->property("visible").toBool());
+
+    fe.provider().walletSummary().setMaskValues(false);
+    const QString cpid = fe.provider().researcherSummary().cpid();
+    QVERIFY(!cpid.isEmpty() && cpid != QStringLiteral("untouched"));
+    QVERIFY(qml_test::PumpUntil([&] { return button->isEnabled(); }, 2s));
+    QVERIFY(MouseClick(button));
+    QCOMPARE(QGuiApplication::clipboard()->text(), cpid);
+    QVERIFY(copied->property("visible").toBool());
 }
 
 void QmlOverviewWiringTests::aboutWindowBindings()

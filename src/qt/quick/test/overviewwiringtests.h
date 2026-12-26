@@ -24,6 +24,7 @@ private Q_SLOTS:
     void pollCardSaysWhyItIsEmpty();
     void unconfirmedAmountsInBrackets();
     void balanceLabelStaysBelowTheBalance();
+    void onlyASoloCruncherCopiesTheCpid();
     void aboutWindowBindings();
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();
