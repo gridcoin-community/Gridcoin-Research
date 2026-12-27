@@ -117,7 +117,7 @@ A **121,979-transaction wallet on a 32-bit ARMv7 ODROID with 1.9 GiB RAM** was d
 - **Random-access scroll on a six-figure history stays responsive** — the windowed consumer caches only a viewport slice, so paint cost and per-scroll fetch cost are bounded by the viewport, not by N.
 - **Resort/refilter completes interactively** on 122k rows — the server-side cursor computes the new `view_index` off the render thread and the consumer reconciles a slice, rather than the old model's O(N) Qt-thread decompose + whole-model `dataChanged`.
 - **32-bit pointer/index correctness** under real data — corroborating the ARMhf CI job with a genuine device and a genuine large wallet.
-- **No render-path lock coupling** — after PR5-C the scroll/paint thread takes neither `cs_main` nor `cs_wallet`, which is what keeps the table fluid while the node is busy.
+- **No `cs_main` on the render path** — after PR5-C scrolling and painting take no `cs_main`. Painting still takes `cs_wallet` for each address-book label it looks up (`labelForAddress`), and fetching newly visible rows can take it for the wallet's transaction count (`WalletModel::drainEventQueue`), so both can wait while another thread holds that lock.
 
 It does **not** demonstrate an in-process memory-footprint reduction: the full decomposed record set stays resident in the one process. The footprint win is explicitly deferred to the multiprocess split (#2937), where the store lives node-side.
 
