@@ -293,15 +293,20 @@ void PollTab::showPreferredDialog(const QModelIndex& index)
 
 void PollTab::showTableContextMenu(const QPoint& pos)
 {
-    if (const PollItem* const poll_item = selectedTableItem()) {
+    if (const PollItem* const selected = selectedTableItem()) {
+        // A copy: exec() runs an event loop, in which a refresh can finish and
+        // free the model's rows. Declared before the menu, so it outlives the
+        // actions that refer to it.
+        const PollItem poll_item = *selected;
+
         QMenu menu;
-        menu.addAction(tr("Show Results"), [this, poll_item]() {
-            showDetailsDialog(*poll_item);
+        menu.addAction(tr("Show Results"), [this, &poll_item]() {
+            showDetailsDialog(poll_item);
         });
 
-        if (!poll_item->m_finished) {
-            QAction* vote_action = menu.addAction(tr("Vote"), [this, poll_item]() {
-                showVoteDialog(*poll_item);
+        if (!poll_item.m_finished) {
+            QAction* vote_action = menu.addAction(tr("Vote"), [this, &poll_item]() {
+                showVoteDialog(poll_item);
             });
             vote_action->setEnabled(m_voting_model && m_voting_model->available());
         }

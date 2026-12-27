@@ -588,6 +588,9 @@ public:
 class FakeVotingManager : public interfaces::VotingManager
 {
 public:
+    // Canned response (set by the test, while no refresh is running).
+    std::vector<interfaces::PollTableItem> m_poll_table;
+
     // Recorded calls.
     int m_poll_table_calls = 0;
     int m_current_title_calls = 0;
@@ -596,7 +599,7 @@ public:
     std::vector<interfaces::PollTableItem> buildPollTable(int) override
     {
         ++m_poll_table_calls;
-        return {};
+        return m_poll_table;
     }
 
     std::string currentPollTitle() override

@@ -107,7 +107,10 @@ void PollCardView::redraw()
 void PollCardView::clear()
 {
     while (ui->cardsLayout->count() > 0) {
-        delete ui->cardsLayout->takeAt(0)->widget();
+        // takeAt() hands over the item as well as the widget in it.
+        QLayoutItem* const item = ui->cardsLayout->takeAt(0);
+        delete item->widget();
+        delete item;
     }
 
     ui->scrollArea->verticalScrollBar()->setValue(0);
