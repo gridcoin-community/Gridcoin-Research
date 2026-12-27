@@ -34,7 +34,7 @@ const char TAG_BLOCK[] = "gridcoin-trial block";
 
 constexpr bool EveryKindIsListed() noexcept
 {
-    if (std::size(ALL_SIGNED_KINDS) != static_cast<size_t>(SignedKind::ALERT) + 1) {
+    if (std::size(ALL_SIGNED_KINDS) != static_cast<size_t>(SignedKind::POOL_REGISTRATION) + 1) {
         return false;
     }
 
@@ -391,7 +391,6 @@ Span<const unsigned char> TagBytes(const SignedKind kind) noexcept
         case SignedKind::MANUAL_CLAIM:
         case SignedKind::MAGNITUDE_CLAIM:
         case SignedKind::POOL_REGISTRATION:
-        case SignedKind::ALERT:
             break;
     }
 
@@ -462,7 +461,6 @@ bool SignsKind(const Algorithm algorithm, const SignedKind kind) noexcept
         case SignedKind::MANUAL_CLAIM:
         case SignedKind::MAGNITUDE_CLAIM:
         case SignedKind::POOL_REGISTRATION:
-        case SignedKind::ALERT:
             return elliptic_curve;
     }
 

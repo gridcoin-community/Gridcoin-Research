@@ -186,11 +186,11 @@ As Doxygen recognizes the comments by the delimiters (`/**` and `*/` in this cas
 To describe a class, use the same construct above the class definition:
 ```c++
 /**
- * Alerts are for notifying old versions if they become too obsolete and
- * need to upgrade. The message is displayed in the status bar.
- * @see GetWarnings()
+ * The basic transaction that is broadcasted on the network and contained in
+ * blocks. A transaction can contain multiple inputs and outputs.
+ * @see CMutableTransaction
  */
-class CAlert
+class CTransaction
 ```
 
 To describe a member or variable use:
@@ -807,9 +807,10 @@ No cycle can close, because of two invariants the net code keeps:
    `cs_main`.** `SendMessages()` and `SocketSendData()` take neither, and
    `PushMessage()` holds `cs_vSend` only around the message framing. The
    message handler acquires `cs_main` by `TRY_LOCK` *before* `cs_vSend`, which
-   is what retired the old `sendalert` deadlock: the RPC thread blocks on
+   is what retired the old `sendalert` deadlock: the RPC thread blocked on
    `cs_vSend` in `CAlert::RelayTo()` while holding `m_nodes_mutex`, and the
-   handler no longer holds `cs_vSend` while waiting for `cs_main`.
+   handler no longer holds `cs_vSend` while waiting for `cs_main`. (The alert
+   system itself has since been retired.)
 
    The handler does wait for one lock under `cs_vSend`: `SendMessages()`'s
    wallet lookup takes `cs_wallet`. So `cs_vSend` is not a leaf. A fan-out
@@ -821,7 +822,7 @@ No cycle can close, because of two invariants the net code keeps:
    `CConnman::ForEachNode` states this for callbacks.
 
 The blocking nestings that do exist, `cs_vSend` under `cs_main` plus
-`m_nodes_mutex` in the alert relays and in the getblocks fan-out of
+`m_nodes_mutex` in the getblocks fan-out of
 `src/node/chainman.cpp`, are therefore one-directional: nothing holds
 `cs_vSend` and waits for `m_nodes_mutex` or `cs_main`. Keep both invariants
 when touching the net code; a change that turns one of the socket handler's `TRY_LOCK`s into a
@@ -1722,7 +1723,7 @@ goal of the old issue #1142, which was found to be artificial and to provide fal
   so copying an upstream `setban` patch verbatim won't compile and would change the on-disk
   format.
 - `removed-upstream` — upstream-derived, but current upstream has **deleted** the RPC
-  (legacy/BDB-wallet sunset: `dumpprivkey`/`importwallet`/`sethdseed`/…; the `CAlert` system;
+  (legacy/BDB-wallet sunset: `dumpprivkey`/`importwallet`/`sethdseed`/…;
   the legacy account family; the `signrawtransaction` split). No *current* backport target
   exists, so it isn't `mixed` — but it's a frozen Bitcoin-lineage fork, not Gridcoin-native, so
   it isn't `pure-gridcoin` either. **Fingerprint-tracked**, a sibling of `mixed`: the point is

@@ -5,7 +5,7 @@
 
 #include "txmempool.h"
 #include <key_io.h>
-#include "alert.h"
+#include "warnings.h"
 #include "version.h"
 #include "txdb.h"
 #include "rpc/server.h"

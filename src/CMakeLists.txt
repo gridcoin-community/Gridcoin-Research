@@ -179,7 +179,6 @@ add_subdirectory(crypto)
 add_library(gridcoin_util STATIC
     addrdb.cpp
     addrman.cpp
-    alert.cpp
     arith_uint256.cpp
     banman.cpp
     base58.cpp
@@ -363,6 +362,7 @@ add_library(gridcoin_util STATIC
     wallet/walletdump.cpp
     wallet/wallettxstore.cpp
     wallet/walletutil.cpp
+    warnings.cpp
     winsvc/layout.cpp
     winsvc/scm.cpp
     winsvc/transfer.cpp

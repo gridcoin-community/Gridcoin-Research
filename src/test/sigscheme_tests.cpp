@@ -91,7 +91,6 @@ std::vector<unsigned char> ExpectedTag(const SignedKind kind)
         case SignedKind::MANUAL_CLAIM:
         case SignedKind::MAGNITUDE_CLAIM:
         case SignedKind::POOL_REGISTRATION:
-        case SignedKind::ALERT:
             return {};
     }
 
@@ -112,8 +111,8 @@ std::vector<unsigned char> Tagged(const SignedKind kind, const std::vector<unsig
 }
 
 //! A value that is none of the kinds, as a cast from a byte off the wire could
-//! make. 11 is the first such value.
-const SignedKind NO_KIND = static_cast<SignedKind>(11);
+//! make. 10 is the first such value.
+const SignedKind NO_KIND = static_cast<SignedKind>(10);
 const SignedKind NO_KIND_FAR = static_cast<SignedKind>(200);
 
 const Algorithm NO_ALGORITHM = static_cast<Algorithm>(200);
@@ -262,7 +261,7 @@ BOOST_AUTO_TEST_CASE(no_tag_is_the_beginning_of_another)
 
 BOOST_AUTO_TEST_CASE(a_tag_is_a_name_and_one_zero_byte)
 {
-    BOOST_CHECK_EQUAL(std::size(sigscheme::ALL_SIGNED_KINDS), 11U);
+    BOOST_CHECK_EQUAL(std::size(sigscheme::ALL_SIGNED_KINDS), 10U);
 
     size_t with_a_tag = 0;
 
@@ -309,7 +308,6 @@ BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
         {SignedKind::MANUAL_CLAIM, true, false},
         {SignedKind::MAGNITUDE_CLAIM, true, false},
         {SignedKind::POOL_REGISTRATION, true, false},
-        {SignedKind::ALERT, true, false},
         {NO_KIND, false, false},
         {NO_KIND_FAR, false, false},
     };

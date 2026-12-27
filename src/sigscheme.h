@@ -112,7 +112,7 @@ constexpr RoleSet operator|(Role a, Role b) noexcept
 //! themselves. None has a tag, because that scheme signs a digest its caller
 //! builds and puts no tag in it. No other scheme signs or accepts one.
 //!
-//! ALERT stays the last one: the list below is checked against it.
+//! POOL_REGISTRATION stays the last one: the list below is checked against it.
 enum class SignedKind : uint8_t
 {
     TRANSACTION,
@@ -126,7 +126,6 @@ enum class SignedKind : uint8_t
     MANUAL_CLAIM,      //!< the beacon key's signature on a manual research claim
     MAGNITUDE_CLAIM,   //!< the beacon key's signature on a vote's claim of magnitude
     POOL_REGISTRATION, //!< a pool operator's signature on a pool's entry
-    ALERT,             //!< a network alert
 };
 
 inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
@@ -140,7 +139,6 @@ inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
     SignedKind::MANUAL_CLAIM,
     SignedKind::MAGNITUDE_CLAIM,
     SignedKind::POOL_REGISTRATION,
-    SignedKind::ALERT,
 };
 
 //! The tag of a kind, or no bytes for a kind that has none and for a value that

@@ -69,7 +69,6 @@ public:
 
     const Consensus::Params& GetConsensus() const { return consensus; }
     const CMessageHeader::MessageStartChars& MessageStart() const { return pchMessageStart; }
-    const std::vector<unsigned char>& AlertKey() const { return vAlertPubKey; }
     const std::vector<unsigned char>& MasterKey(int height) const {
         for (auto it = masterkeys.rbegin(); it != masterkeys.rend(); ++it) {
             if (it->first <= height) return it->second;
@@ -108,7 +107,6 @@ protected:
     bool m_is_test_chain;
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
-    std::vector<unsigned char> vAlertPubKey;
     MapMasterKeys masterkeys;
     sigscheme::Dispatcher m_signature_schemes;
 };

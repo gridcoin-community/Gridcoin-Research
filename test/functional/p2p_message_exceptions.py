@@ -16,26 +16,10 @@ the line is logged on a node without -debug=net.
 
 import struct
 
-from test_framework.messages import MAX_LOCATOR_SZ, ser_compact_size
+from test_framework.messages import MAX_LOCATOR_SZ, msg_raw, ser_compact_size
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal
-
-
-class msg_raw:
-    """A message with a given command and payload, for bytes the typed message
-    classes will not produce."""
-    __slots__ = ("command", "payload")
-
-    def __init__(self, command, payload):
-        self.command = command
-        self.payload = payload
-
-    def serialize(self):
-        return self.payload
-
-    def __repr__(self):
-        return "msg_raw(%s, %d bytes)" % (self.command.decode(), len(self.payload))
 
 
 # (description, command, payload, start of the exception's what())

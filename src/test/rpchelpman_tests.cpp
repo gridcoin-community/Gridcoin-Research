@@ -133,7 +133,6 @@ BOOST_AUTO_TEST_CASE(variadic_command_accessors_report_variadic)
 {
     BOOST_CHECK(votebyid_helpman().IsVariadic());
     BOOST_CHECK(changesettings_helpman().IsVariadic());
-    BOOST_CHECK(sendalert_helpman().IsVariadic());
     BOOST_CHECK(parselegacysb_helpman().IsVariadic());
 
     // Spot-check a non-variadic command for the converse — a typical
@@ -655,9 +654,6 @@ BOOST_AUTO_TEST_CASE(tier1_d2_net_remaining_help_renders)
         {"ping",               &ping_helpman},
         {"getpeerinfo",        &getpeerinfo_helpman},
         {"getnettotals",       &getnettotals_helpman},
-        {"listalerts",         &listalerts_helpman},
-        {"sendalert",          &sendalert_helpman},
-        {"sendalert2",         &sendalert2_helpman},
         {"getnetworkinfo",     &getnetworkinfo_helpman},
     });
 }
@@ -1046,7 +1042,6 @@ BOOST_AUTO_TEST_CASE(any_result_commands_render_their_description)
         // section would still find it there and pass vacuously.
         {"dumpprivkey", "returns a JSON object with base58 and hex"},
         {"getaddednodeinfo", "Shape depends on the 'dns' argument"},
-        {"sendalert2", "Summary of what was done"},
         {"versionreport", "Per-version tally"},
     };
 

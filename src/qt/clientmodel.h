@@ -138,7 +138,6 @@ public slots:
     void updateTimer();
     void updateBanlist();
     void updateNumConnections(int numConnections);
-    void updateAlert(const QString &hash, int status);
     void updateScraper(int scraperEventtype, int status, const QString message);
     void updatePSGTPool(const QString &revision_hash, int status, int reason);
 };

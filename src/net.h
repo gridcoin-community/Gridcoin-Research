@@ -246,8 +246,8 @@ public:
     // that node's cs_vRecvMsg alone. They are read from other threads under
     // other locks or none: copyStats() for getpeerinfo and the GUI's peer
     // table (RPC and GUI threads, under m_nodes_mutex), RelayInventory() and
-    // UpdatedBlockTip() (whichever thread relays), AskForOutstandingBlocks()
-    // (RPC), and CAlert::RelayTo() (RPC, for sendalert). The scalars are
+    // UpdatedBlockTip() (whichever thread relays), and
+    // AskForOutstandingBlocks() (RPC). The scalars are
     // atomics. The subversion is a std::string, which read during its
     // assignment is not a stale value but a freed buffer, so it is behind
     // m_subver_mutex, with GetSubVer()/SetSubVer() below. The handler reads
@@ -308,7 +308,6 @@ public:
     std::vector<CAddress> vAddrToSend;
     mruset<CAddress> setAddrKnown;
     bool fGetAddr;
-    std::set<uint256> setKnown;
     uint256 hashCheckpointKnown; // ppcoin: known sent sync-checkpoint
 
     // inventory based relay

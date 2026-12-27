@@ -165,12 +165,6 @@ public:
     ADD_SIGNALS_DECL_WRAPPER(MandatorySideStakeChanged, void);
 
     /**
-     * New, updated or cancelled alert.
-     * @note called with lock cs_mapAlerts held.
-     */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyAlertChanged, void, const uint256 &hash, ChangeType status);
-
-    /**
      * Scraper event type - new or update
      * @note called with lock cs_ConvergedScraperStatsCache held.
      */

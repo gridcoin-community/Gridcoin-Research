@@ -672,7 +672,7 @@ BOOST_AUTO_TEST_CASE(node_value_queries_are_safe_in_empty_environment)
         BOOST_CHECK(!banned.address.empty());
     }
 
-    // No alerts in the unit-test environment: unknown hash yields empty.
+    // The alert system is retired, so the method gives no text for any hash.
     BOOST_CHECK(node->getAlertStatusBarMessage(uint256S("0x01")).empty());
 
     // The scraper convergence cache is process-global: assert the snapshot

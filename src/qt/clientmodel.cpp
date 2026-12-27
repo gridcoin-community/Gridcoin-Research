@@ -153,26 +153,6 @@ void ClientModel::updateNumConnections(int numConnections)
     emit numConnectionsChanged(numConnections);
 }
 
-void ClientModel::updateAlert(const QString &hash, int status)
-{
-    // Show error message notification for new alert
-    if(status == CT_NEW)
-    {
-        uint256 hash_256;
-        hash_256.SetHex(hash.toStdString());
-        const std::string message = m_node.getAlertStatusBarMessage(hash_256);
-
-        if (!message.empty())
-        {
-            emit error(tr("Network Alert"), QString::fromStdString(message), false);
-        }
-    }
-
-    // Emit a numBlocksChanged when the status message changes,
-    // so that the view recomputes and updates the status bar.
-    emit numBlocksChanged(getNumBlocks(), getNumBlocksOfPeers());
-}
-
 void ClientModel::refreshMinerStatus()
 {
     // Re-emit the staking state and coin weight of the pushed copy. Used when a
@@ -290,14 +270,6 @@ static void NotifyNumConnectionsChanged(ClientModel *clientmodel, int newNumConn
                               Q_ARG(int, newNumConnections));
 }
 
-static void NotifyAlertChanged(ClientModel *clientmodel, const uint256 &hash, ChangeType status)
-{
-    GUILogPrintf("NotifyAlertChanged %s status=%i", hash.GetHex(), status);
-    QMetaObject::invokeMethod(clientmodel, "updateAlert", Qt::QueuedConnection,
-                              Q_ARG(QString, QString::fromStdString(hash.GetHex())),
-                              Q_ARG(int, status));
-}
-
 static void BannedListChanged(ClientModel *clientmodel)
 {
     qDebug() << QString("%1: Requesting update for peer banlist").arg(__func__);
@@ -339,8 +311,6 @@ void ClientModel::subscribeToCoreSignals()
         [this]() { BannedListChanged(this); })));
     m_handlers.emplace_back(m_node.handleNotifyNumConnectionsChanged(m_notify_lifetime.guard(
         [this](int num_connections) { NotifyNumConnectionsChanged(this, num_connections); })));
-    m_handlers.emplace_back(m_node.handleNotifyAlertChanged(m_notify_lifetime.guard(
-        [this](const uint256& hash, ChangeType status) { NotifyAlertChanged(this, hash, status); })));
     m_handlers.emplace_back(m_node.handleNotifyScraperEvent(m_notify_lifetime.guard(
         [this](const scrapereventtypes& event_type, ChangeType status, const std::string& message) {
             NotifyScraperEvent(this, event_type, status, message);

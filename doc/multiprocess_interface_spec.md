@@ -510,6 +510,11 @@ by quitting its own process), `handleNotifyBlocksChanged`,
 `handleNotifyAlertChanged`, `handleMinerStatusChanged`, `handlePSGTPoolChanged`,
 `handleNotifyScraperEvent`.
 
+The alert system is retired. `getAlertStatusBarMessage @19` and
+`handleNotifyAlertChanged @38` stay in the schema, because a released ordinal
+cannot be dropped: the first always gives an empty string, and the second gives
+a handler that is never called.
+
 `executeRpcConsoleCommand` is worth calling out for an automation client: it is
 the full RPC dispatch surface behind one method, so a headless client can drive
 essentially any RPC through `Node` without a separate HTTP-RPC port. It runs
