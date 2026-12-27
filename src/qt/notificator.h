@@ -28,6 +28,10 @@ public:
         Critical             /**< An error occurred */
     };
 
+    /** Whether the system or the tray icon can show notifications. Without either, notify() shows a
+       message box for Critical and nothing for the other classes. */
+    bool hasBackend() const { return mode != None; }
+
 public slots:
 
     /** Show notification message.
