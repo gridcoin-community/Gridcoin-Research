@@ -615,14 +615,13 @@ void WalletTxStore::prime(bool limit_enabled, int64_t limit_time)
 
     // The park is released by an RAII guard, NOT by falling off the end of this
     // function. m_rebuilding is the worker's wait predicate, so if anything below
-    // throws — and plenty can: decomposeTransaction calls GetCredit/GetDebit,
-    // which throw std::runtime_error outside MoneyRange, and updateStatus reaches
-    // GetGeneratedType, which hits the tx index and reads a block from disk — the
-    // worker would stay parked FOREVER. Producers would keep enqueuing
-    // successfully and m_intake would grow without bound, while the inline
-    // applyChainTipRefresh kept refreshing already-stored rows: the GUI would show
-    // existing transactions ripening normally and never show a new one again
-    // (#3257).
+    // throws, the worker would stay parked FOREVER. Plenty can:
+    // decomposeTransaction calls GetCredit/GetDebit, which throw std::runtime_error
+    // outside MoneyRange, and updateStatus reaches GetDebit through IsTrusted.
+    // Producers would keep enqueuing successfully and m_intake would grow without
+    // bound, while the inline applyChainTipRefresh kept refreshing already-stored
+    // rows: the GUI would show existing transactions ripening normally and never
+    // show a new one again (#3257).
     //
     // Declared before the LOCK2 below so it is destroyed AFTER those locks are
     // released: the guard takes cs_intake, and producers take cs_intake while
@@ -982,10 +981,8 @@ void WalletTxStore::applyChainTipRefresh()
         //
         // Guarded per hash. updateStatus() reaches a long way for something running
         // inline on the core thread: IsTrusted() and GetBlocksToMaturity() walk the
-        // wallet, and GetGeneratedType() goes to the tx index and reads a block from
-        // disk. Any of that can throw — GetCredit/GetDebit raise std::runtime_error
-        // outside MoneyRange, and the disk paths raise their own. Unguarded, one bad
-        // record aborts the whole loop, so every hash AFTER it in the iteration order
+        // wallet, and GetCredit/GetDebit raise std::runtime_error outside MoneyRange.
+        // Unguarded, one bad record aborts the whole loop, so every hash AFTER it in the iteration order
         // is skipped — and not just once. m_volatile is an unordered_set, so a given
         // hash's position is fixed by its bucket for as long as the bucket count
         // holds: the same records get skipped block after block, and only a rehash
@@ -1007,9 +1004,9 @@ void WalletTxStore::applyChainTipRefresh()
         // The gate relies on: each record's producer status equals the projection of
         // the last status emitted for it, or an event carrying it is queued, or its hash
         // is in m_refresh_force. A throw anywhere in this block can break the first two
-        // (updateStatus writes in place and reads the disk LAST, so the record can hold
-        // a status that was never sent; or some views emitted and others did not), so
-        // both handlers mark the hash and its next refresh goes ungated.
+        // (updateStatus writes in place, so the record can hold a status that was never
+        // sent; or some views emitted and others did not), so both handlers mark the
+        // hash and its next refresh goes ungated.
         //
         // A throw can also land after a cursor has moved a row (applyStatusUpdate reslots it
         // first) but before its Insert/Remove reached the queue. A forced resend cannot repair

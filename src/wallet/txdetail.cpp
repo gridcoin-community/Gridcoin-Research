@@ -80,7 +80,7 @@ WalletTxDetail FillWalletTxDetail(CWallet* wallet, const CWalletTx& wtx, unsigne
     else if (wtx.IsCoinStake())
     {
         detail.source = WalletTxDetail::Source::CoinStake;
-        detail.generated_type = GetGeneratedType(wallet, wtx.GetHash(), vout);
+        detail.generated_type = GetGeneratedType(wallet, wtx, vout);
     }
     else if (wtx.mapValue.count("from") && !wtx.mapValue.at("from").empty())
     {

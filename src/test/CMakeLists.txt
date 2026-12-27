@@ -247,6 +247,7 @@ add_executable(test_gridcoin
     wallet_db_tests.cpp
     wallet_tests.cpp
     walletdump_tests.cpp
+    wallettxsource_regtest_tests.cpp
     win_acl_tests.cpp
     win_admin_drop_tests.cpp
     winservice_tests.cpp
