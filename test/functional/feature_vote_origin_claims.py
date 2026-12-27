@@ -24,18 +24,21 @@ The voters:
   - node3 holds 30 small coins and one large one;
   - node4 holds one large coin and a few small ones, and chains votes deeper
     than the trace limit;
-  - node5 holds an ordinary coin and a 2-of-2 multisig output of its own keys;
+  - node5 holds an ordinary coin and a 2-of-2 multisig output of its own keys,
+    and later a second ordinary coin;
   - node6 holds a single coin and splits its stakes (-enablestakesplit), so
     several young outputs trace to one origin;
   - node7 holds 1.01 and 0.5 GRC at one address, so its first vote spends both;
+    at the end it holds 1000 and 1.07 GRC;
   - node8 holds 1.012 GRC at a single-key address and 1.015 GRC at a multisig
-    address of its own keys, so its first vote spends both;
+    address of its own keys, so its first vote spends both; at the end it holds
+    1000, 0.5 and 0.05 GRC, then 1000 and 10 GRC. It runs with -paytxfee=0;
   - node9 holds only a multisig output of its own keys that it has just
-    received;
+    received, and later a smaller coin at a single-key address too;
   - node10 holds three equal coins, so the change of a vote that spends one of
     them is smaller than the others;
-  - node11 holds three equal coins at three addresses, so its vote on a poll
-    that started before v15 keeps a claimed coin that its fee does not spend.
+  - node11 holds three equal coins at three addresses, and votes on v15 polls
+    and on polls that started before v15 before the first vote confirms.
 
 node3 also votes again before a block confirms its first vote, on one poll and
 then on two: the second claim names the first vote's mature input through that
@@ -49,8 +52,15 @@ on the older poll. A poll mined one block before V15_HEIGHT keeps the earlier
 rules, so node1's single coin cannot vote on it, and its vote there after a vote
 on a v15 poll waits for the confirmations.
 
+The tally of a poll that started before v15 gives no weight to a claimed coin
+that the vote itself spends. When the largest-first choice would spend one, the
+fee of such a vote comes from one other coin if it can: the smallest single-key
+coin that covers it and that the claim does not name, a confirmed one first, or
+else the smallest claimed coin that covers it.
+
 Weights are compared with each voter's unspent outputs once its votes are
-confirmed and buried.
+confirmed and buried. The weight that a vote adds to a poll that started before
+v15 is mostly measured as a rise, because several voters share those polls.
 """
 
 from decimal import Decimal
@@ -69,7 +79,10 @@ POLL_DAYS = 7
 CLAIM_DEPTH = 10
 # The wallet's limit on how many of its own vote or coinstake transactions it
 # traces back through to find a claimable origin (MAX_TRACE_DEPTH, builders.cpp).
-MAX_TRACE_DEPTH = 16
+MAX_TRACE_DEPTH = 64
+# How many votes scenario_trace_limit casts in each block, so that a chain of
+# MAX_TRACE_DEPTH votes fits in fewer than CLAIM_DEPTH blocks.
+VOTES_PER_BLOCK = 8
 # node1's single coin, which node1 also stakes: at the regtest minimum
 # difficulty 50000 GRC finds a kernel on every stake slot.
 FUNDING = Decimal("50000")
@@ -78,8 +91,9 @@ FRAGMENT = Decimal("2")
 LARGE = Decimal("1000")
 SMALL = Decimal("10")
 MULTISIG_FUNDING = Decimal("2")
-# A vote's burn for one claimed output is 0.021 GRC, and largest-first fee
-# selection wants burn + 1 GRC, so a largest coin below 1.021 GRC takes a second.
+# A vote's burn for one claimed output is 0.021 GRC, and on a v15 poll the
+# largest-first fee selection wants burn + 1 GRC, so a largest coin below
+# 1.021 GRC takes a second.
 TWO_INPUT_LARGE = Decimal("1.01")
 TWO_INPUT_SMALL = Decimal("0.5")
 # Both below burn + 1 GRC, so node8's first vote spends both; the multisig coin
@@ -90,8 +104,25 @@ FEE = Decimal("0.01")
 # The wallet's refusal of a vote on a poll that started before v15 whose fee
 # spends every coin its claim names (VoteBuilder::BuildContractTx).
 NO_WEIGHT = "This vote would carry no weight"
-# node10's three coins.
+# The three coins of node10 and of node11.
 EQUAL = Decimal("1000")
+# A coin sent to node10 that is too young to be claimed when it pays a fee.
+YOUNG = Decimal("5")
+# The confirmations a received coin needs before the wallet spends it.
+SPEND_DEPTH = 3
+# node5's second single-key coin, and node9's only one.
+SECOND_COIN = Decimal("500")
+UNDER_MULTISIG = Decimal("1.5")
+# node7's small coin at the end: it pays for three votes in a row, and before the
+# last of them it is worth less than burn + 1 GRC.
+SHRINKING = Decimal("1.07")
+# node8's small coins at the end. Its vote claims one output, so a coin that
+# spares it has to cover 0.021 GRC of burn and 0.101 GRC for the size fee of the
+# largest standard transaction: the first does, the second does not.
+COVERS_THE_FEE = Decimal("0.5")
+UNDER_THE_FEE = Decimal("0.05")
+# Votes on an older poll between a vote on a v15 poll and its re-vote.
+OLDER_POLL_VOTES = 16
 
 # addpoll arguments: the weight type is passed as PollWeightType - 1, so 1 is
 # BALANCE; response type 2 is SINGLE_CHOICE. SURVEY is the one poll type that
@@ -108,6 +139,7 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         common = ["-staking=0", f"-blockv15height={V15_HEIGHT}", "-debug=vote"]
         self.extra_args = [common[:] for _ in range(self.num_nodes)]
         self.extra_args[6].append("-enablestakesplit=1")
+        self.extra_args[8].append("-paytxfee=0")
 
     def setup_network(self):
         self.add_nodes(self.num_nodes, self.extra_args)
@@ -212,6 +244,21 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
     @staticmethod
     def outpoints(unspent):
         return [(u["txid"], u["vout"]) for u in unspent]
+
+    @staticmethod
+    def inputs(voter, txid):
+        """The outpoints a transaction spends, as (txid, vout) pairs."""
+        return [(i["txid"], i["vout"]) for i in voter.getrawtransaction(txid, 1)["vin"]]
+
+    def weight(self, poll):
+        return self.results(poll)["total_weight"]
+
+    def send_all_away(self, node):
+        """Send everything the node holds to node0."""
+        coins = node.listunspent(0)
+        self.send_raw(node, coins, {self.nodes[0].getnewaddress(): sum(u["amount"] for u in coins) - FEE})
+        self.confirm()
+        assert_equal(node.listunspent(0), [])
 
     @staticmethod
     def own_multisig_address(node):
@@ -371,15 +418,18 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
     def scenario_revote_after_a_vote_on_an_older_poll(self, voter, older_poll):
         """Three equal coins: the wallet votes on a v15 poll, then on a poll that
         started before v15, then re-votes on the v15 poll, all before the first
-        vote confirms. The vote on the older poll names no young output: it
-        claims the two coins left and pays its fee from one of them, which leaves
-        the larger change and the other coin to carry its weight. The
-        re-vote still pays its fee from the change of the vote it replaces, so
-        it cannot confirm before that vote, and once all confirm the new answer
-        carries the whole holding."""
+        vote confirms. The vote on the older poll is told to claim the two coins
+        left and to pay its fee from one of them, which leaves the larger change
+        and the other coin to carry its weight. The re-vote still pays its fee
+        from the change of the vote it replaces, so it cannot confirm before that
+        vote, and once all confirm the new answer carries the whole holding."""
         poll = self.add_poll("re-vote after a vote on an older poll")
         first = self.cast(voter, poll, 0)
-        other = self.cast(voter, older_poll, 0)
+        mature = self.outpoints(voter.listunspent(CLAIM_DEPTH))
+        assert_equal(len(mature), 2)
+        other = voter.votewithclaim(older_poll, [0], [{"txid": t, "vout": n} for t, n in mature],
+                                    "%s:%d" % mature[0])["vote_txid"]
+        assert_equal(self.inputs(voter, other), mature[:1])
 
         def change_of(txid):
             change = [(txid, o["n"], o["value"]) for o in voter.getrawtransaction(txid, 1)["vout"]
@@ -403,6 +453,99 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         # The older poll counts the claimed coin that its vote did not spend.
         older = self.results(older_poll)
         assert_equal((older["total_weight"], older["invalid_votes"]), (EQUAL, 0))
+
+    def scenario_older_poll_vote_pays_from_change(self, voter, older_poll):
+        """Three coins: the wallet votes on a v15 poll, and before that vote
+        confirms it votes on a poll that started before v15. The second vote claims
+        the two mature coins left and pays its fee from the first vote's change,
+        which it cannot claim, so both coins count. A re-vote on the v15 poll then
+        carries the whole holding."""
+        poll = self.add_poll("a v15 poll before a vote on an older one")
+        coins = voter.listunspent(0)
+        assert_equal(len(coins), 3)
+        before = self.weight(older_poll)
+        first = self.cast(voter, poll, 0)
+        left = [u for u in coins if (u["txid"], u["vout"]) not in self.inputs(voter, first)]
+        assert_equal(len(left), 2)
+        change = [(u["txid"], u["vout"]) for u in voter.listunspent(0) if u["txid"] == first]
+        assert_equal(len(change), 1)
+
+        other = self.cast(voter, older_poll, 0)
+        assert_equal(self.inputs(voter, other), change)
+        assert_equal(sorted(self.claimed(voter, other)), sorted(self.outpoints(left)))
+
+        self.cast(voter, poll, 1)
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, sum(u["amount"] for u in left))
+        held = sum(u["amount"] for u in voter.listunspent(0))
+        result = self.results(poll)
+        assert_equal(result["total_weight"], held)
+        assert_equal(result["responses"][1]["weight"], held)
+        assert_equal((result["invalid_votes"], result["superseded_votes"]), (0, 1))
+
+    def scenario_revote_after_many_votes_on_an_older_poll(self, voter, older_poll):
+        """Three coins of nearly one size: the wallet votes on a v15 poll, then
+        sixteen times on a poll that started before v15, then re-votes on the v15
+        poll, all before the first vote confirms. Every vote pays its fee from the
+        change of the one before, so the re-vote traces that change back through
+        seventeen votes. It claims the whole holding, and the new answer carries
+        all of it."""
+        poll = self.add_poll("re-vote after many votes on an older poll")
+        coins = self.outpoints(voter.listunspent(0))
+        assert_equal(len(coins), 3)
+        self.cast(voter, poll, 0)
+        for _ in range(OLDER_POLL_VOTES):
+            self.cast(voter, older_poll, 0)
+        second = self.cast(voter, poll, 1)
+        assert_equal(sorted(self.claimed(voter, second)), sorted(coins))
+        self.confirm()
+        self.bury()
+        held = sum(u["amount"] for u in voter.listunspent(0))
+        result = self.results(poll)
+        assert_equal(result["responses"][1]["weight"], held)
+        assert_equal(result["responses"][0]["weight"], 0)
+        assert_equal(result["total_weight"], held)
+        assert_equal((result["invalid_votes"], result["superseded_votes"]), (0, 1))
+
+    def receive_young_coin(self, voter):
+        """Send the voter a coin that it can spend but not claim yet."""
+        self.nodes[0].sendtoaddress(voter.getnewaddress(), YOUNG)
+        self.confirm()
+        for _ in range(SPEND_DEPTH - 1):
+            self.stake()
+        coins = [u for u in voter.listunspent(0) if u["amount"] == YOUNG]
+        assert_equal([u["confirmations"] for u in coins], [SPEND_DEPTH])
+        return (coins[0]["txid"], coins[0]["vout"])
+
+    def scenario_older_poll_vote_pays_from_a_young_coin(self, voter, older_poll):
+        """A vote on a poll that started before v15 pays its fee from a coin that is
+        too young to be claimed, so every mature coin counts. The wallet's own
+        unconfirmed change would cover the fee of a second vote too, and it is the
+        smaller coin, but the confirmed one pays."""
+        mature = voter.listunspent(CLAIM_DEPTH)
+        assert_equal(len(mature), len(voter.listunspent(0)))
+        before = self.weight(older_poll)
+        young = self.receive_young_coin(voter)
+        first = self.cast(voter, older_poll, 0)
+        assert_equal(self.inputs(voter, first), [young])
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, sum(u["amount"] for u in mature))
+
+        young = self.receive_young_coin(voter)
+        # A send takes the smallest coin, here the first vote's change.
+        sent = voter.sendtoaddress(self.nodes[0].getnewaddress(), 2)
+        assert_equal([txid for txid, _ in self.inputs(voter, sent)], [first])
+        change = [u["amount"] for u in voter.listunspent(0) if u["confirmations"] == 0]
+        assert_equal(len(change), 1)
+        assert_greater_than(change[0], 1)
+        assert_greater_than(YOUNG, change[0])
+        second = self.cast(voter, older_poll, 0)
+        assert_equal(self.inputs(voter, second), [young])
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, sum(u["amount"] for u in mature))
 
     def scenario_two_polls_before_the_block(self, voter):
         """The same wallet votes on two polls before the first vote confirms: both
@@ -439,6 +582,24 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         result = self.results(poll)
         assert_equal(result["total_weight"], held)
         assert_equal(result["responses"][1]["weight"], held)
+
+    def scenario_multisig_coin_does_not_pay(self, voter, multisig, older_poll):
+        """Two claimed coins and a smaller multisig coin that covers the fee of a
+        vote on a poll that started before v15. The change of a multisig coin would
+        go to a new single-key address, so the smaller claimed coin pays instead and
+        the poll counts the larger one."""
+        self.nodes[0].sendtoaddress(voter.getnewaddress(), SECOND_COIN)
+        self.confirm()
+        self.bury()
+        single = sorted(u["amount"] for u in voter.listunspent(0) if (u["txid"], u["vout"]) != multisig)
+        assert_equal(len(single), 2)
+        assert_equal(single[0], SECOND_COIN)
+        before = self.weight(older_poll)
+        self.cast(voter, older_poll, 0)
+        assert multisig in self.outpoints(voter.listunspent(0))
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, single[1])
 
     def scenario_sub_coin_input(self, voter):
         """The first vote spends two coins at one address, 1.01 and 0.5 GRC. The
@@ -555,14 +716,29 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         else:
             raise AssertionError("a vote with no single-key coin was not refused")
 
-    def scenario_trace_limit(self, voter, large):
-        """Two votes per block for eight blocks chain one lineage sixteen votes deep
-        inside the claim window. The next vote still traces it to the large coin;
-        one more link puts the coin past the trace limit, and the vote after that
-        skips the young coin. Once it matures the next vote
-        carries it.
+    def scenario_larger_multisig_coin_pays(self, voter, older_poll):
+        """A multisig coin larger than the only claimed coin pays the fee of a vote on
+        a poll that started before v15. The largest-first selection spends no
+        claimed coin here, so it is kept, and the claimed coin counts."""
+        multisig = self.outpoints(voter.listunspent(0))
+        assert_equal(len(multisig), 1)
+        self.nodes[0].sendtoaddress(voter.getnewaddress(), UNDER_MULTISIG)
+        self.confirm()
+        self.bury()
+        before = self.weight(older_poll)
+        txid = self.cast(voter, older_poll, 0)
+        assert_equal(self.inputs(voter, txid), multisig)
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, UNDER_MULTISIG)
 
-        One vote per block can never reach the limit (16 > the 10-block window), so
+    def scenario_trace_limit(self, voter, large):
+        """Eight votes per block for eight blocks chain one lineage sixty-four votes
+        deep inside the claim window. The next vote still traces it to the large
+        coin; one more link puts the coin past the trace limit, and the vote after
+        that skips the young coin. Once it matures the next vote carries it.
+
+        One vote per block can never reach the limit (64 > the 10-block window), so
         the voter holds other mature coins that keep each vote claimable while the
         largest coin's change pays every fee (largest-first) and chains through
         the mempool."""
@@ -570,21 +746,22 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         others = [u for u in voter.listunspent(0) if (u["txid"], u["vout"]) != large]
         assert_equal(len(others), 3)
         others_held = sum(u["amount"] for u in others)
-        for _ in range(MAX_TRACE_DEPTH // 2):
-            self.cast(voter, poll_a, 0)
-            self.cast(voter, poll_b, 0)
+        for _ in range(MAX_TRACE_DEPTH // VOTES_PER_BLOCK):
+            for _ in range(VOTES_PER_BLOCK // 2):
+                self.cast(voter, poll_a, 0)
+                self.cast(voter, poll_b, 0)
             self.confirm()
             for poll in (poll_a, poll_b):
                 result = self.results(poll)
                 held = sum(u["amount"] for u in voter.listunspent(0))
                 assert result["total_weight"] <= held, (result, held)
 
-        self.log.info("  sixteen links: the trace reaches the large coin at the last step it takes")
+        self.log.info("  sixty-four links: the trace reaches the large coin at the last step it takes")
         txid = self.cast(voter, poll_a, 0)
         assert_equal(sorted(self.claimed(voter, txid)), sorted(self.outpoints(others) + [large]))
         self.confirm()
 
-        self.log.info("  seventeen links: past the trace limit the young coin is skipped")
+        self.log.info("  sixty-five links: past the trace limit the young coin is skipped")
         txid = self.cast(voter, poll_a, 1)
         assert_equal(sorted(self.claimed(voter, txid)), sorted(self.outpoints(others)))
         self.confirm()
@@ -612,7 +789,7 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         vote's fee is refused, since those rules give that coin no weight. The
         wallet claims only mature coins, so after a vote on a v15 poll the vote is
         refused with the confirmation message. With a second coin the fee spends
-        the larger one and the vote counts the other."""
+        the smaller one and the vote counts the other."""
         assert_equal(len(voter.listunspent(0)), 1)
         assert_raises_rpc_error(None, NO_WEIGHT, voter.votebyid, legacy_poll, 0)
 
@@ -635,12 +812,75 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         assert_greater_than(coins[1], coins[0])
         before = self.results(legacy_poll)
         txid = self.cast(voter, legacy_poll, 0)
-        assert_equal(sorted(a["amount"] for a in voter.listunspent(0) if a["txid"] != txid), [coins[0]])
+        assert_equal(sorted(a["amount"] for a in voter.listunspent(0) if a["txid"] != txid), [coins[1]])
         self.confirm()
         self.bury()
         after = self.results(legacy_poll)
         assert_equal(after["invalid_votes"], before["invalid_votes"])
-        assert_equal(after["total_weight"], before["total_weight"] + coins[0])
+        assert_equal(after["total_weight"], before["total_weight"] + coins[1])
+
+    def scenario_small_coin_pays_for_older_polls(self, voter, first, second, third):
+        """A wallet of one large coin and one just above 1 GRC votes on three polls
+        that started before v15, on the third once its earlier change can be
+        claimed. The small coin pays for all three votes although it has shrunk to
+        less than burn + 1 GRC by then, so no vote spends the large coin and all
+        three polls keep it."""
+        self.send_all_away(voter)
+        self.nodes[0].sendmany("", {voter.getnewaddress(): LARGE, voter.getnewaddress(): SHRINKING})
+        self.confirm()
+        self.bury()
+        assert_equal(sorted(u["amount"] for u in voter.listunspent(0)), [SHRINKING, LARGE])
+        polls = (first, second, third)
+        before = [self.weight(poll) for poll in polls]
+        self.cast(voter, first, 0)
+        self.cast(voter, second, 0)
+        self.confirm()
+        self.bury()
+        self.cast(voter, third, 0)
+        self.confirm()
+        self.bury()
+        assert_equal([self.weight(poll) - was for poll, was in zip(polls, before)], [LARGE] * 3)
+
+    def scenario_coin_under_1_grc_pays(self, voter, older_poll):
+        """A coin under 1 GRC, which no claim names, pays the fee of a vote on a poll
+        that started before v15 if it covers the burn and the size fee of the
+        largest standard transaction. The size fee is reckoned at the minimum rate
+        that a send pays even with -paytxfee=0, so the smallest coin here, which
+        covers the burn, is passed over."""
+        self.send_all_away(voter)
+        amounts = (LARGE, COVERS_THE_FEE, UNDER_THE_FEE)
+        self.nodes[0].sendmany("", {voter.getnewaddress(): amount for amount in amounts})
+        self.confirm()
+        self.bury()
+        coins = voter.listunspent(0)
+        assert_equal(sorted(u["amount"] for u in coins), sorted(amounts))
+        before = self.weight(older_poll)
+        txid = self.cast(voter, older_poll, 0)
+        assert_equal(self.inputs(voter, txid), self.outpoints(u for u in coins if u["amount"] == COVERS_THE_FEE))
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, LARGE)
+
+    def scenario_named_claim_is_spared(self, voter, older_poll):
+        """A vote on a poll that started before v15 is told to claim the larger of
+        two coins, and is not told which coin pays its fee. The coin that the claim
+        leaves out pays, so the claimed coin counts."""
+        self.send_all_away(voter)
+        self.nodes[0].sendmany("", {voter.getnewaddress(): amount for amount in (LARGE, SMALL)})
+        self.confirm()
+        self.bury()
+        coins = voter.listunspent(0)
+        assert_equal(sorted(u["amount"] for u in coins), [SMALL, LARGE])
+        named = self.outpoints(u for u in coins if u["amount"] == LARGE)
+        left_out = self.outpoints(u for u in coins if u["amount"] == SMALL)
+        claim = [{"txid": t, "vout": n} for t, n in named]
+        before = self.weight(older_poll)
+        txid = voter.votewithclaim(older_poll, [0], claim)["vote_txid"]
+        assert_equal(self.claimed(voter, txid), named)
+        assert_equal(self.inputs(voter, txid), left_out)
+        self.confirm()
+        self.bury()
+        assert_equal(self.weight(older_poll) - before, LARGE)
 
     def run_test(self):
         node0, node1 = self.nodes[:2]
@@ -655,6 +895,8 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         self.bury()
 
         self.log.info("a poll mined one block before V15_HEIGHT, and one in the block at exactly V15_HEIGHT")
+        third_poll = self.add_poll("another one before v15")
+        assert_greater_than(V15_HEIGHT, self.results(third_poll)["starting_block_height"])
         assert_greater_than(V15_HEIGHT - 2, node0.getblockcount())
         while node0.getblockcount() < V15_HEIGHT - 2:
             self.stake()
@@ -686,12 +928,20 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
         self.scenario_equal_coins_revote(self.nodes[10], "equal coins", 0)
         self.log.info("a wallet with equal coins re-votes once its first vote has one confirmation")
         self.scenario_equal_coins_revote(self.nodes[10], "equal coins, one confirmation", 1)
+        self.log.info("a vote on a poll that started before v15 pays its fee from a coin too young to be claimed")
+        self.scenario_older_poll_vote_pays_from_a_young_coin(self.nodes[10], early_poll)
         self.log.info("a re-vote after a vote on a poll that started before v15")
         assert_equal([u["amount"] for u in self.nodes[11].listunspent(0)], [EQUAL] * 3)
         self.scenario_revote_after_a_vote_on_an_older_poll(self.nodes[11], legacy_poll)
+        self.log.info("a vote on a poll that started before v15 pays its fee from the change of a v15 vote")
+        self.scenario_older_poll_vote_pays_from_change(self.nodes[11], early_poll)
+        self.log.info("a re-vote after %d votes on a poll that started before v15", OLDER_POLL_VOTES)
+        self.scenario_revote_after_many_votes_on_an_older_poll(self.nodes[11], early_poll)
 
         self.log.info("a multisig output is never claimed")
         self.scenario_multisig_output(self.nodes[5], multisig)
+        self.log.info("a multisig output does not pay in place of a claimed coin")
+        self.scenario_multisig_coin_does_not_pay(self.nodes[5], multisig, early_poll)
 
         self.log.info("an input under 1 GRC is never named as an origin")
         self.scenario_sub_coin_input(self.nodes[7])
@@ -713,9 +963,20 @@ class VoteOriginClaimsTest(GridcoinTestFramework):
 
         self.log.info("a young multisig output alone gives no wait")
         self.scenario_young_multisig_output_only(self.nodes[9], boundary_poll)
+        self.log.info("a multisig output larger than the claimed coin still pays")
+        self.scenario_larger_multisig_coin_pays(self.nodes[9], early_poll)
 
         self.log.info("a poll that started before v15 keeps the confirmation rule")
         self.scenario_before_v15_wallet_messages(node1, legacy_poll)
+
+        self.log.info("a small coin pays for votes on three polls that started before v15")
+        self.scenario_small_coin_pays_for_older_polls(self.nodes[7], legacy_poll, early_poll, third_poll)
+
+        self.log.info("a coin under 1 GRC pays for a vote on a poll that started before v15")
+        self.scenario_coin_under_1_grc_pays(self.nodes[8], third_poll)
+
+        self.log.info("a vote told which coin to claim on a poll that started before v15 spares that coin")
+        self.scenario_named_claim_is_spared(self.nodes[8], legacy_poll)
 
 
 if __name__ == "__main__":

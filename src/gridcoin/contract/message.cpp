@@ -202,8 +202,10 @@ bool CreateContractTx(CWalletTx& wtx_out, CReserveKey& reserve_key, CAmount burn
     scriptPubKey << OP_RETURN;
 
     // A vote returns its change to the address of its largest input: the coin that
-    // pays its burn fee, usually one in the vote's own balance claim. From v15 the tally follows a claimed coin through a vote
-    // transaction into its outputs at the same address (VoteResolver::ResolveAmount).
+    // pays its burn fee. On a poll from v15 on, that is usually one in the vote's own
+    // balance claim, and the tally follows a claimed coin through a vote transaction
+    // into its outputs at the same address (VoteResolver::ResolveAmount). On an older
+    // poll the fee spares the claimed coins when it can.
     // Only an input with a single-key destination (P2PK or P2PKH) is considered;
     // multisig and P2SH inputs are skipped. If no input has one, the change goes to
     // a new key, whatever -contractchangetoinputaddress says.

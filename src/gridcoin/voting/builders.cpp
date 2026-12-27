@@ -15,6 +15,7 @@
 #include "gridcoin/voting/registry.h"
 #include "node/blockstorage.h"
 #include "node/ui_interface.h"
+#include "policy/fees.h"
 #include "txmempool.h"
 #include "validation.h"
 #include "wallet/coincontrol.h"
@@ -112,7 +113,7 @@ using OutputAddresses = std::vector<AddressOutputs>;
 //! CoinPicker::TraceOrigins walks back through along each path to find a
 //! claimable origin.
 //!
-constexpr int MAX_TRACE_DEPTH = 16;
+constexpr int MAX_TRACE_DEPTH = 64;
 
 //!
 //! \brief Confirmations an output needs before a voting claim names it. Mirrors
@@ -1364,6 +1365,13 @@ private:
 //! single sufficiently-large UTXO produces a minimum-size tx; if no single
 //! UTXO is large enough, accumulate top-down by amount.
 //!
+//! A vote on a poll that started before v15 loses the weight of every claimed
+//! coin that it spends. When the selection above would spend a coin in
+//! \p spare, one single-key coin that covers \p needed_single alone is selected
+//! instead, if the wallet has one: the smallest confirmed coin outside
+//! \p spare, else the smallest of the wallet's own unconfirmed change, else the
+//! smallest coin in \p spare.
+//!
 //! \param wallet The wallet whose UTXOs are eligible for fee payment.
 //! \param needed The minimum amount the selection must cover (burn fee
 //! plus a small headroom for the tx-fee that CreateTransaction will
@@ -1374,6 +1382,9 @@ private:
 //! \param pending_vote_output If set, a young output of one of the wallet's own
 //! votes that a vote's claim names by its origins. When no outpoint is pinned
 //! and it alone covers the requirement, it is the only selection.
+//! \param spare The outpoints that a vote's claim names and that its fee should
+//! not spend. Empty when the fee may spend any coin.
+//! \param needed_single The minimum amount of a coin selected to spare those.
 //! \return A CCoinControl with the selected outpoints pinned. If no
 //! selection covers \p needed the returned CCoinControl contains a partial
 //! selection; the downstream CreateTransaction call reports the
@@ -1383,7 +1394,9 @@ inline CCoinControl PickLargestFirstFeeInputs(
     CWallet& wallet,
     const CAmount& needed,
     const std::optional<COutPoint>& explicit_outpoint,
-    const std::optional<COutPoint>& pending_vote_output)
+    const std::optional<COutPoint>& pending_vote_output,
+    const std::set<COutPoint>& spare,
+    const CAmount& needed_single)
 {
     CCoinControl coin_control;
 
@@ -1431,10 +1444,46 @@ inline CCoinControl PickLargestFirstFeeInputs(
         });
 
     CAmount accumulated = 0;
+    bool spends_spared = false;
     for (const auto& utxo : available) {
-        coin_control.Select(COutPoint(utxo.tx->GetHash(), utxo.i));
+        const COutPoint outpoint(utxo.tx->GetHash(), utxo.i);
+        coin_control.Select(outpoint);
+        spends_spared |= spare.count(outpoint) != 0;
         accumulated += utxo.tx->vout[utxo.i].nValue;
         if (accumulated >= needed) break;
+    }
+
+    // Select the smallest single coin that covers the requirement instead: a
+    // confirmed coin outside the spared set, else the wallet's own unconfirmed
+    // change, else a spared coin. A multisig or P2SH coin is not selected here,
+    // because CreateContractTx would send its change to a new single-key address.
+    if (spends_spared) {
+        std::optional<COutPoint> best;
+        int best_rank = 3;
+
+        for (const auto& utxo : available) {
+            const CTxOut& output = utxo.tx->vout[utxo.i];
+            CTxDestination dest;
+
+            if (output.nValue < needed_single) break; // Sorted: the rest are smaller.
+
+            if (!ExtractDestination(output.scriptPubKey, dest) || !std::get_if<CKeyID>(&dest)) continue;
+
+            const COutPoint outpoint(utxo.tx->GetHash(), utxo.i);
+            const int rank = spare.count(outpoint) ? 2 : (utxo.nDepth > 0 ? 0 : 1);
+
+            // Of two coins with the same rank, the later one is the smaller.
+            if (rank <= best_rank) {
+                best = outpoint;
+                best_rank = rank;
+            }
+        }
+
+        if (best) {
+            CCoinControl single;
+            single.Select(*best);
+            return single;
+        }
     }
 
     // If we didn't find enough, return the partial selection anyway.
@@ -1447,7 +1496,8 @@ inline CCoinControl PickLargestFirstFeeInputs(
 template <typename PayloadType>
 void SelectFinalInputs(CWallet& wallet, CWalletTx& tx,
                        const std::optional<COutPoint>& explicit_fee_outpoint = std::nullopt,
-                       const std::optional<COutPoint>& pending_vote_output = std::nullopt)
+                       const std::optional<COutPoint>& pending_vote_output = std::nullopt,
+                       const std::set<COutPoint>& spare = {})
 {
     CWalletTx mock_tx = tx;
 
@@ -1467,11 +1517,11 @@ void SelectFinalInputs(CWallet& wallet, CWalletTx& tx,
     CAmount out_applied_fee = 0;
 
     // Pre-select fee-paying inputs largest-first (or honor the user's
-    // explicit outpoint, or pay from an earlier vote's young change, as
-    // PickLargestFirstFeeInputs describes). This avoids CreateTransaction's default
-    // SelectSmallestCoins() path for contract txs, which on a dust-heavy
-    // wallet selects hundreds of small UTXOs and blows past the 100 KB
-    // standard tx size limit.
+    // explicit outpoint, or pay from an earlier vote's young change, or spare
+    // the coins a vote claims, as PickLargestFirstFeeInputs describes). This
+    // avoids CreateTransaction's default SelectSmallestCoins() path for
+    // contract txs, which on a dust-heavy wallet selects hundreds of small
+    // UTXOs and blows past the 100 KB standard tx size limit.
     //
     // Headroom = COIN (1 GRC) covers any reasonable per-byte fee that
     // CreateTransaction will add for a contract-sized tx. If the headroom
@@ -1479,8 +1529,17 @@ void SelectFinalInputs(CWallet& wallet, CWalletTx& tx,
     // schedule), CreateTransaction will return false and we throw via the
     // existing Insufficient-funds path.
     const CAmount needed = burn_fee + COIN;
+
+    // A coin selected to spare the claimed ones has to cover only the burn fee
+    // and the size fee of the largest standard transaction, at the rate that
+    // CreateTransaction charges. With 1 GRC of headroom, a fee coin that has
+    // shrunk to little more than 1 GRC could not pay, and a larger claimed coin
+    // would pay instead.
+    const CAmount fee_rate = std::max<CAmount>(nTransactionFee, GetBaseFee(CTransaction(), GMF_SEND));
+    const CAmount needed_single = burn_fee + fee_rate * (1 + MAX_STANDARD_TX_SIZE / 1000);
+
     CCoinControl coin_control = PickLargestFirstFeeInputs(
-        wallet, needed, explicit_fee_outpoint, pending_vote_output);
+        wallet, needed, explicit_fee_outpoint, pending_vote_output, spare, needed_single);
 
     if (!wallet.CreateTransaction(
         CScript() << OP_RETURN,
@@ -2132,7 +2191,18 @@ CWalletTx VoteBuilder::BuildContractTx(CWallet* const pwallet, const uint32_t& c
         static_cast<CTransaction&>(tx) = CTransaction(std::move(mtx));
     }
 
-    SelectFinalInputs<Vote>(*pwallet, tx, m_fee_outpoint, pending_vote_output);
+    // The tally of a poll mined below the v15 height gives no weight to a
+    // claimed output that the vote itself spends, so the fee spares the outputs
+    // that the claim names.
+    std::set<COutPoint> spare;
+    if (!v15_poll) {
+        const auto payload = tx.vContracts.back().SharePayloadAs<Vote>();
+        for (const auto& claim : payload->m_claim.m_balance_claim.m_address_claims) {
+            spare.insert(claim.m_outpoints.begin(), claim.m_outpoints.end());
+        }
+    }
+
+    SelectFinalInputs<Vote>(*pwallet, tx, m_fee_outpoint, pending_vote_output, spare);
     Vote& vote = tx.vContracts.back().SharePayload().As<Vote>();
 
     // A poll mined below the v15 height is tallied by the earlier rules, which
@@ -2154,8 +2224,8 @@ CWalletTx VoteBuilder::BuildContractTx(CWallet* const pwallet, const uint32_t& c
         {
             throw VotingError(_("This vote would carry no weight. The poll started before block version 15, and "
                                 "under its rules the vote's fee would spend every output the vote claims. Claim an "
-                                "output that the fee does not spend, or send some GRC to an address in this wallet "
-                                "and vote again once that payment has enough confirmations to be claimed."));
+                                "output that the fee does not spend, or send a few GRC to an address in this wallet "
+                                "and vote again after 10 confirmations."));
         }
     }
 

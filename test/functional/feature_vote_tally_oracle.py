@@ -82,7 +82,7 @@ ALLOWED_REFUSALS = ("confirmation", "Insufficient funds", "No eligible outputs")
 
 # The wallet's limit on how many of its own vote or coinstake transactions it
 # traces back through to find a claimable origin (MAX_TRACE_DEPTH, builders.cpp).
-MAX_TRACE_DEPTH = 16
+MAX_TRACE_DEPTH = 64
 
 DEFAULT_SEED = 1
 DEFAULT_STEPS = 40
