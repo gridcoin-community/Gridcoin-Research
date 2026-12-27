@@ -325,14 +325,16 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits, false when the close is refused. Once `quitRequested` is true it always returns true. Before that, with minimise-on-close on and a system tray, it emits `minimizeRequested` and returns false; with minimise-to-tray on too, and on macOS, it emits `hideToTrayRequested` instead. In every other case it is a `requestExit()`. Without a tray there is no minimise and no hide. |
 | `requestExit()` | invokable | Exit in the menus, Ctrl+Q, and a close that neither minimises nor hides. With confirm-on-close on it emits `exitConfirmationRequested` and returns false; a further call while the question is open emits it again. It asks nothing on macOS, or when the program is going to end anyway: `quitRequested` is true, a held quit waits, or closing an open notice ends it (section 6). When it asks nothing it makes the user's quit, as `requestQuit()`: true when the quit was made or had been requested before, false when it is held. |
 | `answerExitConfirmation(yes)` | invokable | Answers the open question and emits `exitConfirmationClosed`. Yes makes the user's quit, which can still be held. Ignored while no question is open. |
+| `requestBlockchainReset()` | invokable | Asks whether to delete the blockchain data: emits `resetConfirmationRequested`, again on each call while the question is open. It is refused in a split build, once a quit was made or is held, while an open notice is going to end the program, while a passphrase prompt or another wallet operation is open, and while a backup is. The reason is then a modal `coreMessage`, logged by the shell, and an open question closes. Before the main window was first shown (`shown`) it asks nothing and is only logged. |
+| `answerBlockchainReset(yes)` | invokable | Answers the open question and emits `resetConfirmationClosed`. Yes is refused for the same reasons as the request. Otherwise it makes the user's quit without the exit question, and, only when that quit was made, has the data deleted once the program has shut down. A quit that is held deletes nothing, then or later. Ignored while no question is open. |
 | `hidesWhenMinimized()` | invokable | True when a minimised main window belongs in the tray: minimise-to-tray is on, there is a tray and `quitRequested` is false. The main window then hides itself when it is minimised, and a `-min` start does not show it. Always false on macOS. |
 | `prepareWindow(window)` | invokable | Gives the main window its saved position, size and maximised state, before it is first shown, and starts to follow it. The front end stores them in `hideMain()`, the first step of the detach, under the settings key `QmlMainWindowGeometry` of the node's group; on Wayland without the position, which a program does not learn there. Without models attached nothing is read or stored. |
 | `minimizeWindow()`, `restoreWindow()` | invokables | Minimise the prepared window, or show it un-minimised. It comes back in its place, and a maximised window maximised, also when it was hidden; on Wayland the compositor chooses the place. |
 | `toggleWindow()` | invokable | A click on the tray icon, by the Widgets rule. Hides the prepared window and returns true when it is on top at its four corners and in its middle. Returns false, and changes nothing, when it is hidden, minimised or covered, or while a modal window is open: the root then runs `showMainWindow()`. The question which window is on top goes to `QGuiApplication::topLevelAt()`; `MainWindowKeeper::setTopLevelProbe()` replaces it for a test. A platform that knows only this program's windows, as Wayland, cannot tell that another program covers the window, which is then hidden. |
-| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message, the exit question or the About window, for a further exit while the question is open, and when the last core message or the question is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; the main window's `openDebugWindow()` after raising the open one; and the About window after opening its version window. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message, the exit question, the reset question or the About window, for a further request while its question is open, and when the last core message or one of the questions is closed, and for the blockchain reset entry, which asks only when it returns false; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; the main window's `openDebugWindow()` after raising the open one; and the About window after opening its version window. |
 | `openLink(link)` | invokable, enum `Link` | Opens one page in the browser: `BlockExplorer`, `Exchange`, `BoincStatistics`, `Chat`, `Website`, `Boinc`, `Wiki`, `Faq` or `Guides`. The adapter holds the addresses, which are the Widgets ones, so QML never builds one. False, with one line in the GUI log, when no program took it. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
-| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open. |
+| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open, and a refused blockchain reset emits it, modal. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
 | `showMainRequested(minimized)` | signal | The root should show its main window. |
@@ -341,11 +343,19 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `hideToTrayRequested()` | signal | Emitted by `requestClose()`: the root hides the main window, which is not minimised first, because on X11 it could then come back minimised. |
 | `exitConfirmationRequested()` | signal | The root should ask whether to exit, in a `ConfirmExitWindow`, or raise the question that is open. If the window cannot be created it answers Yes, since nobody could answer the question. |
 | `exitConfirmationClosed()` | signal | The question was answered, or `quitRequested` became true, or a held quit or an open notice is going to end the program: the root destroys its window. |
+| `resetConfirmationRequested()` | signal | The root should ask whether to delete the blockchain data, in a `ConfirmResetWindow`, or raise the question that is open. If the window cannot be created it answers No, so nothing is deleted unasked. |
+| `resetConfirmationClosed()` | signal | The question was answered, a quit came first, or the models are being detached: the root destroys its window. |
 
 On the C++ side, `ShellAdapter::setWindowOptions(minimizeToTray, minimizeOnClose,
 confirmOnClose)` stores the three window options; `Settings` calls it at attach and after
 each Apply, and the detach clears them. `requestClose()` reads the two minimise
 options, `requestExit()` confirm-on-close and `hidesWhenMinimized()` minimise-to-tray.
+
+The deletion itself is the composition root's, as for Widgets: `GuiMain` makes it after the
+shutdown when `fResetBlockchainRequest` is set. The front end can only set that flag, through
+the callback `request_blockchain_reset` (`RequestBlockchainReset()`), and never clears it. So
+the shell calls it in the one call that made the quit, and nowhere else: a flag set for a quit
+that is held or refused would let an ordinary quit much later delete the data.
 
 ### `Settings` (singleton)
 
@@ -682,7 +692,8 @@ Passphrases. A passphrase crosses from QML only as an answer's argument: the pas
 A core message raised in the GUI process while the main window exists reaches
 `Shell.coreMessage` queued, from whatever thread raised it, and that thread never waits for
 the QML front end. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` emit the signal
-themselves, non-modal, on the GUI thread. Under `-multiprocess`, messages raised in the daemon stay in the
+themselves, non-modal, on the GUI thread, and so does a refused blockchain reset, modal, which
+the shell logs. Under `-multiprocess`, messages raised in the daemon stay in the
 daemon's log and stderr. A message raised while no main window exists (before it is
 constructed, or once teardown has cleared it after the event loop) is not shown, and is
 written to the GUI log and stderr, modal or not, as under Widgets. One raised after the
@@ -738,8 +749,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`OverviewView.qml` and `RecentTransactionItem.qml`), the status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
   (`UnlockDialog.qml`) and the new
-  `BuildMismatchBanner.qml`, `ConfirmExitWindow.qml`, `VersionInfoWindow.qml`,
-  `WalletPromptDialog.qml`, `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
+  `BuildMismatchBanner.qml`, `ConfirmExitWindow.qml`, `ConfirmResetWindow.qml`,
+  `VersionInfoWindow.qml`, `WalletPromptDialog.qml`, `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) and the debug window
   (`DebugConsoleWindow.qml`) bind
@@ -780,6 +791,12 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `Shell.requestExit()`. Through its role it should take over the application menu's Quit and
   Cmd+Q, which until now go straight to the application (section 6); that has not been tried on
   a Mac.
+- The blockchain reset is an entry of the window's menu and of the menu bar, not of the tray.
+  It is disabled until the main window has been shown and in a split build, where its text says
+  why. It calls `Shell.requestBlockchainReset()` only when nothing is open: a prompt inside the
+  main window (`promptOpen()`) and a modal window come first, and the user sees that one instead.
+  A send that waits for its confirmation is held back by this rule alone: it is no wallet
+  operation yet, so the shell does not refuse a reset for it.
 - The tray: its menu, in `WindowManager.qml`, shows some of the same actions, and Show / Hide,
   Send and Receive, which only it has. A new entry is a `TrayMenuItem` that names its action.
   Its handler is `runFromTray(entry)`, which brings the main window to the front first and, while
@@ -805,8 +822,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   theirs themselves.
 - A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
   URIs only once the main window exists.
-- The exit question is stacked by the same rule. When it closes, the modal window it covered is
-  raised again, unless `quitRequested` is true.
+- The exit question and the blockchain reset question are stacked by the same rule. When one
+  closes, the modal window it covered is raised again, unless `quitRequested` is true.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
   GraphicalEffects module (section 1). Without it `gridcoinresearch-qml` stops at start with
   a message naming the module (section 1). A root that compiles but cannot be created ends
