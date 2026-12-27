@@ -125,8 +125,10 @@ public:
     //! window's close, Qt.quit() and "Quit Gridcoin". True when the quit was
     //! made; false when it is held, in both builds, because a passphrase change
     //! runs or an encryption's notice is about to open, and is made later. On
-    //! macOS Cmd+Q, the application menu's Quit and the Dock's Quit do not come
-    //! here: Qt hands them to the application, as it does a logout.
+    //! macOS the Dock's Quit does not come here: Qt hands it to the application,
+    //! as it does a logout. Cmd+Q and the application menu's Quit should come
+    //! here through the menu bar's Exit entry, which has the role of that Quit;
+    //! this is untried on macOS.
     bool requestUserQuit();
     bool queuesModalCoreMessages() const override;
 
