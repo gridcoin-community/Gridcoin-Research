@@ -16,6 +16,7 @@
 #include "pumptests.h"
 #include "qmltestutil.h"
 #include "quittests.h"
+#include "resettests.h"
 #include "rootwiringtests.h"
 #include "securitytests.h"
 #include "sendadaptertests.h"
@@ -141,6 +142,9 @@ int main(int argc, char* argv[])
 
     QmlShellMenuTests test22;
     if (QTest::qExec(&test22) != 0) fInvalid = true;
+
+    QmlResetTests test23;
+    if (QTest::qExec(&test23) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

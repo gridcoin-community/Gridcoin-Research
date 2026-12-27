@@ -462,6 +462,11 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                  "the exit question was not shown");
         QVERIFY(qml_test::PumpThrough(50ms));
         shell.answerExitConfirmation(false);
+        shell.requestBlockchainReset();
+        QVERIFY2(RootWindow(fe, "confirmResetWindow") && RootWindow(fe, "confirmResetWindow")->isVisible(),
+                 "the blockchain reset question was not shown");
+        QVERIFY(qml_test::PumpThrough(50ms));
+        shell.answerBlockchainReset(false);
         // showAboutWindow is the About window's only creator, so the call
         // loads the window's file.
         QMetaObject::invokeMethod(fe.rootObject(), "showAboutWindow");
@@ -484,7 +489,7 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
                             QStringLiteral("SaveFolderDialog.qml"),
                             QStringLiteral("ConfirmExitWindow.qml"), QStringLiteral("ShellActions.qml"),
-                            QStringLiteral("AppMenu.qml")};
+                            QStringLiteral("AppMenu.qml"), QStringLiteral("ConfirmResetWindow.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

@@ -27,6 +27,9 @@ Item {
     // can name one that does not load.
     property var confirmExitWindow: null
     property string confirmExitFile: "ConfirmExitWindow.qml"
+    // The same for the question before a blockchain reset.
+    property var confirmResetWindow: null
+    property string confirmResetFile: "ConfirmResetWindow.qml"
     // Whether the menus are in the menu bar of macOS. Not read-only, so that a
     // test can set it.
     property bool nativeMenuBar: Qt.platform.os === "osx"
@@ -70,6 +73,7 @@ Item {
             if (aboutWindow) aboutWindow.hide()
             if (coreMessageWindow) coreMessageWindow.hide()
             if (confirmExitWindow) confirmExitWindow.hide()
+            if (confirmResetWindow) confirmResetWindow.hide()
             if (splashWindow) splashWindow.hide()
             if (onboardingWindow) onboardingWindow.hide()
         }
@@ -83,17 +87,17 @@ Item {
             showConfirmExitWindow()
         }
         function onExitConfirmationClosed() {
-            // Destroyed as SecurityHost.qml destroys its windows, and after the
-            // window's own closing handler, which can be the caller.
             const answered = confirmExitWindow
-            if (answered === null) return
             confirmExitWindow = null
-            answered.hide()
-            Qt.callLater(function() {
-                answered.destroy()
-                // Another modal window it covered may be below the main window.
-                if (!Shell.quitRequested) Shell.raiseModalWindow()
-            })
+            destroyQuestion(answered)
+        }
+        function onResetConfirmationRequested() {
+            showConfirmResetWindow()
+        }
+        function onResetConfirmationClosed() {
+            const answered = confirmResetWindow
+            confirmResetWindow = null
+            destroyQuestion(answered)
         }
         function onCoreMessage(caption, message, modal) {
             // The front end wrote a modal message to the log when it was
@@ -414,6 +418,38 @@ Item {
         confirmExitWindow.show()
         confirmExitWindow.raise()
         if (!Shell.raiseModalWindow()) confirmExitWindow.requestActivate()
+    }
+
+    // Without its window the question is answered No: only a user who read it
+    // may have the data deleted.
+    function showConfirmResetWindow() {
+        if (confirmResetWindow !== null) {
+            Shell.raiseModalWindow()
+            return
+        }
+        var component = Qt.createComponent(confirmResetFile)
+        confirmResetWindow = component.status === Component.Ready ? component.createObject(root) : null
+        if (confirmResetWindow === null) {
+            console.warn("WindowManager: the blockchain reset question could not be shown: " + component.errorString())
+            Shell.answerBlockchainReset(false)
+            return
+        }
+        confirmResetWindow.show()
+        confirmResetWindow.raise()
+        if (!Shell.raiseModalWindow()) confirmResetWindow.requestActivate()
+    }
+
+    // Destroys an answered question as SecurityHost.qml destroys its windows,
+    // and after the window's own closing handler, which can be the caller. Null
+    // when its window could not be created.
+    function destroyQuestion(answered) {
+        if (answered === null) return
+        answered.hide()
+        Qt.callLater(function() {
+            answered.destroy()
+            // Another modal window it covered may be below the main window.
+            if (!Shell.quitRequested) Shell.raiseModalWindow()
+        })
     }
 
     function showOnboardingWindow() {

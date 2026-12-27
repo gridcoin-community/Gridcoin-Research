@@ -51,6 +51,8 @@ add_executable(test_gridcoin-qml
     debuginfotests.h
     debugwindowwiringtests.cpp
     debugwindowwiringtests.h
+    resettests.cpp
+    resettests.h
 )
 
 # Outside bin/: bin/ holds the modules' on-disk qmldir files, which would
