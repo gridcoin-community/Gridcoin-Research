@@ -94,14 +94,41 @@ ApplicationWindow {
         }
         // Closed by the user, it is destroyed once its closing has finished.
         // Hiding it sends no closing signal, so a hidden window is kept. The
-        // comparison is false too for a window that has already gone.
+        // comparison holds too for a window that has already gone.
         opened.closing.connect(function() {
-            Qt.callLater(function() { if (opened.visible === false) opened.destroy() })
+            Qt.callLater(function() {
+                if (opened.visible !== false) return
+                // Forgotten now: the object itself goes only later.
+                if (opened === window.debugWindow) window.debugWindow = null
+                opened.destroy()
+            })
         })
         opened.show()
+        window.raiseOpened(opened)
+        return opened
+    }
+
+    // Raises a window that openWindow() opened, below an open modal window.
+    function raiseOpened(opened) {
         opened.raise()
         if (!Shell.raiseModalWindow()) opened.requestActivate()
-        return opened
+    }
+
+    // The debug window, or null while there is none. There is one at most.
+    property Window debugWindow: null
+
+    // Shows the debug window on `tab`, one of its currentTab values: the one
+    // that is open, or else a new one.
+    function openDebugWindow(tab) {
+        if (window.debugWindow === null) {
+            window.debugWindow = window.openWindow("DebugConsoleWindow.qml", { initialTab: tab })
+            return
+        }
+        window.debugWindow.showTab(tab)
+        if (!window.debugWindow.visible || window.debugWindow.visibility === Window.Minimized) {
+            window.debugWindow.showNormal()
+        }
+        window.raiseOpened(window.debugWindow)
     }
 
     // Whether a modal dialog is open inside the window: a wallet prompt, the

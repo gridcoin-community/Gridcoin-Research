@@ -103,7 +103,7 @@ Rectangle {
                                               "qrc:/icons/statusbar/ic_connection_" + levelNames[ClientStatus.connectionLevel] + "_dark.svg")
             iconSize: iconsRow.iconSize
             text: ClientStatus.connectionToolTip
-            onClicked: window.openWindow("DebugConsoleWindow.qml", { initialTab: "peers" })
+            onClicked: window.openDebugWindow("peers")
         }
         HelpHover {
             id: stakingIcon

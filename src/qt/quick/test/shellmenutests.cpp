@@ -23,7 +23,9 @@
 #include <qt/test/modelfakes.h>
 #include <qt/walletmodel.h>
 
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QEvent>
 #include <QFile>
 #include <QGenericArgument>
 #include <QGuiApplication>
@@ -32,6 +34,7 @@
 #include <QMetaMethod>
 #include <QMetaObject>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -592,4 +595,67 @@ void QmlShellMenuTests::entriesFollowTheWallet()
         QVERIFY2(PumpUntil([&] { return offered() == expected; }, WAIT_BOUND), qPrintable(offered()));
         QCOMPARE(wronglyShown(), QString());
     }
+}
+
+// Whatever asks for the debug window gets the one that is open, on the tab it
+// names. A closed one is forgotten, also before it is deleted.
+void QmlShellMenuTests::oneDebugWindow()
+{
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    const auto tab = [] {
+        QObject* const row = Child(VisibleWindowWith("debugTabRow"), "debugTabRow");
+        return row ? row->property("currentTab").toString() : QString();
+    };
+    QVERIFY(ClickArea(Child(b.main(), "connectionIcon")));
+    const QPointer<QQuickWindow> window = VisibleWindowWith("debugTabRow");
+    QVERIFY(window);
+    QCOMPARE(tab(), QStringLiteral("peers"));
+
+    // The menu's entry.
+    QObject* const menu = Child(b.main(), "appMenu");
+    const auto raised = [&] {
+        return PumpUntil([&] { return QGuiApplication::focusWindow() == window.data(); }, WAIT_BOUND);
+    };
+    b.main()->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(b.main(), WAIT_BOUND_MS));
+    QVERIFY(Trigger(EntryAt(menu, "&Help/&Debug window")));
+    QVERIFY2(VisibleWindowWith("debugTabRow") == window.data(), "a second request opened a second window");
+    QCOMPARE(tab(), QStringLiteral("information"));
+    QVERIFY2(raised(), "a second request did not raise the window");
+
+    // The footer again, after a click on a tab and with the window minimized.
+    QVERIFY(ClickArea(Child(window, "trafficTab")));
+    QCOMPARE(tab(), QStringLiteral("traffic"));
+    window->showMinimized();
+    QVERIFY(ClickArea(Child(b.main(), "connectionIcon")));
+    QVERIFY(VisibleWindowWith("debugTabRow") == window.data());
+    QCOMPARE(tab(), QStringLiteral("peers"));
+    QVERIFY2(!(window->windowStates() & Qt::WindowMinimized), "a request left the window minimized");
+
+    // The button of the settings screen.
+    QVERIFY(Trigger(EntryAt(menu, "&Settings/&Options...")));
+    QVERIFY(PumpUntil([&] { return Child(b.main(), "debugConsoleButton") != nullptr; }, WAIT_BOUND));
+    QVERIFY(ClickArea(Child(b.main(), "debugConsoleButton"), "pressed(QQuickMouseEvent*)"));
+    QVERIFY(VisibleWindowWith("debugTabRow") == window.data());
+    QCOMPARE(tab(), QStringLiteral("information"));
+
+    // Closed. The main window forgets it before it is deleted, which is later:
+    // a request in between must not show the closed one.
+    const QMetaObject* const main_meta = b.main()->metaObject();
+    QSignalSpy forgotten(b.main(), main_meta->method(main_meta->indexOfSignal("debugWindowChanged()")));
+    QVERIFY(forgotten.isValid());
+    qsizetype forgotten_when_deleted = -1;
+    const QObject context;
+    connect(window.data(), &QObject::destroyed, &context, [&] { forgotten_when_deleted = forgotten.count(); });
+    QVERIFY(window->close());
+    qml_test::PumpFor(50ms);
+    QVERIFY(ClickArea(Child(b.main(), "connectionIcon")));
+    const QPointer<QQuickWindow> next = VisibleWindowWith("debugTabRow");
+    QVERIFY(next);
+    QVERIFY2(next != window, "the closed window was shown again");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY2(!window, "the closed window was not destroyed");
+    QVERIFY2(forgotten_when_deleted > 0, "the main window still held the closed window when it was deleted");
+    QVERIFY(next && next->isVisible());
 }

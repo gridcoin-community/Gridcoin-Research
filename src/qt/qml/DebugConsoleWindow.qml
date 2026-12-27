@@ -20,6 +20,10 @@ Window {
     // The tab shown first: a debugTabRow.currentTab value.
     property string initialTab: "information"
 
+    function showTab(tab) {
+        tabMenuRowLayout.currentItem = tabMenuRowLayout.itemOf(tab)
+    }
+
     // Network refreshes the peer table while a window is visible, and counts
     // the visible windows. Qt can tell of a change after the next one has been
     // made, so each window remembers whether it is counted.
@@ -121,8 +125,10 @@ Window {
             objectName: "debugTabRow"
             anchors.centerIn: parent
             spacing: 30
-            property Item currentItem: {
-                switch (window.initialTab) {
+            property Item currentItem: itemOf(window.initialTab)
+            // The tab whose currentTab value is `tab`.
+            function itemOf(tab) {
+                switch (tab) {
                 case "traffic":
                     return networkTrafficTabButton
                 case "console":

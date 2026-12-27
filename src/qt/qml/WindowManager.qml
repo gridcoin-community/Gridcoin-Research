@@ -152,7 +152,7 @@ Item {
             if (bringMainWindowBack()) mainWindow.showOptions()
         }
         onDebugWindowRequested: {
-            if (bringMainWindowBack()) mainWindow.openWindow("DebugConsoleWindow.qml", { initialTab: "information" })
+            if (bringMainWindowBack()) mainWindow.openDebugWindow("information")
         }
         onAboutRequested: showAboutWindow()
     }

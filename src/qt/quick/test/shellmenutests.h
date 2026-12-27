@@ -22,6 +22,7 @@ private Q_SLOTS:
     void menuButtonOpensTheMenu();
     void everyEntryHasItsEffect();
     void entriesFollowTheWallet();
+    void oneDebugWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SHELLMENUTESTS_H

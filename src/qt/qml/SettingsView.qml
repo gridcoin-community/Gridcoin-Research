@@ -228,7 +228,7 @@ Rectangle{
             height: 50
             width: 50
             opacity: pressed ? 1 : 0.4
-            onPressed: window.openWindow("DebugConsoleWindow.qml", { initialTab: "information" })
+            onPressed: window.openDebugWindow("information")
 
             anchors {
                 right: parent.right
