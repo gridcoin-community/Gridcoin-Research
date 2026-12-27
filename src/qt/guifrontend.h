@@ -224,6 +224,11 @@ void RequestGuiQuit();
 //! requestQuitForCoreStop().
 void RequestGuiQuitForCoreStop();
 
+//! GUI thread. Has GuiMain delete the blockchain data once the GUI and the core
+//! in this process have shut down. Nothing takes the request back, so call it
+//! only for a quit that is being made.
+void RequestBlockchainReset();
+
 //! True when an exception's text is libmultiprocess's "this connection is gone"
 //! raise.
 bool IsDaemonDisconnectMessage(const std::string& msg);

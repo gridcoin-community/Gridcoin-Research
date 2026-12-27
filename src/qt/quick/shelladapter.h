@@ -79,6 +79,17 @@ public:
     //! Closes the open question; yes also makes the user's quit. Ignored while
     //! no question is open.
     Q_INVOKABLE void answerExitConfirmation(bool yes);
+    //! Asks whether to delete the blockchain data: emits
+    //! resetConfirmationRequested(), again on each call while the question is
+    //! open. Refused, with the reason in a coreMessage(), in a split build, once
+    //! a quit was asked for, and for the reason setBlockchainReset() supplies;
+    //! an open question is then closed. Only logged, and nothing asked, before
+    //! the main window was first shown.
+    Q_INVOKABLE void requestBlockchainReset();
+    //! Ignored while no question is open. Yes is refused for the same reasons.
+    //! Otherwise it makes the user's quit, without the exit question, and only
+    //! when that quit was made, in this call, has the data deleted.
+    Q_INVOKABLE void answerBlockchainReset(bool yes);
     //! Whether a minimized main window belongs in the tray: minimize-to-tray is
     //! on, there is a tray to bring it back from and quitRequested is false.
     //! Never on macOS.
@@ -120,14 +131,14 @@ public:
 
     //! setShown, setStartMinimized and setQuitRequested emit their NOTIFY
     //! signal only when the value changes; setIpcInfo always emits;
-    //! setWindowOptions, setTrayAvailableProbe, setMacCloseRule, setUserQuit and
-    //! setWindowKeeper emit nothing.
+    //! setWindowOptions, setTrayAvailableProbe, setMacCloseRule, setUserQuit,
+    //! setBlockchainReset and setWindowKeeper emit nothing.
     void setShown(bool shown);
     void setStartMinimized(bool minimized);
-    //! Sets quitRequested to true and closes an open exit question.
+    //! Sets quitRequested to true and closes the open questions.
     void setQuitRequested();
     //! True: the program is going to end whatever the user answers, because a held
-    //! quit waits, or closing an open notice ends it; an open exit question is
+    //! quit waits, or closing an open notice ends it; the open questions are
     //! closed. False: exits are asked about again.
     void setQuitPending(bool pending);
     //! Stores the three window options.
@@ -142,6 +153,13 @@ public:
     //! function, the front end's requestQuit() is called and the quit counts as
     //! made.
     void setUserQuit(std::function<bool()> user_quit);
+    //! `refusal` returns why the blockchain data cannot be reset now, or an
+    //! empty text; it is called when the question opens and again at Yes.
+    //! `request` has the data deleted when the process ends, and cannot be taken
+    //! back. Until both are set every reset is refused.
+    void setBlockchainReset(std::function<QString()> refusal, std::function<void()> request);
+    //! Closes an open reset question as No.
+    void closeResetQuestion();
     //! `keeper` must outlive every engine.
     void setWindowKeeper(MainWindowKeeper* keeper);
     //! Emits ipcInfoChanged() once.
@@ -168,11 +186,17 @@ signals:
     void minimizeRequested();
     void exitConfirmationRequested();
     void exitConfirmationClosed();
+    void resetConfirmationRequested();
+    void resetConfirmationClosed();
 
 private:
     //! Asks for the user's quit; true when it was made.
     bool userQuit();
     void closeExitQuestion();
+    //! Why there can be no reset now, or an empty text.
+    QString resetRefusal() const;
+    //! Closes the question, and logs and shows `reason`.
+    void refuseReset(const QString& reason);
 
     GuiFrontEnd* m_frontend; //!< Never null: set from the constructor's reference.
     int m_marker;
@@ -181,6 +205,7 @@ private:
     bool m_quit_requested{false};
     bool m_quit_pending{false};
     bool m_exit_question_open{false};
+    bool m_reset_question_open{false};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
     bool m_confirm_on_close{false};
@@ -192,6 +217,8 @@ private:
     //! Whether a system tray is available; see setTrayAvailableProbe().
     std::function<bool()> m_tray_available{&QSystemTrayIcon::isSystemTrayAvailable};
     std::function<bool()> m_user_quit; //!< See setUserQuit().
+    std::function<QString()> m_reset_refusal; //!< See setBlockchainReset().
+    std::function<void()> m_request_reset;    //!< See setBlockchainReset().
     MainWindowKeeper* m_window_keeper{nullptr};
     GuiIpcInfo m_ipc;
 };

@@ -77,7 +77,8 @@ std::unique_ptr<GuiFrontEnd> MakeQmlFrontEnd()
         [](const std::string&) {
             QuitOnDaemonConnectionLost("a QML front-end call was interrupted by the daemon disconnecting");
         },
-        HandleGuiThreadException};
+        HandleGuiThreadException,
+        RequestBlockchainReset};
     return std::make_unique<QmlFrontEnd>(QUrl(QML_ROOT_URL), std::move(callbacks));
 }
 

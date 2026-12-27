@@ -10,6 +10,7 @@
 #include <qt/quick/mainwindowkeeper.h>
 #include <qt/quick/qmlprovider.h>
 
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QJSEngine>
@@ -48,6 +49,24 @@ QString LinkAddress(ShellAdapter::Link link)
         return QStringLiteral("https://gridcoin.us/guides/");
     }
     return QString();
+}
+
+//! BitcoinGUI's texts for a reset in the split build.
+QString ResetTitle()
+{
+    return QCoreApplication::translate("BitcoinGUI", "Reset blockchain data");
+}
+
+QString ResetMultiprocessText()
+{
+    return QCoreApplication::translate("BitcoinGUI", "This is not available in multiprocess mode. The blockchain data belongs to the separate Gridcoin core process, which keeps running when this window closes. Stop the core and reset its data directly.");
+}
+
+//! A quit is held or on its way. A held one is remembered and made later, so the
+//! text does not say to try again.
+QString NoResetText()
+{
+    return QCoreApplication::translate("Shell", "No reset was made. The wallet may close when the operation ends.");
 }
 
 } // namespace
@@ -120,6 +139,69 @@ void ShellAdapter::closeExitQuestion()
     if (!m_exit_question_open) return;
     m_exit_question_open = false;
     emit exitConfirmationClosed();
+}
+
+QString ShellAdapter::resetRefusal() const
+{
+    // The data belongs to the core, which goes on running.
+    if (m_ipc.active) return ResetMultiprocessText();
+    if (m_quit_requested || m_quit_pending) return NoResetText();
+    if (!m_reset_refusal || !m_request_reset) return NoResetText();
+    return m_reset_refusal();
+}
+
+void ShellAdapter::refuseReset(const QString& reason)
+{
+    closeResetQuestion();
+    GUILogPrintf("Shell: blockchain reset refused: %s", reason.toStdString());
+    // Modal, so that it is not shown under the modal window of the operation it
+    // names.
+    notifyCoreMessage(ResetTitle(), reason, /*modal=*/true);
+}
+
+void ShellAdapter::requestBlockchainReset()
+{
+    // A quit made before the event loop starts is only remembered, and a start
+    // that then failed would still find the request.
+    if (!m_shown) {
+        GUILogPrintf("Shell: blockchain reset ignored: the main window has not been shown yet");
+        return;
+    }
+    const QString reason = resetRefusal();
+    if (!reason.isEmpty()) {
+        refuseReset(reason);
+        return;
+    }
+    m_reset_question_open = true;
+    emit resetConfirmationRequested();
+}
+
+void ShellAdapter::answerBlockchainReset(bool yes)
+{
+    if (!m_reset_question_open) return;
+    closeResetQuestion();
+    if (!yes) return;
+    // The question can stay open for hours, and an operation can start meanwhile.
+    const QString reason = resetRefusal();
+    if (!reason.isEmpty()) {
+        refuseReset(reason);
+        return;
+    }
+    // Nothing takes the request back. Made for a quit that is held, or before the
+    // quit, it would let an ordinary quit much later delete the data.
+    if (!userQuit()) {
+        refuseReset(NoResetText());
+        return;
+    }
+    GUILogPrintf("Shell: the user asked to delete the blockchain data; it is deleted when the wallet has shut down");
+    m_request_reset();
+}
+
+void ShellAdapter::closeResetQuestion()
+{
+    if (!m_reset_question_open) return;
+    m_reset_question_open = false;
+    emit resetConfirmationClosed();
 }
 
 bool ShellAdapter::hidesWhenMinimized() const
@@ -195,12 +277,15 @@ void ShellAdapter::setQuitRequested()
     m_quit_requested = true;
     emit quitRequestedChanged();
     closeExitQuestion();
+    closeResetQuestion();
 }
 
 void ShellAdapter::setQuitPending(bool pending)
 {
     m_quit_pending = pending;
-    if (pending) closeExitQuestion();
+    if (!pending) return;
+    closeExitQuestion();
+    closeResetQuestion();
 }
 
 void ShellAdapter::setWindowOptions(bool minimize_to_tray, bool minimize_on_close, bool confirm_on_close)
@@ -222,6 +307,12 @@ void ShellAdapter::setTrayAvailableProbe(std::function<bool()> probe)
 void ShellAdapter::setUserQuit(std::function<bool()> user_quit)
 {
     m_user_quit = std::move(user_quit);
+}
+
+void ShellAdapter::setBlockchainReset(std::function<QString()> refusal, std::function<void()> request)
+{
+    m_reset_refusal = std::move(refusal);
+    m_request_reset = std::move(request);
 }
 
 void ShellAdapter::setWindowKeeper(MainWindowKeeper* keeper)

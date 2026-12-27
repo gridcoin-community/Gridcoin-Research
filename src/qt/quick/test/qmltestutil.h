@@ -187,6 +187,10 @@ inline std::vector<std::pair<std::string, QThread*>> g_rethrown;
 //! thread of each exception. main() checks it is empty at the end.
 inline std::vector<std::pair<std::string, QThread*>> g_failed;
 
+//! How often a front end built with CountingCallbacks asked for the blockchain
+//! data to be deleted. GUI thread only.
+inline int g_reset_requests{0};
+
 //! A policy fail() for the tests: records what it is handed into g_failed.
 inline void RecordFailure(std::exception_ptr ep)
 {

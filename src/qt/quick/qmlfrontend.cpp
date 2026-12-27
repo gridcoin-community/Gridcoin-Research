@@ -23,6 +23,7 @@
 #include <qt/quick/votingsummary.h>
 #include <qt/quick/walletbackup.h>
 #include <qt/quick/walletopgate.h>
+#include <qt/quick/walletpromptlatch.h>
 #include <qt/quick/walletsummary.h>
 
 #include <QCoreApplication>
@@ -82,6 +83,9 @@ QmlFrontEnd::Callbacks QmlFrontEnd::ValidateCallbacks(Callbacks callbacks)
     if (!callbacks.on_failure) {
         throw std::invalid_argument("QmlFrontEnd: callbacks.on_failure is empty");
     }
+    if (!callbacks.request_blockchain_reset) {
+        throw std::invalid_argument("QmlFrontEnd: callbacks.request_blockchain_reset is empty");
+    }
     return callbacks;
 }
 
@@ -96,6 +100,7 @@ QmlFrontEnd::QmlFrontEnd(QUrl root_url, Callbacks callbacks)
 {
     shell().setWindowKeeper(m_window_keeper.get());
     shell().setUserQuit([this] { return requestUserQuit(); });
+    shell().setBlockchainReset([this] { return blockchainResetRefusal(); }, m_callbacks.request_blockchain_reset);
     m_provider->security().setHoldEnded([this](bool may_quit) {
         // The quit is forgotten either way, so it is made once at most.
         if (std::exchange(m_quit_remembered, false) && may_quit) requestQuit();
@@ -294,6 +299,17 @@ bool QmlFrontEnd::requestUserQuit()
     return false;
 }
 
+QString QmlFrontEnd::blockchainResetRefusal() const
+{
+    // The latch covers the unlock another page asks for, as a send does, and
+    // Security's prompts and calls. A backup does not hold it at its form or
+    // while it copies.
+    if (m_provider->security().busy() || m_provider->walletPromptLatch().busy() || m_provider->walletBackup().busy()) {
+        return QCoreApplication::translate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.");
+    }
+    return QString();
+}
+
 bool QmlFrontEnd::queuesModalCoreMessages() const
 {
     return true;
@@ -322,6 +338,9 @@ QObject* QmlFrontEnd::rootObject() const
 void QmlFrontEnd::hideMain()
 {
     m_window_keeper->save();
+    // Qt's own quit event, as a logout sends it, ends the event loop without
+    // requestQuit(): the reset question is then still open, and gets no answer.
+    shell().closeResetQuestion();
     // Hide first: the drain can wait for a long serial call, and no event loop
     // runs here. Drain cancels queued calls on both lanes and waits only for the
     // in-flight serial call; pooled calls are reaped by the composition root's

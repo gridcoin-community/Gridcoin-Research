@@ -318,6 +318,11 @@ void RequestGuiQuitForCoreStop()
     }
 }
 
+void RequestBlockchainReset()
+{
+    fResetBlockchainRequest = true;
+}
+
 static void QueueShutdown()
 {
     // Route a core-initiated shutdown through RequestGuiQuitForCoreStop() and the

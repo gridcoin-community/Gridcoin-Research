@@ -107,7 +107,9 @@ std::unique_ptr<GuiFrontEnd> MakeUnloadableQmlFrontEnd()
         [](const std::string&) {
             QuitOnDaemonConnectionLost("a QML front-end call was interrupted by the daemon disconnecting");
         },
-        HandleGuiThreadException};
+        HandleGuiThreadException,
+        // Not RequestBlockchainReset: this child runs all of GuiMain.
+        [] {}};
     return std::make_unique<QmlFrontEnd>(QUrl(QStringLiteral("qrc:/qmltest/missing.qml")), std::move(callbacks));
 }
 

@@ -53,7 +53,8 @@ protected:
 inline const QUrl FIXTURE_ROOT_URL{QStringLiteral("qrc:/qt/qml/FixtureTheme/FixtureRoot.qml")};
 
 //! Callbacks that treat both of libmultiprocess's disconnect messages as a lost
-//! connection and count each notification into `disconnects`.
+//! connection and count each notification into `disconnects`, and each request
+//! to reset the blockchain data into g_reset_requests.
 inline QmlFrontEnd::Callbacks CountingCallbacks(std::atomic<int>& disconnects)
 {
     return QmlFrontEnd::Callbacks{
@@ -62,7 +63,8 @@ inline QmlFrontEnd::Callbacks CountingCallbacks(std::atomic<int>& disconnects)
                    what.find("called after disconnect") != std::string::npos;
         },
         [&disconnects](const std::string&) { ++disconnects; },
-        RecordFailure};
+        RecordFailure,
+        [] { ++g_reset_requests; }};
 }
 
 } // namespace qml_test

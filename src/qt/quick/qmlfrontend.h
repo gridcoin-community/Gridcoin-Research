@@ -60,9 +60,10 @@ class QmlFrontEnd : public GuiFrontEnd
 public:
     //! What the composition root wires in: how a call runner recognises and
     //! reports a lost daemon connection (IsDaemonDisconnectMessage,
-    //! QuitOnDaemonConnectionLost), and how it hands any other exception a call
-    //! threw to the GUI thread (on_failure, HandleGuiThreadException). Injected,
-    //! so this module does not link the composition root. Quit needs no
+    //! QuitOnDaemonConnectionLost), how it hands any other exception a call
+    //! threw to the GUI thread (on_failure, HandleGuiThreadException), and how
+    //! the user's blockchain reset is requested (RequestBlockchainReset).
+    //! Injected, so this module does not link the composition root. Quit needs no
     //! callback: RequestGuiQuit and RequestGuiQuitForCoreStop call the
     //! registered front end, and the module's own quit paths call it directly.
     struct Callbacks
@@ -72,6 +73,10 @@ public:
         //! GUI thread: any other exception a runner call threw
         //! (HandleGuiThreadException). It must not throw.
         std::function<void(std::exception_ptr)> on_failure;
+        //! GUI thread: the blockchain data is to be deleted once this process
+        //! has shut down (RequestBlockchainReset). Called only after the user's
+        //! Yes, in the call that made the quit.
+        std::function<void()> request_blockchain_reset;
     };
 
     //! Throws std::invalid_argument naming the empty member if any callback
@@ -122,13 +127,13 @@ public:
     //! it.
     void requestQuitForCoreStop() override;
     //! The quit the user asks for inside the application: the tray, the main
-    //! window's close, Qt.quit() and "Quit Gridcoin". True when the quit was
-    //! made; false when it is held, in both builds, because a passphrase change
-    //! runs or an encryption's notice is about to open, and is made later. On
-    //! macOS the Dock's Quit does not come here: Qt hands it to the application,
-    //! as it does a logout. Cmd+Q and the application menu's Quit should come
-    //! here through the menu bar's Exit entry, which has the role of that Quit;
-    //! this is untried on macOS.
+    //! window's close, Qt.quit(), "Quit Gridcoin" and a Yes to the blockchain
+    //! reset. True when the quit was made; false when it is held, in both builds,
+    //! because a passphrase change runs or an encryption's notice is about to
+    //! open, and is made later. On macOS the Dock's Quit does not come here: Qt
+    //! hands it to the application, as it does a logout. Cmd+Q and the
+    //! application menu's Quit should come here through the menu bar's Exit
+    //! entry, which has the role of that Quit; this is untried on macOS.
     bool requestUserQuit();
     bool queuesModalCoreMessages() const override;
 
@@ -154,6 +159,10 @@ protected:
 
 private:
     static Callbacks ValidateCallbacks(Callbacks callbacks);
+    //! The wallet operation in progress for which a blockchain reset is refused,
+    //! as a text for the user, or an empty text. The quit would drop what the
+    //! user is in the middle of.
+    QString blockchainResetRefusal() const;
     ShellAdapter& shell();
     //! The program's icon, which its windows show: BitcoinGUI's for the network.
     //! Not on macOS, as there.
