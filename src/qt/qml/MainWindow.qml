@@ -1,6 +1,7 @@
 /*
     The primary window of the wallet containg the various views and a menu to select from them
 */
+import QtQml.Models
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -212,6 +213,27 @@ ApplicationWindow {
         sequence: "Ctrl+Shift+M"
         onActivated: WalletSummary.setMaskValues(!WalletSummary.maskValues)
     }
+
+    // In an item: Qt holds back the shortcuts of an item, and not those of the
+    // window itself, while a popup such as a wallet prompt is open.
+    Item {
+        // Alt+1 to Alt+6 open the pages in the tab menu's order. Alt+7 is the
+        // lock button's, in TabMenu.qml.
+        Instantiator {
+            model: 6
+            delegate: Shortcut {
+                required property int index
+                sequence: "Alt+" + (index + 1)
+                onActivated: menu.select(menu.pathAt(index))
+            }
+        }
+
+        Shortcut {
+            sequence: "Ctrl+Q"
+            onActivated: window.shellActions.exit.trigger()
+        }
+    }
+
     StatusFooter {
         id: statusBar
         height: 24

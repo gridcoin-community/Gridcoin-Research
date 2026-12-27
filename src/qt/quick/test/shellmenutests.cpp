@@ -47,6 +47,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -100,6 +101,11 @@ struct Bench {
                               status == WalletModel::UnlockedForStakingOnly);
         emit harness.wallet_model.encryptionStatusChanged(status);
         return PumpUntil([&] { return int(fe.provider().walletSummary().encryptionStatus()) == int(status); }, WAIT_BOUND);
+    }
+    bool activateMain()
+    {
+        main()->requestActivate();
+        return QTest::qWaitForWindowActive(main(), WAIT_BOUND_MS);
     }
 
     qml_test::NoQuitOnLastWindow no_quit;
@@ -658,4 +664,110 @@ void QmlShellMenuTests::oneDebugWindow()
     QVERIFY2(!window, "the closed window was not destroyed");
     QVERIFY2(forgotten_when_deleted > 0, "the main window still held the closed window when it was deleted");
     QVERIFY(next && next->isVisible());
+}
+
+// Alt+1 to Alt+6 open the pages in the tab menu's order, and move its highlight.
+void QmlShellMenuTests::altDigitsOpenPages()
+{
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    // The send page asks first while the wallet is out of sync.
+    const int64_t now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    b.harness.node.m_node_count = 8;
+    b.harness.pushTip(100, now - 60);
+    emit b.harness.client.numConnectionsChanged(8);
+    emit b.harness.client.numBlocksChanged(100, 100);
+    QVERIFY(PumpUntil([&] { return b.fe.provider().clientStatus().inSync(); }, WAIT_BOUND));
+    QObject* const list = Child(b.main(), "menuList");
+    QVERIFY(list);
+
+    // Overview is on show at the start, so its turn comes last.
+    const struct {
+        Qt::Key key;
+        const char* page;
+    } keys[] = {{Qt::Key_2, "SendView.qml"},      {Qt::Key_3, "ReceiveView.qml"}, {Qt::Key_4, "HistoryView.qml"},
+                {Qt::Key_5, "FavoritesView.qml"}, {Qt::Key_6, "PollView.qml"},    {Qt::Key_1, "OverviewView.qml"}};
+    for (const auto& [key, page] : keys) {
+        QVERIFY(b.activateMain());
+        qml_test::Press(b.main(), key, Qt::AltModifier);
+        QCOMPARE(b.page(), QString::fromLatin1(page));
+        QCOMPARE(list->property("currentIndex").toInt(), int(key) - int(Qt::Key_1));
+    }
+}
+
+// Alt+2 goes the way of a click on Send: it asks first while out of sync, and
+// no key opens another page behind the question.
+void QmlShellMenuTests::altTwoAsksWhenOutOfSync()
+{
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    QVERIFY(!b.fe.provider().clientStatus().inSync());
+    QObject* const prompt = Child(b.main(), "outOfSyncPrompt");
+    QVERIFY(prompt);
+    QVERIFY(b.activateMain());
+    qml_test::Press(b.main(), Qt::Key_2, Qt::AltModifier);
+    QVERIFY2(PumpUntil([&] { return Visible(prompt); }, WAIT_BOUND), "Alt+2 did not ask");
+    QCOMPARE(b.page(), QStringLiteral("OverviewView.qml"));
+    // The question is a popup inside the main window, and holds the keys back.
+    qml_test::Press(b.main(), Qt::Key_4, Qt::AltModifier);
+    QCOMPARE(b.page(), QStringLiteral("OverviewView.qml"));
+}
+
+// With confirm-on-close on, Ctrl+Q and the menu's Exit each ask, once, and
+// nothing quits before the answer.
+void QmlShellMenuTests::exitAsksOnce()
+{
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    b.shell().setWindowOptions(false, false, /*confirm_on_close=*/true);
+    qml_test::CloseSignals seen(b.shell());
+    QObject* const menu = Child(b.main(), "appMenu");
+    const struct {
+        const char* name;
+        std::function<void()> ask;
+    } ways[] = {{"Ctrl+Q", [&] { qml_test::Press(b.main(), Qt::Key_Q, Qt::ControlModifier); }},
+                {"Exit", [&] { Trigger(EntryAt(menu, "E&xit")); }}};
+    for (const auto& [name, ask] : ways) {
+        QVERIFY(b.activateMain());
+        ask();
+        QVERIFY2(VisibleWindow("confirmExitWindow"), name);
+        QCOMPARE(seen.take(), QStringLiteral("ask"));
+        QCOMPARE(b.fe.quits, 0);
+        QVERIFY(Click(Child(VisibleWindow("confirmExitWindow"), "confirmExitNo")));
+        QCOMPARE(seen.take(), QStringLiteral("closed"));
+        QVERIFY(PumpUntil([] { return !VisibleWindow("confirmExitWindow"); }, WAIT_BOUND));
+        QCOMPARE(b.fe.quits, 0);
+    }
+    b.shell().setWindowOptions(false, false, /*confirm_on_close=*/false);
+    QVERIFY(b.activateMain());
+    qml_test::Press(b.main(), Qt::Key_Q, Qt::ControlModifier);
+    QCOMPARE(b.fe.quits, 1);
+}
+
+// The keys are the main window's: while a modal window has the focus they do
+// nothing.
+void QmlShellMenuTests::noShortcutUnderAModalWindow()
+{
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    b.shell().notifyCoreMessage(QStringLiteral("caption"), QStringLiteral("message"), /*modal=*/true);
+    QVERIFY(PumpUntil([] {
+        return QGuiApplication::modalWindow() && QGuiApplication::focusWindow() == QGuiApplication::modalWindow();
+    }, WAIT_BOUND));
+    const QPointer<QWindow> modal = QGuiApplication::modalWindow();
+    qml_test::Press(modal, Qt::Key_4, Qt::AltModifier);
+    QCOMPARE(b.page(), QStringLiteral("OverviewView.qml"));
+    qml_test::Press(modal, Qt::Key_Q, Qt::ControlModifier);
+    QCOMPARE(b.fe.quits, 0);
+    QVERIFY(modal && modal->isVisible());
+
+    // The control: they work again once it is closed.
+    QVERIFY(modal->close());
+    QVERIFY(PumpUntil([] { return !QGuiApplication::modalWindow(); }, WAIT_BOUND));
+    QVERIFY(b.activateMain());
+    qml_test::Press(b.main(), Qt::Key_4, Qt::AltModifier);
+    QCOMPARE(b.page(), QStringLiteral("HistoryView.qml"));
+    qml_test::Press(b.main(), Qt::Key_Q, Qt::ControlModifier);
+    QCOMPARE(b.fe.quits, 1);
 }

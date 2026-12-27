@@ -16,6 +16,11 @@ Rectangle {
     property bool appMenuShown: true
     signal menuButtonClicked(identification: string)
 
+    // The path of the entry at `index`, counted from 0.
+    function pathAt(index) {
+        return menuModel.get(index).path
+    }
+
     // Selects the entry whose path is `path` and switches to its view, as a
     // click on that entry does.
     function select(path) {

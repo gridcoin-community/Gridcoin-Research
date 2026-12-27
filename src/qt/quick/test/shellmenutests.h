@@ -23,6 +23,10 @@ private Q_SLOTS:
     void everyEntryHasItsEffect();
     void entriesFollowTheWallet();
     void oneDebugWindow();
+    void altDigitsOpenPages();
+    void altTwoAsksWhenOutOfSync();
+    void exitAsksOnce();
+    void noShortcutUnderAModalWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SHELLMENUTESTS_H
