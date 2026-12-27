@@ -42,6 +42,7 @@
 #include "gridcoin/mrc.h"
 #include "gridcoin/staking/difficulty.h"
 #include "gridcoin/staking/kernel.h"
+#include "gridcoin/staking/status.h"
 #include "init.h"
 #include "miner.h"
 #include "node/blockstorage.h"
@@ -3303,6 +3304,360 @@ BOOST_AUTO_TEST_CASE(kernel_detail_is_logged_only_under_the_miner_category)
     BOOST_REQUIRE_MESSAGE(CreateAndProcessBlock(block, err), "could not mine: " << err);
     BOOST_REQUIRE(!capture.lines.empty());
     BOOST_CHECK(capture.lines.back().find(" Diff ") != std::string::npos);
+}
+
+namespace {
+
+//! Mine one block and return the hash of its coinstake, which the miner status then has cached.
+uint256 MineStake()
+{
+    CBlock block;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(CreateAndProcessBlock(block, err), "could not mine: " << err);
+    BOOST_REQUIRE(block.vtx.size() > 1 && block.vtx[1].IsCoinStake());
+
+    return block.vtx[1].GetHash();
+}
+
+//! The hash of the stake the miner status reports as the wallet's last one, or null when it reports none.
+uint256 LastStakeHash()
+{
+    const std::optional<CWalletTx> stake = g_miner_status.GetLastStake(*pwalletMain);
+
+    return stake ? stake->GetHash() : uint256();
+}
+
+//! Undoes what a last-stake case changes, however the case exits: puts back each wallet state the case replaced, then
+//! clears the cached stake. Declare it after the case's TipRestorer, whose disconnects have to find the
+//! coinstakes confirmed. An entry that a case added itself is unconfirmed again after it, so the per-case WalletTxScope
+//! erases it.
+struct LastStakeScope {
+    std::map<uint256, TxState> m_replaced;
+
+    //! Give a confirmed entry the state CWallet::BlockDisconnected gives a coinstake.
+    void MarkInactive(const uint256& hash)
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        CWalletTx& wtx = pwalletMain->mapWallet.at(hash);
+        BOOST_REQUIRE(wtx.isConfirmed());
+
+        m_replaced.emplace(hash, wtx.GetState());
+        wtx.SetTxState(TxStateInactive{false});
+    }
+
+    //! Mark an unconfirmed entry confirmed in the given block, which need not be in the main chain.
+    void MarkConfirmed(const uint256& hash, const uint256& block_hash)
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        CWalletTx& wtx = pwalletMain->mapWallet.at(hash);
+        BOOST_REQUIRE(!wtx.isConfirmed());
+
+        m_replaced.emplace(hash, wtx.GetState());
+        wtx.SetTxState(TxStateConfirmed{block_hash, 1});
+    }
+
+    void PutBack(const uint256& hash)
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        pwalletMain->mapWallet.at(hash).SetTxState(m_replaced.at(hash));
+        m_replaced.erase(hash);
+    }
+
+    ~LastStakeScope()
+    {
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+
+            for (const auto& entry : m_replaced) {
+                const auto it = pwalletMain->mapWallet.find(entry.first);
+                if (it != pwalletMain->mapWallet.end()) it->second.SetTxState(entry.second);
+            }
+        }
+
+        g_miner_status.ClearLastStake();
+    }
+};
+
+} // anonymous namespace
+
+//!
+//! With no stake cached, as after a restart, the last stake is found although the wallet's first entry is a payment
+//! newer than it. The wallet orders its entries by hash, so which transaction comes first is chance; the case makes
+//! it the payment by trying lock times until the hash sorts first.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_scan_skips_a_newer_payment_that_sorts_first)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 stake = MineStake();
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const unsigned int stake_time = pwalletMain->mapWallet.at(stake).nTime;
+        const uint256 first = pwalletMain->mapWallet.cbegin()->first;
+
+        CMutableTransaction mtx;
+        mtx.nTime = stake_time + 1;
+        mtx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+        mtx.vout.emplace_back(1 * COIN, grc_test::PremineScript());
+
+        while (!(mtx.GetHash() < first) && mtx.nLockTime < 1000000) ++mtx.nLockTime;
+
+        const CWalletTx payment(pwalletMain, CTransaction(mtx));
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        BOOST_REQUIRE(pwalletMain->AddToWallet(payment, &walletdb));
+
+        const auto front = pwalletMain->mapWallet.cbegin();
+        BOOST_REQUIRE_MESSAGE(front->first == payment.GetHash(), "no lock time tried makes the payment sort first");
+        BOOST_REQUIRE(!front->second.IsCoinStake());
+        BOOST_REQUIRE_GT(front->second.nTime, stake_time);
+    }
+
+    g_miner_status.ClearLastStake();
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), stake.ToString());
+}
+
+//!
+//! When the block of the cached stake is disconnected, the last stake is the newest one still in the chain, or none.
+//! The cached hash is kept meanwhile, so the stake is the last one again once its block is connected again.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_falls_back_when_the_cached_stake_is_disconnected)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 older = MineStake();
+    const uint256 newer = MineStake();
+    BOOST_REQUIRE_EQUAL(LastStakeHash().ToString(), newer.ToString());
+
+    scope.MarkInactive(newer);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), older.ToString());
+
+    scope.MarkInactive(older);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), uint256().ToString());
+
+    scope.PutBack(older);
+    scope.PutBack(newer);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), newer.ToString());
+}
+
+//!
+//! With no stake cached, the scan finds the newest of several stakes, and none when no stake is in the chain.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_the_newest_of_several)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    MineStake();
+    const uint256 newest = MineStake();
+
+    g_miner_status.ClearLastStake();
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), newest.ToString());
+
+    std::vector<uint256> stakes;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        for (const auto& entry : pwalletMain->mapWallet) {
+            if (entry.second.isConfirmed() && entry.second.IsCoinStake()) stakes.push_back(entry.first);
+        }
+    }
+    BOOST_REQUIRE_GE(stakes.size(), 2u);
+
+    for (const uint256& hash : stakes) scope.MarkInactive(hash);
+
+    // The scan above cached the stake it found.
+    g_miner_status.ClearLastStake();
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), uint256().ToString());
+}
+
+//!
+//! A cached stake that is still confirmed is the answer, although the wallet holds a newer confirmed one.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_the_cached_one_while_it_is_confirmed)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 older = MineStake();
+    const uint256 newer = MineStake();
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const CWalletTx& newer_stake = pwalletMain->mapWallet.at(newer);
+        BOOST_REQUIRE_GT(newer_stake.nTime, pwalletMain->mapWallet.at(older).nTime);
+        BOOST_REQUIRE_GT(newer_stake.GetDepthInMainChain(), 0);
+    }
+
+    g_miner_status.UpdateLastStake(older);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), older.ToString());
+}
+
+//!
+//! When the wallet does not hold the cached stake, a call scans for the newest confirmed one and leaves the cached hash
+//! alone. The first two answers are the older stake, because the newer one is not confirmed then. The last answer is
+//! the newer stake, confirmed again: had an earlier call cached the older one, that would still be the answer.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_scanned_for_when_the_wallet_lacks_the_cached_one)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 older = MineStake();
+    const uint256 newer = MineStake();
+
+    const uint256 missing = uint256S("02");
+    BOOST_REQUIRE(!InWallet(missing));
+    g_miner_status.UpdateLastStake(missing);
+
+    scope.MarkInactive(newer);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), older.ToString());
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), older.ToString());
+
+    scope.PutBack(newer);
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), newer.ToString());
+}
+
+//!
+//! A stake the wallet still calls confirmed, in a block that is no longer in the main chain, is not the last stake,
+//! whether it is cached or the scan meets it.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_not_one_confirmed_off_the_main_chain)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 older = MineStake();
+    const uint256 parent = WITH_LOCK(cs_main, return hashBestChain);
+    const uint256 newer = MineStake();
+    const uint256 orphaned_block = WITH_LOCK(cs_main, return hashBestChain);
+
+    ReorganizeWithTheWallet(parent);
+    scope.MarkConfirmed(newer, orphaned_block);
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        BOOST_REQUIRE(mapBlockIndex.count(orphaned_block) == 1);
+        BOOST_REQUIRE_LE(pwalletMain->mapWallet.at(newer).GetDepthInMainChain(), 0);
+        BOOST_REQUIRE_GT(pwalletMain->mapWallet.at(older).GetDepthInMainChain(), 0);
+    }
+
+    // Mining the newer stake cached it.
+    const uint256 answer_when_cached = LastStakeHash();
+    BOOST_CHECK_EQUAL(answer_when_cached.ToString(), older.ToString());
+
+    g_miner_status.ClearLastStake();
+    const uint256 answer_of_scan = LastStakeHash();
+    BOOST_CHECK_EQUAL(answer_of_scan.ToString(), older.ToString());
+}
+
+//!
+//! A confirmed payment made by this wallet is not a stake, so the last stake is still the older coinstake. The block
+//! that confirms the payment brings a stake of its own, newer than both, which the case marks not confirmed.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_not_a_newer_confirmed_payment)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 older = MineStake();
+    const unsigned int older_time = WITH_LOCK(pwalletMain->cs_wallet, return pwalletMain->mapWallet.at(older).nTime);
+
+    const COutPoint coin = UnspentPremineOutput();
+    CTransaction payment = CreateSpend(PremineCoinbase(), coin.n, 480000, 1, older_time + 1);
+
+    {
+        const SignalsForThisCase signals;
+        LOCK(cs_main);
+
+        CValidationState state;
+        BOOST_REQUIRE_MESSAGE(AcceptToMemoryPool(mempool, payment, state, nullptr),
+                              "payment rejected: " + state.GetRejectReason());
+    }
+
+    scope.MarkInactive(MineStake());
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const CWalletTx& entry = pwalletMain->mapWallet.at(payment.GetHash());
+        BOOST_REQUIRE(!entry.IsCoinStake());
+        BOOST_REQUIRE(entry.IsFromMe());
+        BOOST_REQUIRE_GT(entry.GetDepthInMainChain(), 0);
+        BOOST_REQUIRE_GT(entry.nTime, older_time);
+    }
+
+    g_miner_status.ClearLastStake();
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), older.ToString());
+}
+
+//!
+//! A confirmed coinstake that pays this wallet but spends nothing of its own is another staker's, so the last stake is
+//! still this wallet's older one. The chain here has no other staker: the case adds the coinstake to the wallet itself
+//! and marks it confirmed in the tip, which does not hold it. It gives the entry a hash that does not sort first in
+//! the wallet, so that the answer does not depend on where the scan starts.
+//!
+BOOST_AUTO_TEST_CASE(last_stake_is_not_a_newer_coinstake_of_another_staker)
+{
+    const TipRestorer restore_tip;
+    mempool.clear();
+    g_miner_status.ClearLastStake();
+    LastStakeScope scope;
+
+    const uint256 own = MineStake();
+    const uint256 tip = WITH_LOCK(cs_main, return hashBestChain);
+    uint256 foreign;
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        CMutableTransaction mtx;
+        mtx.nTime = pwalletMain->mapWallet.at(own).nTime + 1;
+        mtx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+        mtx.vout.resize(2);
+        mtx.vout[0].SetEmpty();
+        mtx.vout[1] = CTxOut(1 * COIN, grc_test::PremineScript());
+
+        while (mtx.GetHash() < pwalletMain->mapWallet.cbegin()->first) ++mtx.nLockTime;
+        foreign = mtx.GetHash();
+
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        BOOST_REQUIRE(pwalletMain->AddToWallet(CWalletTx(pwalletMain, CTransaction(mtx)), &walletdb));
+    }
+
+    scope.MarkConfirmed(foreign, tip);
+
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+
+        const CWalletTx& entry = pwalletMain->mapWallet.at(foreign);
+        BOOST_REQUIRE(entry.IsCoinStake());
+        BOOST_REQUIRE(!entry.IsFromMe());
+        BOOST_REQUIRE_GT(entry.GetDepthInMainChain(), 0);
+        BOOST_REQUIRE_GT(entry.nTime, pwalletMain->mapWallet.at(own).nTime);
+    }
+
+    g_miner_status.ClearLastStake();
+    BOOST_CHECK_EQUAL(LastStakeHash().ToString(), own.ToString());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
