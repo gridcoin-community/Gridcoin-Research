@@ -95,6 +95,7 @@ qt_add_qml_module(gridcoinqmlapp
         SecurityNoticeWindow.qml
         SendView.qml
         SettingsView.qml
+        ShellActions.qml
         SplashScreen.qml
         StatusFooter.qml
         TabMenu.qml

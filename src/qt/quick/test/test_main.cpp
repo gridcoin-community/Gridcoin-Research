@@ -21,6 +21,7 @@
 #include "sendadaptertests.h"
 #include "settingsadaptertests.h"
 #include "settingswiringtests.h"
+#include "shellmenutests.h"
 #include "statusadaptertests.h"
 #include "walletopgatetests.h"
 #include "walletpromptqmltests.h"
@@ -137,6 +138,9 @@ int main(int argc, char* argv[])
 
     QmlMainWindowKeeperTests test21;
     if (QTest::qExec(&test21) != 0) fInvalid = true;
+
+    QmlShellMenuTests test22;
+    if (QTest::qExec(&test22) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

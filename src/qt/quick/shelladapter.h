@@ -49,6 +49,10 @@ class ShellAdapter : public QObject
     Q_PROPERTY(QString ipcNetwork READ ipcNetwork NOTIFY ipcInfoChanged)
 
 public:
+    //! A page that openLink() opens in the browser.
+    enum Link { BlockExplorer, Exchange, BoincStatistics, Chat, Website, Boinc, Wiki, Faq, Guides };
+    Q_ENUM(Link)
+
     //! `marker` identifies the provider that owns this instance (the identity
     //! tests compare it).
     ShellAdapter(GuiFrontEnd& frontend, int marker);
@@ -86,6 +90,9 @@ public:
     //! is not modal itself, and the window under it takes no input. False when
     //! no modal window is open: the caller then activates its own window.
     Q_INVOKABLE bool raiseModalWindow();
+    //! Opens a page in the browser. The addresses are here, and QML names a page
+    //! only by its Link. False, with a line in the log, when no program took it.
+    Q_INVOKABLE bool openLink(Link link);
     //! The MainWindowKeeper functions of these names.
     Q_INVOKABLE void prepareWindow(QWindow* window);
     Q_INVOKABLE void minimizeWindow();

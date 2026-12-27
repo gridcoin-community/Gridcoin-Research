@@ -4,17 +4,53 @@
 
 #include <qt/quick/shelladapter.h>
 
+#include <clientversion.h>
 #include <qt/guifrontend.h>
+#include <qt/guilog.h>
 #include <qt/quick/mainwindowkeeper.h>
 #include <qt/quick/qmlprovider.h>
 
+#include <QDesktopServices>
 #include <QGuiApplication>
 #include <QJSEngine>
+#include <QString>
 #include <QSystemTrayIcon>
+#include <QUrl>
 #include <QWindow>
 #include <QtGlobal>
 
 #include <utility>
+
+namespace {
+
+//! BitcoinGUI's addresses, or an empty text for a number that is no Link.
+QString LinkAddress(ShellAdapter::Link link)
+{
+    switch (link) {
+    case ShellAdapter::BlockExplorer:
+        return QStringLiteral("https://www.gridcoinstats.eu/block#pk_campaign=GridcoinWallet&pk_kwd=") +
+               QString::fromStdString(FormatFullVersion());
+    case ShellAdapter::Exchange:
+        return QStringLiteral("https://gridcoin.us/exchange.htm#GridcoinWallet");
+    case ShellAdapter::BoincStatistics:
+        return QStringLiteral("https://boincstats.com/en/stats/-1/team/detail/118094994/overview");
+    case ShellAdapter::Chat:
+        return QStringLiteral("https://gridcoin.us/contact.htm#GridcoinWallet");
+    case ShellAdapter::Website:
+        return QStringLiteral("https://www.gridcoin.us#GridcoinWallet");
+    case ShellAdapter::Boinc:
+        return QStringLiteral("https://boinc.berkeley.edu");
+    case ShellAdapter::Wiki:
+        return QStringLiteral("https://gridcoin.us/wiki/");
+    case ShellAdapter::Faq:
+        return QStringLiteral("https://gridcoin.us/wiki/faq.html");
+    case ShellAdapter::Guides:
+        return QStringLiteral("https://gridcoin.us/guides/");
+    }
+    return QString();
+}
+
+} // namespace
 
 ShellAdapter::ShellAdapter(GuiFrontEnd& frontend, int marker)
     : QObject(nullptr), m_frontend(&frontend), m_marker(marker)
@@ -109,6 +145,14 @@ bool ShellAdapter::raiseModalWindow()
     }
     top->requestActivate();
     return true;
+}
+
+bool ShellAdapter::openLink(ShellAdapter::Link link)
+{
+    const QString address = LinkAddress(link);
+    if (!address.isEmpty() && QDesktopServices::openUrl(QUrl(address))) return true;
+    GUILogPrintf("Shell: page %d could not be opened: %s", static_cast<int>(link), address.toStdString());
+    return false;
 }
 
 void ShellAdapter::prepareWindow(QWindow* window)

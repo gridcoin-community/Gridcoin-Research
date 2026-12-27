@@ -1423,7 +1423,11 @@ void QmlBackupTests::bothMenusStart()
     Spies spies(fe.provider().walletBackup());
     const QString label = QStringLiteral("&Back Up Wallet and Settings...");
 
-    QObject* file_item = Child(fe.rootObject(), "backupMenuItem");
+    // The File menu of macOS's menu bar.
+    QVERIFY(fe.rootObject()->setProperty("nativeMenuBar", true));
+    QObject* const loader = Child(fe.rootObject(), "nativeMenuBarLoader");
+    QVERIFY(loader);
+    QObject* file_item = Child(loader->property("item").value<QObject*>(), "backupMenuItem");
     QVERIFY(file_item);
     QCOMPARE(Text(file_item), label);
     QObject* menu = Child(qml_test::MainWindow(fe), "securityActionsMenu");

@@ -27,6 +27,9 @@ Item {
     // can name one that does not load.
     property var confirmExitWindow: null
     property string confirmExitFile: "ConfirmExitWindow.qml"
+    // Whether the menus are in the menu bar of macOS. Not read-only, so that a
+    // test can set it.
+    property bool nativeMenuBar: Qt.platform.os === "osx"
 
     // The stored theme. The root loads before the models attach, so this
     // first shows the default and then follows Settings.appliedTheme, at
@@ -143,75 +146,105 @@ Item {
             }
         }
     }
-    MenuBar {
-        Menu {
-            title: qsTr("File")
-            MenuItem {
-                objectName: "backupMenuItem"
-                text: qsTranslate("BitcoinGUI", "&Back Up Wallet and Settings...")
-                enabled: WalletSummary.encryptionStatusKnown
-                onTriggered: WalletBackup.start()
-            }
-            MenuItem {
-                text: qsTr("Export")
-                enabled: false
-            }
-            MenuItem { text: qsTr("Snapshot Download")}
-            MenuItem {text: qsTr("Export")}
-            MenuItem {
-                id: aboutMenuItem
-                role: MenuItem.AboutRole
-                text: qsTr("About")
-                enabled: Shell.shown
-                onTriggered: showAboutWindow()
-            }
+    ShellActions {
+        id: shellActions
+        onOptionsRequested: {
+            if (bringMainWindowBack()) mainWindow.showOptions()
         }
-        // The Widgets front end's Settings menu: Encrypt while unencrypted,
-        // Change Passphrase once encrypted, Unlock while locked, Lock while
-        // unlocked.
-        Menu {
-            id: settingsMenu
-            title: qsTranslate("BitcoinGUI", "&Settings")
-            MenuItem {
-                objectName: "encryptMenuItem"
-                text: qsTranslate("BitcoinGUI", "&Encrypt Wallet...")
-                enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus === WalletSummary.Unencrypted
-                onTriggered: Security.requestEncrypt()
-            }
-            MenuItem {
-                objectName: "changePassphraseMenuItem"
-                text: qsTranslate("BitcoinGUI", "&Change Passphrase...")
-                enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus !== WalletSummary.Unencrypted
-                onTriggered: Security.requestChangePassphrase()
-            }
-            MenuItem {
-                objectName: "unlockMenuItem"
-                text: qsTranslate("BitcoinGUI", "&Unlock Wallet...")
-                visible: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus === WalletSummary.Locked
-                onTriggered: Security.requestStakingUnlock()
-            }
-            MenuItem {
-                objectName: "lockMenuItem"
-                text: qsTranslate("BitcoinGUI", "&Lock Wallet")
-                visible: WalletSummary.encryptionStatusKnown
-                         && (WalletSummary.encryptionStatus === WalletSummary.Unlocked
-                             || WalletSummary.encryptionStatus === WalletSummary.UnlockedForStakingOnly)
-                onTriggered: Security.lock()
-            }
+        onDebugWindowRequested: {
+            if (bringMainWindowBack()) mainWindow.openWindow("DebugConsoleWindow.qml", { initialTab: "information" })
         }
-        Menu {
-            id: editMenu
-            title: qsTr("&Edit")
-        }
-        Menu {
-            id: viewMenu
-            title: qsTr("&View")
-        }
-        Menu {
-            id: helpMenu
-            title: qsTr("&Help")
-        }
+        onAboutRequested: showAboutWindow()
+    }
 
+    Loader {
+        id: nativeMenuBarLoader
+        objectName: "nativeMenuBarLoader"
+        active: root.nativeMenuBar
+        sourceComponent: nativeMenuBarComponent
+    }
+
+    // One of the shell's actions in the menu bar. The role is always named: Qt
+    // would else guess one from the text and move the entry.
+    component NativeMenuItem: MenuItem {
+        // Null until the binding that sets it has run.
+        property var entry: null
+        role: MenuItem.NoRole
+        text: entry ? entry.text : ""
+        enabled: entry !== null && entry.enabled
+        checkable: entry !== null && entry.checkable
+        checked: entry !== null && entry.checked
+        onTriggered: entry.trigger()
+    }
+
+    Component {
+        id: nativeMenuBarComponent
+        MenuBar {
+            Menu {
+                title: qsTranslate("BitcoinGUI", "&File")
+                NativeMenuItem {
+                    objectName: "backupMenuItem"
+                    entry: shellActions.backup
+                }
+                MenuSeparator {}
+                NativeMenuItem {
+                    entry: shellActions.exit
+                    role: MenuItem.QuitRole
+                }
+            }
+            Menu {
+                title: qsTranslate("BitcoinGUI", "&Settings")
+                NativeMenuItem { entry: shellActions.encrypt }
+                NativeMenuItem { entry: shellActions.changePassphrase }
+                NativeMenuItem {
+                    entry: shellActions.unlock
+                    visible: shellActions.unlock.enabled
+                }
+                NativeMenuItem {
+                    entry: shellActions.lock
+                    visible: shellActions.lock.enabled
+                }
+                MenuSeparator {}
+                NativeMenuItem {
+                    entry: shellActions.options
+                    role: MenuItem.PreferencesRole
+                }
+                NativeMenuItem { entry: shellActions.openConfigFile }
+                MenuSeparator {}
+                NativeMenuItem { entry: shellActions.maskValues }
+            }
+            Menu {
+                title: qsTranslate("BitcoinGUI", "&Community")
+                NativeMenuItem { entry: shellActions.blockExplorer }
+                NativeMenuItem { entry: shellActions.exchange }
+                NativeMenuItem { entry: shellActions.boincStatistics }
+                NativeMenuItem { entry: shellActions.chat }
+                MenuSeparator {}
+                NativeMenuItem { entry: shellActions.website }
+            }
+            Menu {
+                title: qsTranslate("BitcoinGUI", "&Help")
+                NativeMenuItem { entry: shellActions.wiki }
+                NativeMenuItem { entry: shellActions.faq }
+                NativeMenuItem { entry: shellActions.guides }
+                MenuSeparator {}
+                NativeMenuItem { entry: shellActions.debugWindow }
+                MenuSeparator {}
+                NativeMenuItem {
+                    entry: shellActions.about
+                    role: MenuItem.AboutRole
+                }
+            }
+        }
+    }
+
+    // For an entry that shows something in the main window or above it: the menu
+    // bar is there while the window is hidden or minimized. False when there is
+    // no window to use.
+    function bringMainWindowBack() {
+        if (Shell.quitRequested || mainWindow === null) return false
+        if (!mainWindow.visible || mainWindow.visibility === Window.Minimized) showMainWindow()
+        return true
     }
 
     function showSplashScreen() {

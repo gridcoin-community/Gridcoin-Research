@@ -483,7 +483,7 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
                             QStringLiteral("SaveFolderDialog.qml"),
-                            QStringLiteral("ConfirmExitWindow.qml")};
+                            QStringLiteral("ConfirmExitWindow.qml"), QStringLiteral("ShellActions.qml")};
     QStringList problems;
     for (const QString& message : std::as_const(g_messages)) {
         for (const QString& file : files) {

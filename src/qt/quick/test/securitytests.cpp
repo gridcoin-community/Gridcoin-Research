@@ -4236,10 +4236,12 @@ void QmlSecurityTests::menusFollowTheState()
         for (int i = 0; i < menu->property("count").toInt(); ++i) texts << Text(item_at(i));
         return texts;
     };
-    // The menu bar's own menu, which the offscreen platform does not show.
+    // The Settings menu of macOS's menu bar, which the offscreen platform does
+    // not show.
+    QVERIFY(fe.rootObject()->setProperty("nativeMenuBar", true));
     const auto setting = [&fe](int index) {
         QString error;
-        return EvaluateIn(fe.rootObject(), QStringLiteral("settingsMenu.items[%1]").arg(index), error).value<QObject*>();
+        return EvaluateIn(fe.rootObject(), QStringLiteral("nativeMenuBarLoader.item.menus[1].items[%1]").arg(index), error).value<QObject*>();
     };
     const QString encrypt = QStringLiteral("&Encrypt Wallet...");
     const QString change = QStringLiteral("&Change Passphrase...");

@@ -71,6 +71,11 @@ ApplicationWindow {
         loader.source = path
     }
 
+    // As a click on the tab menu's Settings entry.
+    function showOptions() {
+        menu.select("SettingsView.qml")
+    }
+
     // Opens a new window from `file`, with `properties` as its initial values,
     // and returns it, or null when it cannot be created. It is created here
     // and not in the view whose button asks for it: a window's bindings and

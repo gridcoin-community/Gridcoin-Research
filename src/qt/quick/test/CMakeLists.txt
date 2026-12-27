@@ -37,6 +37,8 @@ add_executable(test_gridcoin-qml
     settingsadaptertests.h
     settingswiringtests.cpp
     settingswiringtests.h
+    shellmenutests.cpp
+    shellmenutests.h
     securityfakes.h
     securitytests.cpp
     securitytests.h
