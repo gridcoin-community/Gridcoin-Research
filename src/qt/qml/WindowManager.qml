@@ -131,7 +131,11 @@ Item {
         id: trayIcon
         objectName: "trayIcon"
         visible: true
-        icon.source: "qrc:/icons/logos/ic_logo_app_gradient_white.svg"
+        // The Widgets pictures and text. The network is known only once the
+        // models are attached.
+        icon.source: ClientStatus.isTestNet ? "qrc:/images/gridcoin_testnet" : "qrc:/images/gridcoin"
+        tooltip: qsTranslate("BitcoinGUI", "Gridcoin client")
+                 + (ClientStatus.isTestNet ? " " + qsTranslate("BitcoinGUI", "[testnet]") : "")
         onActivated: (reason) => {
             if (reason !== SystemTrayIcon.Trigger || !shellActions.toggleWindow.enabled) return
             // On macOS the same click opens the menu, so it must not hide the

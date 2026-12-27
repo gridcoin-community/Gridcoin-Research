@@ -31,6 +31,7 @@ private Q_SLOTS:
     void trayEntriesShowTheWindowFirst();
     void trayEntryUnderAPrompt();
     void trayEntryUnderAModalWindow();
+    void testnetHasItsIcon();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SHELLMENUTESTS_H

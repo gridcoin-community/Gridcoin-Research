@@ -153,6 +153,9 @@ protected:
 private:
     static Callbacks ValidateCallbacks(Callbacks callbacks);
     ShellAdapter& shell();
+    //! The program's icon, which its windows show: BitcoinGUI's for the network.
+    //! Not on macOS, as there.
+    void updateProgramIcon();
 
     QUrl m_root_url;
     Callbacks m_callbacks;

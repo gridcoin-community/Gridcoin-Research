@@ -31,21 +31,26 @@
 #include <QGenericArgument>
 #include <QGuiApplication>
 #include <QIODevice>
+#include <QIcon>
+#include <QImage>
 #include <QList>
 #include <QMetaMethod>
 #include <QMetaObject>
+#include <QPixmap>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSignalSpy>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QVariant>
 #include <QWindow>
+#include <QtGlobal>
 
 #include <atomic>
 #include <chrono>
@@ -55,6 +60,14 @@
 #include <vector>
 
 class QQuickMouseEvent;
+
+//! The Widgets front end's pictures, which GuiMain registers in the program.
+//! Outside any namespace: Q_INIT_RESOURCE declares the resource's initialiser
+//! where it is used.
+static void InitBitcoinImages()
+{
+    Q_INIT_RESOURCE(bitcoin);
+}
 
 namespace {
 
@@ -296,6 +309,20 @@ bool MouseClick(QQuickItem* item)
     const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     QTest::mouseClick(item->window(), Qt::LeftButton, Qt::NoModifier, centre.toPoint());
     return true;
+}
+
+//! A picture as it is drawn; null when it cannot be loaded.
+QImage Drawn(const QPixmap& pixmap)
+{
+    return pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+}
+
+//! The program's icon, as its windows show it.
+QImage ProgramIcon()
+{
+    const QIcon icon = QGuiApplication::windowIcon();
+    const QList<QSize> sizes = icon.availableSizes();
+    return sizes.isEmpty() ? QImage() : Drawn(icon.pixmap(sizes.first(), 1.0));
 }
 
 } // namespace
@@ -1037,4 +1064,45 @@ void QmlShellMenuTests::trayEntryUnderAModalWindow()
     QVERIFY(PumpUntil([] { return !QGuiApplication::modalWindow(); }, WAIT_BOUND));
     QVERIFY(ChooseInTray(root, "&Send"));
     QCOMPARE(b.page(), QStringLiteral("SendView.qml"));
+}
+
+// The tray and the program have the testnet picture on testnet, and the tray's
+// tooltip names it. The network is learned after the main window is shown;
+// until then, as on mainnet, they have the plain ones.
+void QmlShellMenuTests::testnetHasItsIcon()
+{
+    qml_test::Watchdog watchdog("testnetHasItsIcon");
+    InitBitcoinImages();
+    const qml_test::ScopeExit restore([old = QGuiApplication::windowIcon()] { QGuiApplication::setWindowIcon(old); });
+    const QImage plain = Drawn(QPixmap(QStringLiteral(":/images/gridcoin")));
+    const QImage testnet = Drawn(QPixmap(QStringLiteral(":/images/gridcoin_testnet")));
+    QVERIFY(!plain.isNull());
+    QVERIFY(!testnet.isNull());
+    QVERIFY(plain != testnet);
+
+    Bench b;
+    b.harness.node.m_testnet = true;
+    QVERIFY2(b.start(/*native=*/false, /*wait=*/false), "the root did not load");
+    const auto of_tray = [&b](const char* expression) {
+        QString error;
+        const QString value = EvaluateIn(b.fe.rootObject(), QString::fromLatin1(expression), error).toString();
+        return error.isEmpty() ? value : error;
+    };
+    const auto tray_icon = [&of_tray] {
+        return Drawn(QPixmap(QLatin1Char(':') + QUrl(of_tray("trayIcon.icon.source.toString()")).path()));
+    };
+
+    QVERIFY(!b.fe.provider().clientStatus().isTestNet());
+    QCOMPARE(of_tray("trayIcon.tooltip"), QStringLiteral("Gridcoin client"));
+    QVERIFY(tray_icon() == plain);
+#ifndef Q_OS_MACOS
+    QVERIFY(ProgramIcon() == plain);
+#endif
+
+    QVERIFY(PumpUntil([&] { return b.fe.provider().clientStatus().isTestNet(); }, WAIT_BOUND));
+    QCOMPARE(of_tray("trayIcon.tooltip"), QStringLiteral("Gridcoin client [testnet]"));
+    QVERIFY(tray_icon() == testnet);
+#ifndef Q_OS_MACOS
+    QVERIFY(ProgramIcon() == testnet);
+#endif
 }

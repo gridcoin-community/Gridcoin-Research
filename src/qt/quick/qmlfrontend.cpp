@@ -28,8 +28,12 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QPixmap>
 #include <QQmlEngine>
+#include <QString>
 #include <QWindow>
+#include <QtGlobal>
 
 #include <stdexcept>
 #include <utility>
@@ -97,6 +101,9 @@ QmlFrontEnd::QmlFrontEnd(QUrl root_url, Callbacks callbacks)
         if (std::exchange(m_quit_remembered, false) && may_quit) requestQuit();
         if (!may_quit) shell().setQuitPending(false);
     });
+    // The network is read after the models are attached.
+    ClientStatus& status = m_provider->clientStatus();
+    QObject::connect(&status, &ClientStatus::networkChanged, &status, [this] { updateProgramIcon(); });
 }
 
 QmlFrontEnd::~QmlFrontEnd()
@@ -109,12 +116,23 @@ ShellAdapter& QmlFrontEnd::shell()
     return m_provider->shell();
 }
 
+void QmlFrontEnd::updateProgramIcon()
+{
+#ifndef Q_OS_MACOS
+    // Through a pixmap, as BitcoinGUI does.
+    QGuiApplication::setWindowIcon(QIcon(QPixmap(m_provider->clientStatus().isTestNet()
+                                                     ? QStringLiteral(":/images/gridcoin_testnet")
+                                                     : QStringLiteral(":/images/gridcoin"))));
+#endif
+}
+
 QObject* QmlFrontEnd::construct()
 {
     if (m_constructed) {
         throw std::logic_error("QmlFrontEnd::construct() called twice");
     }
     m_constructed = true;
+    updateProgramIcon();
     // First, so a native window exists whatever the root does; create() makes
     // it now, not on the first winId() call.
     m_anchor = std::make_unique<QWindow>();
