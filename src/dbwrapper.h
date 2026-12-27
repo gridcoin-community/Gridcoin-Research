@@ -186,6 +186,11 @@ protected:
 
 
         leveldb::Status status = pdb->Get(leveldb::ReadOptions(), ssKey.str(), &unused);
+        if (!status.ok() && !status.IsNotFound()) {
+            // Answered as present: the callers read the answer in opposite
+            // directions, so neither answer is safe for all of them.
+            LogPrintf("LevelDB read failure: %s", status.ToString());
+        }
         return status.IsNotFound() == false;
     }
 
@@ -502,6 +507,14 @@ public:
     bool LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 private:
     bool LoadBlockIndexGuts() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    //! Whether the database holds no chain, so that a new one may be started in
+    //! it: there is no hashBestChain record and at most one block index record,
+    //! and the seek for those records met no read error. One record is allowed
+    //! because the genesis block's record is committed before hashBestChain, so a
+    //! first start cut short between the two leaves it alone. Logs what it finds
+    //! otherwise.
+    bool HoldsNoChain();
 };
 
 
