@@ -97,6 +97,8 @@ public:
     Q_INVOKABLE void prepareWindow(QWindow* window);
     Q_INVOKABLE void minimizeWindow();
     Q_INVOKABLE void restoreWindow();
+    //! False without a keeper.
+    Q_INVOKABLE bool toggleWindow();
 
     int marker() const { return m_marker; }
     bool shown() const { return m_shown; }

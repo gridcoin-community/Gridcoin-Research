@@ -17,6 +17,7 @@ QtObject {
 
     // For the root, which has the windows these need.
     signal pageRequested(string path)
+    signal toggleWindowRequested()
     signal debugWindowRequested()
     signal aboutRequested()
 
@@ -39,7 +40,12 @@ QtObject {
         onTriggered: Shell.requestExit()
     }
 
-    // In the tray's menu only: the window has its tab menu for these pages.
+    // In the tray's menu only: the window has its tab menu for the two pages.
+    readonly property Action toggleWindow: Action {
+        text: qsTranslate("BitcoinGUI", "&Show / Hide")
+        enabled: shellActions.mainWindowReady
+        onTriggered: shellActions.toggleWindowRequested()
+    }
     readonly property Action send: Action {
         text: qsTranslate("BitcoinGUI", "&Send")
         enabled: shellActions.mainWindowReady

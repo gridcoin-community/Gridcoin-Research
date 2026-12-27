@@ -170,6 +170,11 @@ void ShellAdapter::restoreWindow()
     if (m_window_keeper) m_window_keeper->restoreWindow();
 }
 
+bool ShellAdapter::toggleWindow()
+{
+    return m_window_keeper && m_window_keeper->toggleWindow();
+}
+
 void ShellAdapter::setShown(bool shown)
 {
     if (m_shown == shown) return;

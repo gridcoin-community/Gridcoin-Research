@@ -17,6 +17,7 @@
 #include <QVariantMap>
 
 #include <chrono>
+#include <utility>
 
 namespace {
 
@@ -65,6 +66,7 @@ bool PartlyOnScreen(const QRect& rect)
 MainWindowKeeper::MainWindowKeeper()
     : QObject(nullptr)
 {
+    setTopLevelProbe({});
     m_settle_timer.setSingleShot(true);
     m_settle_timer.setInterval(SETTLE_TIME);
     connect(&m_settle_timer, &QTimer::timeout, this, &MainWindowKeeper::sample);
@@ -132,6 +134,35 @@ void MainWindowKeeper::restoreWindow()
     // Not show() or showNormal(): they clear the maximized state.
     m_window->setWindowStates(states);
     m_window->setVisible(true);
+}
+
+bool MainWindowKeeper::covered() const
+{
+    const int right = m_window->width() - 1;
+    const int bottom = m_window->height() - 1;
+    for (const QPoint& point : {QPoint(0, 0), QPoint(right, 0), QPoint(0, bottom), QPoint(right, bottom),
+                                QPoint(m_window->width() / 2, m_window->height() / 2)}) {
+        if (m_top_level_at(m_window->mapToGlobal(point)) != m_window) return true;
+    }
+    return false;
+}
+
+bool MainWindowKeeper::toggleWindow()
+{
+    if (!m_window || !m_window->isVisible() || (m_window->windowStates() & Qt::WindowMinimized)) return false;
+    if (QGuiApplication::modalWindow() || covered()) return false;
+    // Not minimized first: on X11 it could then come back minimized.
+    m_window->hide();
+    return true;
+}
+
+void MainWindowKeeper::setTopLevelProbe(std::function<QWindow*(const QPoint&)> probe)
+{
+    if (probe) {
+        m_top_level_at = std::move(probe);
+    } else {
+        m_top_level_at = &QGuiApplication::topLevelAt;
+    }
 }
 
 void MainWindowKeeper::sample()

@@ -291,6 +291,11 @@ QmlProvider& QmlFrontEnd::provider()
     return *m_provider;
 }
 
+MainWindowKeeper& QmlFrontEnd::windowKeeper()
+{
+    return *m_window_keeper;
+}
+
 QObject* QmlFrontEnd::rootObject() const
 {
     return m_root.get();

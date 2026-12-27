@@ -27,6 +27,7 @@ private Q_SLOTS:
     void altTwoAsksWhenOutOfSync();
     void exitAsksOnce();
     void noShortcutUnderAModalWindow();
+    void trayClickTogglesTheWindow();
     void trayEntriesShowTheWindowFirst();
     void trayEntryUnderAPrompt();
     void trayEntryUnderAModalWindow();

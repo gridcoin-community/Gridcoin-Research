@@ -133,9 +133,21 @@ Item {
         visible: true
         icon.source: "qrc:/icons/logos/ic_logo_app_gradient_white.svg"
         onActivated: (reason) => {
-            if (reason === SystemTrayIcon.Trigger && Shell.shown && !Shell.quitRequested) showMainWindow()
+            if (reason !== SystemTrayIcon.Trigger || !shellActions.toggleWindow.enabled) return
+            // On macOS the same click opens the menu, so it must not hide the
+            // window; the menu's Show / Hide does.
+            if (nativeMenuBar) {
+                showMainWindow()
+            } else {
+                shellActions.toggleWindow.trigger()
+            }
         }
         menu: Menu {
+            TrayMenuItem {
+                entry: shellActions.toggleWindow
+                onTriggered: entry.trigger()
+            }
+            MenuSeparator {}
             TrayMenuItem {
                 entry: shellActions.send
                 onTriggered: runFromTray(entry)
@@ -176,6 +188,9 @@ Item {
         id: shellActions
         onPageRequested: (path) => {
             if (bringMainWindowBack()) mainWindow.showPage(path)
+        }
+        onToggleWindowRequested: {
+            if (!Shell.toggleWindow()) showMainWindow()
         }
         onDebugWindowRequested: {
             if (bringMainWindowBack()) mainWindow.openDebugWindow("information")

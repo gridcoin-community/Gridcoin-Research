@@ -11,6 +11,7 @@
 #include <qt/guiutil.h>
 #include <qt/quick/mainwindowkeeper.h>
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QGuiApplication>
@@ -29,6 +30,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 
 namespace {
 
@@ -347,4 +349,95 @@ void QmlMainWindowKeeperTests::maximizedWithoutRectangle()
     qml_test::ModelHarnessIsolation isolation;
     const QVariantMap stored{{QStringLiteral("maximized"), true}};
     QCOMPARE(StoredAgain(stored), stored);
+}
+
+// Only a window that is on top at its four corners and in its middle is hidden,
+// and none while a modal window is open. The rest is the caller's to show.
+void QmlMainWindowKeeperTests::toggleHidesOnlyAWindowOnTop()
+{
+    QWindow window;
+    QWindow other;
+    window.setGeometry(UNTOUCHED);
+    MainWindowKeeper keeper;
+    // The one point where `above` is on top; elsewhere the window is.
+    std::optional<QPoint> point;
+    QWindow* above = &other;
+    keeper.setTopLevelProbe([&](const QPoint& at) -> QWindow* { return point && at == *point ? above : &window; });
+    QVERIFY2(!keeper.toggleWindow(), "there is no window yet");
+    keeper.prepareWindow(&window);
+
+    QVERIFY(!keeper.toggleWindow());
+    QVERIFY2(!window.isVisible(), "a hidden window is the caller's to show");
+    keeper.restoreWindow();
+    QCOMPARE(window.geometry(), UNTOUCHED);
+    keeper.minimizeWindow();
+    QVERIFY(!keeper.toggleWindow());
+    QVERIFY2(window.isVisible(), "a minimized window was hidden");
+    keeper.restoreWindow();
+
+    const int right = UNTOUCHED.x() + UNTOUCHED.width() - 1;
+    const int bottom = UNTOUCHED.y() + UNTOUCHED.height() - 1;
+    for (const QPoint& at : {UNTOUCHED.topLeft(), QPoint(right, UNTOUCHED.y()), QPoint(UNTOUCHED.x(), bottom),
+                             QPoint(right, bottom),
+                             UNTOUCHED.topLeft() + QPoint(UNTOUCHED.width() / 2, UNTOUCHED.height() / 2)}) {
+        point = at;
+        // Another window of this program, then another program's.
+        for (QWindow* const top : {&other, static_cast<QWindow*>(nullptr)}) {
+            above = top;
+            const QByteArray where = QByteArray::number(at.x()) + ',' + QByteArray::number(at.y());
+            QVERIFY2(!keeper.toggleWindow(), where.constData());
+            QVERIFY2(window.isVisible(), where.constData());
+        }
+    }
+    point.reset();
+
+    QWindow modal;
+    modal.setModality(Qt::ApplicationModal);
+    modal.show();
+    QVERIFY(QGuiApplication::modalWindow() == &modal);
+    QVERIFY(!keeper.toggleWindow());
+    QVERIFY2(window.isVisible(), "the window was hidden under a modal one");
+    modal.hide();
+    QVERIFY(!QGuiApplication::modalWindow());
+
+    QVERIFY(keeper.toggleWindow());
+    QVERIFY(!window.isVisible());
+    QVERIFY2(!(window.windowStates() & Qt::WindowMinimized), "the window was minimized before it was hidden");
+}
+
+// The platform's own answer, where it gives one.
+void QmlMainWindowKeeperTests::defaultProbeSeesACoveringWindow()
+{
+    // A platform without stacking can answer in the order of creation, either
+    // way round, so there is one window on each side.
+    QWindow before;
+    QWindow window;
+    QWindow after;
+    const QRect place(100, 110, 400, 300);
+    for (QWindow* const each : {&before, &window, &after}) each->setGeometry(place);
+    MainWindowKeeper keeper;
+    keeper.prepareWindow(&window);
+    window.show();
+    const auto on_top = [&](QWindow& expected) {
+        return qml_test::PumpUntil([&] { return QGuiApplication::topLevelAt(place.center()) == &expected; }, 1s);
+    };
+    if (!on_top(window)) QSKIP("This platform does not tell which window is on top");
+
+    QWindow* cover = nullptr;
+    for (QWindow* const each : {&before, &after}) {
+        each->show();
+        each->raise();
+        if (on_top(*each)) {
+            cover = each;
+            break;
+        }
+        each->hide();
+    }
+    if (!cover) QSKIP("This platform reports no window above another");
+    QVERIFY(!keeper.toggleWindow());
+    QVERIFY2(window.isVisible(), "a covered window was hidden");
+    cover->hide();
+    QVERIFY(on_top(window));
+    QVERIFY(keeper.toggleWindow());
+    QVERIFY(!window.isVisible());
 }

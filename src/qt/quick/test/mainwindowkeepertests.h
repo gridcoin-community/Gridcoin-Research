@@ -22,6 +22,8 @@ private Q_SLOTS:
     void hideEndsTheWait();
     void offScreenRectangleBelowMaximized();
     void maximizedWithoutRectangle();
+    void toggleHidesOnlyAWindowOnTop();
+    void defaultProbeSeesACoveringWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_MAINWINDOWKEEPERTESTS_H

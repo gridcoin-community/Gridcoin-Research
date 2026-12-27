@@ -6,10 +6,13 @@
 #define BITCOIN_QT_QUICK_MAINWINDOWKEEPER_H
 
 #include <QObject>
+#include <QPoint>
 #include <QPointer>
 #include <QRect>
 #include <QTimer>
 #include <QWindow>
+
+#include <functional>
 
 class QEvent;
 
@@ -34,6 +37,15 @@ public:
     void minimizeWindow();
     //! Shows the window, un-minimized.
     void restoreWindow();
+    //! A click on the tray icon, as BitcoinGUI::showNormalIfMinimized(true)
+    //! takes it. Hides the window and returns true when the user has all of it
+    //! in view. Returns false, and changes nothing, when it is hidden, minimized
+    //! or covered, or while a modal window is open: the caller then shows it.
+    bool toggleWindow();
+    //! Replaces the question which window of this program is on top at a point
+    //! of the screen, null for none (the default is
+    //! QGuiApplication::topLevelAt()); an empty function restores the default.
+    void setTopLevelProbe(std::function<QWindow*(const QPoint&)> probe);
     //! Stores the window's state for the next run.
     void save();
 
@@ -44,11 +56,15 @@ public:
 
 private:
     void sample();
+    //! GUIUtil::isObscured() for the window: whether it is not the one on top at
+    //! one of its four corners or in its middle.
+    bool covered() const;
 
     QPointer<QWindow> m_window;
     QRect m_normal_geometry;
     Qt::WindowStates m_states; //!< As last sampled; the state to go back to while the window is hidden.
     QTimer m_settle_timer;
+    std::function<QWindow*(const QPoint&)> m_top_level_at; //!< See setTopLevelProbe(); never empty.
     bool m_settings_ready{false};
 };
 

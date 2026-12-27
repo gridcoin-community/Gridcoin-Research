@@ -14,6 +14,7 @@
 #include <clientversion.h>
 #include <qt/guiipcinfo.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/mainwindowkeeper.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/securityadapter.h>
@@ -33,6 +34,7 @@
 #include <QList>
 #include <QMetaMethod>
 #include <QMetaObject>
+#include <QPoint>
 #include <QPointF>
 #include <QPointer>
 #include <QQuickItem>
@@ -813,7 +815,75 @@ void QmlShellMenuTests::noShortcutUnderAModalWindow()
     QCOMPARE(b.fe.quits, 1);
 }
 
-// Each entry of the tray but Exit brings the main window back before it does
+// A click on the tray icon and the Show / Hide entry do the same: they hide a
+// window that is on top, and show, restore or raise any other. While a modal
+// window is open they never hide it.
+void QmlShellMenuTests::trayClickTogglesTheWindow()
+{
+    qml_test::Watchdog watchdog("trayClickTogglesTheWindow");
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    QObject* const root = b.fe.rootObject();
+    QWindow other;
+    other.setGeometry(0, 0, 100, 100);
+    // Which window is on top is the test's to say.
+    bool covered = false;
+    b.fe.windowKeeper().setTopLevelProbe([&](const QPoint&) -> QWindow* { return covered ? &other : b.main(); });
+
+    const auto click = [root] {
+        QString error;
+        EvaluateIn(root, QStringLiteral("trayIcon.activated(SystemTrayIcon.Trigger)"), error);
+        return error.isEmpty();
+    };
+    const auto choose = [root] { return ChooseInTray(root, "&Show / Hide"); };
+    const auto active = [&] {
+        return PumpUntil([&] { return b.main()->isVisible() && QGuiApplication::focusWindow() == b.main(); }, WAIT_BOUND);
+    };
+    const struct {
+        const char* name;
+        std::function<bool()> act;
+    } ways[] = {{"click", click}, {"entry", choose}};
+    for (const auto& way : ways) {
+        QVERIFY(b.activateMain());
+        QVERIFY2(way.act(), way.name);
+        QVERIFY2(!b.main()->isVisible(), way.name);
+        QVERIFY2(!(b.main()->windowStates() & Qt::WindowMinimized), way.name);
+        QVERIFY2(way.act(), way.name);
+        QVERIFY2(active(), way.name);
+
+        b.main()->showMinimized();
+        QVERIFY(PumpUntil([&] { return b.main()->visibility() == QWindow::Minimized; }, WAIT_BOUND));
+        QVERIFY2(way.act(), way.name);
+        QVERIFY2(PumpUntil([&] { return b.main()->visibility() == QWindow::Windowed; }, WAIT_BOUND), way.name);
+
+        covered = true;
+        other.show();
+        other.requestActivate();
+        QVERIFY(PumpUntil([&] { return QGuiApplication::focusWindow() == &other; }, WAIT_BOUND));
+        QVERIFY2(way.act(), way.name);
+        QVERIFY2(active(), way.name);
+        covered = false;
+        other.hide();
+
+        b.shell().notifyCoreMessage(QStringLiteral("caption"), QStringLiteral("message"), /*modal=*/true);
+        QVERIFY(PumpUntil([] { return QGuiApplication::modalWindow() != nullptr; }, WAIT_BOUND));
+        const QPointer<QWindow> modal = QGuiApplication::modalWindow();
+        QVERIFY2(way.act(), way.name);
+        QVERIFY2(b.main()->isVisible(), way.name);
+        QVERIFY2(PumpUntil([&] { return modal && QGuiApplication::focusWindow() == modal.data(); }, WAIT_BOUND), way.name);
+        QVERIFY(modal->close());
+        QVERIFY(PumpUntil([] { return !QGuiApplication::modalWindow(); }, WAIT_BOUND));
+    }
+
+    // On macOS a click opens the menu too, and never hides the window.
+    QVERIFY(root->setProperty("nativeMenuBar", true));
+    QVERIFY(click());
+    QVERIFY2(b.main()->isVisible(), "a click that opens the menu hid the window");
+    QVERIFY(choose());
+    QVERIFY(!b.main()->isVisible());
+}
+
+// Each entry of the tray but Show / Hide and Exit brings the main window back before it does
 // its work: a hidden one, and one that is behind another window.
 void QmlShellMenuTests::trayEntriesShowTheWindowFirst()
 {
@@ -822,8 +892,8 @@ void QmlShellMenuTests::trayEntriesShowTheWindowFirst()
     QVERIFY2(b.start(/*native=*/false), "the root did not load");
     QVERIFY(b.sync());
     QObject* const root = b.fe.rootObject();
-    const QStringList all{QStringLiteral("&Send"), QStringLiteral("&Receive"), QStringLiteral("&Options..."),
-                          QStringLiteral("&Debug window"), QStringLiteral("E&xit")};
+    const QStringList all{QStringLiteral("&Show / Hide"), QStringLiteral("&Send"), QStringLiteral("&Receive"),
+                          QStringLiteral("&Options..."), QStringLiteral("&Debug window"), QStringLiteral("E&xit")};
     QCOMPARE(TrayEntries(root), all);
     QCOMPARE(TrayEntries(root, /*enabled_only=*/true), all);
     b.shell().setShown(false);

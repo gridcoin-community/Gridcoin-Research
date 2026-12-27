@@ -132,6 +132,7 @@ public:
 
     QmlCallRunner& callRunner();
     QmlProvider& provider();
+    MainWindowKeeper& windowKeeper();
     QObject* rootObject() const;
 
 protected:
