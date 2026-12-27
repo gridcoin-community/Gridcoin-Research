@@ -70,11 +70,11 @@ public:
     //! hidden if minimize-to-tray is on or on macOS; or requestExit()
     //! returned false.
     Q_INVOKABLE bool requestClose();
-    //! The tray's Quit, and a close that neither minimizes nor hides. With
-    //! confirm-on-close it emits exitConfirmationRequested(), again on each call
-    //! while the question is open; not on macOS, while setQuitPending() is set,
-    //! or once quitRequested is set. True when the quit was made, now or before;
-    //! false when it waits for the answer or is held.
+    //! Exit in the menus, Ctrl+Q, and a close that neither minimizes nor hides.
+    //! With confirm-on-close it emits exitConfirmationRequested(), again on each
+    //! call while the question is open; not on macOS, while setQuitPending() is
+    //! set, or once quitRequested is set. True when the quit was made, now or
+    //! before; false when it waits for the answer or is held.
     Q_INVOKABLE bool requestExit();
     //! Closes the open question; yes also makes the user's quit. Ignored while
     //! no question is open.

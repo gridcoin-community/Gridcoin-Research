@@ -22,8 +22,9 @@ Rectangle {
     }
 
     // Selects the entry whose path is `path` and switches to its view, as a
-    // click on that entry does.
+    // click on that entry does. The tray can ask while the button's menu is open.
     function select(path) {
+        appMenu.close()
         for (var i = 0; i < menuModel.count; ++i) {
             if (menuModel.get(i).path === path) {
                 menuList.currentIndex = i

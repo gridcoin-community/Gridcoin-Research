@@ -76,9 +76,9 @@ ApplicationWindow {
         loader.source = path
     }
 
-    // As a click on the tab menu's Settings entry.
-    function showOptions() {
-        menu.select("SettingsView.qml")
+    // As a click on the tab menu's entry for `path`.
+    function showPage(path) {
+        menu.select(path)
     }
 
     // Opens a new window from `file`, with `properties` as its initial values,

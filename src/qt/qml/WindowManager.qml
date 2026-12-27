@@ -136,20 +136,46 @@ Item {
             if (reason === SystemTrayIcon.Trigger && Shell.shown && !Shell.quitRequested) showMainWindow()
         }
         menu: Menu {
-            MenuItem {
+            TrayMenuItem {
+                entry: shellActions.send
+                onTriggered: runFromTray(entry)
+            }
+            TrayMenuItem {
+                entry: shellActions.receive
+                onTriggered: runFromTray(entry)
+            }
+            MenuSeparator {}
+            TrayMenuItem {
+                entry: shellActions.options
+                onTriggered: runFromTray(entry)
+            }
+            TrayMenuItem {
+                entry: shellActions.debugWindow
+                onTriggered: runFromTray(entry)
+            }
+            MenuSeparator {}
+            TrayMenuItem {
                 id: trayQuit
-                text: qsTr("Quit")
-                // As in the Widgets front end, the tray offers no action until
-                // the main window has been shown.
-                enabled: Shell.shown
-                onTriggered: Shell.requestExit()
+                entry: shellActions.exit
+                onTriggered: entry.trigger()
             }
         }
     }
+
+    // One of the shell's actions in the tray's menu. As in the Widgets front
+    // end, the tray offers none until the main window has been shown.
+    component TrayMenuItem: MenuItem {
+        // Null until the binding that sets it has run.
+        property var entry: null
+        role: MenuItem.NoRole
+        text: entry ? entry.text : ""
+        enabled: Shell.shown && entry !== null && entry.enabled
+    }
+
     ShellActions {
         id: shellActions
-        onOptionsRequested: {
-            if (bringMainWindowBack()) mainWindow.showOptions()
+        onPageRequested: (path) => {
+            if (bringMainWindowBack()) mainWindow.showPage(path)
         }
         onDebugWindowRequested: {
             if (bringMainWindowBack()) mainWindow.openDebugWindow("information")
@@ -248,6 +274,13 @@ Item {
         return !mainWindow.promptOpen()
     }
 
+    // For the tray's entries: the main window comes to the front first. Under an
+    // open modal window that is all: nothing changes behind it. The same holds
+    // for a prompt inside the main window: see bringMainWindowBack().
+    function runFromTray(action) {
+        if (action.enabled && showMainWindow()) action.trigger()
+    }
+
     function showSplashScreen() {
         if (splashWindow) return
         var component = Qt.createComponent("SplashScreen.qml")
@@ -258,6 +291,7 @@ Item {
     // The main window's state is changed only through the QWindow methods:
     // Qt 6.7 and later defer a QML property write that shows or minimizes a
     // window whose parent is this Item, which is in no window itself.
+    // Returns false when a modal window is open, which then has the focus.
     function showMainWindow() {
         createMainWindow()
         Shell.restoreWindow()
@@ -275,7 +309,9 @@ Item {
         }
         const notice = securityHost.raiseNotices()
         if (notice !== null) active = notice
-        if (!Shell.raiseModalWindow()) active.requestActivate()
+        if (Shell.raiseModalWindow()) return false
+        active.requestActivate()
+        return true
     }
 
     function showMainWindowMinimized() {

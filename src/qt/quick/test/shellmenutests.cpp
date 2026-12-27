@@ -102,6 +102,18 @@ struct Bench {
         emit harness.wallet_model.encryptionStatusChanged(status);
         return PumpUntil([&] { return int(fe.provider().walletSummary().encryptionStatus()) == int(status); }, WAIT_BOUND);
     }
+    //! Tells the front end of a node with peers and a tip a minute old. Out of
+    //! sync, the send page asks first.
+    bool sync()
+    {
+        const int64_t now =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        harness.node.m_node_count = 8;
+        harness.pushTip(100, now - 60);
+        emit harness.client.numConnectionsChanged(8);
+        emit harness.client.numBlocksChanged(100, 100);
+        return PumpUntil([this] { return fe.provider().clientStatus().inSync(); }, WAIT_BOUND);
+    }
     bool activateMain()
     {
         main()->requestActivate();
@@ -154,6 +166,42 @@ QStringList NativeEntries(QObject* root, QString& error)
         "    return lines.join('|');"
         "})()"), error);
     return lines.toString().split(QLatin1Char('|'));
+}
+
+//! The texts of the tray menu's entries, without the separators; with
+//! `enabled_only`, of those that a user can choose.
+QStringList TrayEntries(QObject* root, bool enabled_only = false)
+{
+    QString error;
+    const QVariant lines = EvaluateIn(root, QStringLiteral(
+        "(function(enabledOnly) {"
+        "    const texts = [];"
+        "    const items = trayIcon.menu.items;"
+        "    for (let i = 0; i < items.length; ++i) {"
+        "        if (!items[i].separator && (items[i].enabled || !enabledOnly)) texts.push(items[i].text);"
+        "    }"
+        "    return texts.join('|');"
+        "})(%1)").arg(enabled_only ? QStringLiteral("true") : QStringLiteral("false")), error);
+    if (!error.isEmpty()) return {error};
+    return lines.toString().split(QLatin1Char('|'), Qt::SkipEmptyParts);
+}
+
+//! Chooses the tray menu's entry with this text, if a user could.
+bool ChooseInTray(QObject* root, const char* text)
+{
+    QString error;
+    const QVariant chosen = EvaluateIn(root, QStringLiteral(
+        "(function(text) {"
+        "    const items = trayIcon.menu.items;"
+        "    for (let i = 0; i < items.length; ++i) {"
+        "        if (items[i].text !== text || !items[i].enabled) continue;"
+        "        items[i].triggered();"
+        "        return true;"
+        "    }"
+        "    return false;"
+        "})('%1')").arg(QString::fromLatin1(text)), error);
+    if (!error.isEmpty()) qWarning("%s", qPrintable(error));
+    return error.isEmpty() && chosen.toBool();
 }
 
 //! One entry of the window's menu: the titles of its menus and its text, with a
@@ -671,14 +719,7 @@ void QmlShellMenuTests::altDigitsOpenPages()
 {
     Bench b;
     QVERIFY2(b.start(/*native=*/false), "the root did not load");
-    // The send page asks first while the wallet is out of sync.
-    const int64_t now =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    b.harness.node.m_node_count = 8;
-    b.harness.pushTip(100, now - 60);
-    emit b.harness.client.numConnectionsChanged(8);
-    emit b.harness.client.numBlocksChanged(100, 100);
-    QVERIFY(PumpUntil([&] { return b.fe.provider().clientStatus().inSync(); }, WAIT_BOUND));
+    QVERIFY(b.sync());
     QObject* const list = Child(b.main(), "menuList");
     QVERIFY(list);
 
@@ -770,4 +811,160 @@ void QmlShellMenuTests::noShortcutUnderAModalWindow()
     QCOMPARE(b.page(), QStringLiteral("HistoryView.qml"));
     qml_test::Press(b.main(), Qt::Key_Q, Qt::ControlModifier);
     QCOMPARE(b.fe.quits, 1);
+}
+
+// Each entry of the tray but Exit brings the main window back before it does
+// its work: a hidden one, and one that is behind another window.
+void QmlShellMenuTests::trayEntriesShowTheWindowFirst()
+{
+    qml_test::Watchdog watchdog("trayEntriesShowTheWindowFirst");
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    QVERIFY(b.sync());
+    QObject* const root = b.fe.rootObject();
+    const QStringList all{QStringLiteral("&Send"), QStringLiteral("&Receive"), QStringLiteral("&Options..."),
+                          QStringLiteral("&Debug window"), QStringLiteral("E&xit")};
+    QCOMPARE(TrayEntries(root), all);
+    QCOMPARE(TrayEntries(root, /*enabled_only=*/true), all);
+    b.shell().setShown(false);
+    QCOMPARE(TrayEntries(root, /*enabled_only=*/true), QStringList());
+    b.shell().setShown(true);
+
+    QObject* const list = Child(b.main(), "menuList");
+    QVERIFY(list);
+    QWindow other;
+    other.setGeometry(0, 0, 100, 100);
+    other.show();
+    const struct {
+        const char* text;
+        const char* page;
+        int index; //!< Of the page's entry in the tab menu.
+    } pages[] = {{"&Send", "SendView.qml", 1}, {"&Receive", "ReceiveView.qml", 2}, {"&Options...", "SettingsView.qml", 6}};
+    for (const bool hidden : {true, false}) {
+        for (const auto& [text, page, index] : pages) {
+            if (hidden) b.main()->hide();
+            other.requestActivate();
+            QVERIFY(PumpUntil([&] { return QGuiApplication::focusWindow() == &other; }, WAIT_BOUND));
+            QVERIFY2(ChooseInTray(root, text), text);
+            QVERIFY2(b.main()->isVisible(), text);
+            QVERIFY2(PumpUntil([&] { return QGuiApplication::focusWindow() == b.main(); }, WAIT_BOUND), text);
+            QCOMPARE(b.page(), QString::fromLatin1(page));
+            QCOMPARE(list->property("currentIndex").toInt(), index);
+        }
+    }
+
+    // The debug window ends above the main window.
+    b.main()->hide();
+    QVERIFY(ChooseInTray(root, "&Debug window"));
+    QVERIFY(b.main()->isVisible());
+    const QPointer<QQuickWindow> debug = VisibleWindowWith("debugTabRow");
+    QVERIFY(debug);
+    QVERIFY(PumpUntil([&] { return QGuiApplication::focusWindow() == debug.data(); }, WAIT_BOUND));
+
+    // Exit asks for the quit and shows nothing.
+    b.shell().setWindowOptions(false, false, /*confirm_on_close=*/false);
+    b.main()->hide();
+    QVERIFY(ChooseInTray(root, "E&xit"));
+    QCOMPARE(b.fe.quits, 1);
+    QVERIFY2(!b.main()->isVisible(), "Exit showed the main window");
+}
+
+// Under a prompt inside the main window, Send, Receive, Options and Debug window
+// only show it. The button's menu is no prompt: it closes, and the page changes.
+void QmlShellMenuTests::trayEntryUnderAPrompt()
+{
+    qml_test::Watchdog watchdog("trayEntryUnderAPrompt");
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    QVERIFY(!b.fe.provider().clientStatus().inSync());
+    QObject* const root = b.fe.rootObject();
+    QObject* const list = Child(b.main(), "menuList");
+    QObject* const prompt = Child(b.main(), "outOfSyncPrompt");
+    QObject* const menu = Child(b.main(), "appMenu");
+    QVERIFY(list);
+    QVERIFY(prompt);
+    QVERIFY(menu);
+
+    // Send asks first, with its entry of the tab menu highlighted already.
+    QVERIFY(ChooseInTray(root, "&Send"));
+    QVERIFY(PumpUntil([&] { return Visible(prompt); }, WAIT_BOUND));
+    for (const char* text : {"&Receive", "&Options...", "&Debug window"}) {
+        b.main()->hide();
+        QVERIFY2(ChooseInTray(root, text), text);
+        QVERIFY2(b.main()->isVisible(), text);
+        QVERIFY2(PumpUntil([&] { return QGuiApplication::focusWindow() == b.main(); }, WAIT_BOUND), text);
+        QCOMPARE(b.page(), QStringLiteral("OverviewView.qml"));
+        QCOMPARE(list->property("currentIndex").toInt(), 1);
+        QVERIFY2(Visible(prompt), text);
+        QVERIFY2(!VisibleWindowWith("debugTabRow"), text);
+    }
+    QVERIFY(Click(Child(prompt, "promptYes")));
+    QVERIFY(PumpUntil([&] { return b.page() == QLatin1String("SendView.qml"); }, WAIT_BOUND));
+    QCOMPARE(list->property("currentIndex").toInt(), 1);
+    QVERIFY(PumpUntil([&] { return !Visible(prompt); }, WAIT_BOUND));
+
+    // The button's menu, and then Options from that menu: it closes itself as
+    // well, after the page change has closed it.
+    const auto opens = [menu] {
+        return QMetaObject::invokeMethod(menu, "open") &&
+               PumpUntil([menu] { return menu->property("opened").toBool(); }, WAIT_BOUND);
+    };
+    const auto closes = [menu] { return PumpUntil([menu] { return !Visible(menu); }, WAIT_BOUND); };
+    // The offscreen platform makes the window one pixel wide.
+    b.main()->resize(b.main()->minimumSize());
+    QVERIFY(PumpUntil([&] { return b.main()->contentItem()->width() == b.main()->minimumWidth(); }, WAIT_BOUND));
+    QVERIFY(opens());
+    QVERIFY(ChooseInTray(root, "&Receive"));
+    QCOMPARE(b.page(), QStringLiteral("ReceiveView.qml"));
+    QVERIFY2(closes(), "the button's menu stayed open over the new page");
+    QVERIFY(opens());
+    auto* const options = qobject_cast<QQuickItem*>(EntryAt(menu, "&Settings/&Options..."));
+    QVERIFY(options);
+    QObject* const settings = options->property("menu").value<QObject*>();
+    QVERIFY(settings && QMetaObject::invokeMethod(settings, "open"));
+    QVERIFY(PumpUntil([settings] { return settings->property("opened").toBool(); }, WAIT_BOUND));
+    // Past the frame that lays the entries out.
+    qml_test::PumpFor(100ms);
+    QVERIFY(MouseClick(options));
+    QCOMPARE(b.page(), QStringLiteral("SettingsView.qml"));
+    QVERIFY(closes());
+    QVERIFY2(opens(), "the menu did not open again");
+
+    // Exit is not held back by a prompt.
+    b.shell().setWindowOptions(false, false, /*confirm_on_close=*/false);
+    QVERIFY(ChooseInTray(root, "&Send"));
+    QVERIFY(PumpUntil([&] { return Visible(prompt); }, WAIT_BOUND));
+    QVERIFY(ChooseInTray(root, "E&xit"));
+    QCOMPARE(b.fe.quits, 1);
+}
+
+// While a modal window is open, Send, Receive, Options and Debug window show the
+// main window, below it, and do nothing else.
+void QmlShellMenuTests::trayEntryUnderAModalWindow()
+{
+    qml_test::Watchdog watchdog("trayEntryUnderAModalWindow");
+    Bench b;
+    QVERIFY2(b.start(/*native=*/false), "the root did not load");
+    QVERIFY(b.sync());
+    QObject* const root = b.fe.rootObject();
+    b.shell().notifyCoreMessage(QStringLiteral("caption"), QStringLiteral("message"), /*modal=*/true);
+    QVERIFY(PumpUntil([] {
+        return QGuiApplication::modalWindow() && QGuiApplication::focusWindow() == QGuiApplication::modalWindow();
+    }, WAIT_BOUND));
+    const QPointer<QWindow> modal = QGuiApplication::modalWindow();
+    for (const char* text : {"&Send", "&Receive", "&Options...", "&Debug window"}) {
+        b.main()->hide();
+        QVERIFY2(ChooseInTray(root, text), text);
+        QVERIFY2(b.main()->isVisible(), text);
+        qml_test::PumpFor(50ms);
+        QVERIFY2(modal && QGuiApplication::focusWindow() == modal.data(), text);
+        QCOMPARE(b.page(), QStringLiteral("OverviewView.qml"));
+        QVERIFY2(!VisibleWindowWith("debugTabRow"), text);
+    }
+
+    // The control: Send opens its page once the modal window is closed.
+    QVERIFY(modal->close());
+    QVERIFY(PumpUntil([] { return !QGuiApplication::modalWindow(); }, WAIT_BOUND));
+    QVERIFY(ChooseInTray(root, "&Send"));
+    QCOMPARE(b.page(), QStringLiteral("SendView.qml"));
 }

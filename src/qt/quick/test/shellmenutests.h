@@ -27,6 +27,9 @@ private Q_SLOTS:
     void altTwoAsksWhenOutOfSync();
     void exitAsksOnce();
     void noShortcutUnderAModalWindow();
+    void trayEntriesShowTheWindowFirst();
+    void trayEntryUnderAPrompt();
+    void trayEntryUnderAModalWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SHELLMENUTESTS_H

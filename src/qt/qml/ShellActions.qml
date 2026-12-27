@@ -1,9 +1,9 @@
 /*
-    What the main window's menu (AppMenu.qml) and the menu bar of macOS
-    (WindowManager.qml) offer, defined once: the text, the state and the handler
-    of each entry. The lock button's menu, SecurityActionsMenu.qml, has its own.
-    The texts are BitcoinGUI's, so the existing translations apply; the "&"
-    marks the mnemonic.
+    What the main window's menu (AppMenu.qml), the menu bar of macOS and the
+    tray's menu (both in WindowManager.qml) offer, defined once: the text, the
+    state and the handler of each entry. The lock button's menu,
+    SecurityActionsMenu.qml, has its own. The texts are BitcoinGUI's, so the
+    existing translations apply; the "&" marks the mnemonic.
 
     No action has a shortcut: the main window defines each key once, because Qt
     runs neither of two shortcuts with the same key.
@@ -15,8 +15,8 @@ import Gridcoin.Qml
 QtObject {
     id: shellActions
 
-    // For the root, which has the windows these three need.
-    signal optionsRequested()
+    // For the root, which has the windows these need.
+    signal pageRequested(string path)
     signal debugWindowRequested()
     signal aboutRequested()
 
@@ -37,6 +37,18 @@ QtObject {
     readonly property Action exit: Action {
         text: qsTranslate("BitcoinGUI", "E&xit")
         onTriggered: Shell.requestExit()
+    }
+
+    // In the tray's menu only: the window has its tab menu for these pages.
+    readonly property Action send: Action {
+        text: qsTranslate("BitcoinGUI", "&Send")
+        enabled: shellActions.mainWindowReady
+        onTriggered: shellActions.pageRequested("SendView.qml")
+    }
+    readonly property Action receive: Action {
+        text: qsTranslate("BitcoinGUI", "&Receive")
+        enabled: shellActions.mainWindowReady
+        onTriggered: shellActions.pageRequested("ReceiveView.qml")
     }
 
     // Encrypt while unencrypted, Change Passphrase once encrypted, Unlock while
@@ -66,7 +78,7 @@ QtObject {
     readonly property Action options: Action {
         text: qsTranslate("BitcoinGUI", "&Options...")
         enabled: shellActions.mainWindowReady
-        onTriggered: shellActions.optionsRequested()
+        onTriggered: shellActions.pageRequested("SettingsView.qml")
     }
     readonly property Action openConfigFile: Action {
         text: qsTranslate("BitcoinGUI", "Open config &file...")
