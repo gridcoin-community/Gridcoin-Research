@@ -15,6 +15,10 @@ ApplicationWindow {
     title: qsTr("Gridcoin Wallet") + (ClientStatus.isTestNet ? " " + qsTranslate("BitcoinGUI", "[testnet]") : "")
     opacity: 1
 
+    // Both set by the root, which makes the window.
+    property ShellActions shellActions: null
+    property bool nativeMenuBar: false
+
     // Shell.requestClose() minimizes the window or hides it to the tray (and
     // refuses the close) or quits the application. It also refuses the close
     // while it asks whether to exit, and while the quit is held for a
@@ -100,6 +104,20 @@ ApplicationWindow {
         return opened
     }
 
+    // Whether a modal dialog is open inside the window: a wallet prompt, the
+    // unlock dialog or one of the view on show. A menu is not modal.
+    function promptOpen() {
+        if (unlockDialog.visible) return true
+        for (const item of [walletPrompts, loader.item]) {
+            if (item === null) continue
+            for (let i = 0; i < item.resources.length; ++i) {
+                const child = item.resources[i]
+                if (child.modal === true && child.visible) return true
+            }
+        }
+        return false
+    }
+
     // Shell.ipcGitCommitMismatch is set before this window is created, so the
     // banner reads the property, not the signal.
     BuildMismatchBanner {
@@ -115,6 +133,8 @@ ApplicationWindow {
         id: menu
         objectName: "tabMenu"
         width: 90
+        shellActions: window.shellActions
+        appMenuShown: !window.nativeMenuBar
         onMenuButtonClicked: (path) => window.navigate(path)
         anchors{
             top: buildBanner.bottom

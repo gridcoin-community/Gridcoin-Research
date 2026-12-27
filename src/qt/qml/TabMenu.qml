@@ -10,6 +10,10 @@ import Gridcoin.Qml
 Rectangle {
     id: backgroundRect
     property int buttonHeight: 50
+    // The entries of the menu, and whether there is a button for it: macOS has
+    // its menu bar instead.
+    property ShellActions shellActions: null
+    property bool appMenuShown: true
     signal menuButtonClicked(identification: string)
 
     // Selects the entry whose path is `path` and switches to its view, as a
@@ -51,6 +55,16 @@ Rectangle {
         id: securityMenu
         parent: lockButton
         y: lockButton.height
+    }
+
+    AppMenu {
+        id: appMenu
+        parent: appMenuButton
+        y: appMenuButton.height
+        // A press on the button is left to the button, which then closes the
+        // menu instead of opening it again.
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        shellActions: backgroundRect.shellActions
     }
 
     ListModel {
@@ -131,14 +145,81 @@ Rectangle {
                 bottom: parent.bottom
             }
         }
+        AbstractButton {
+            id: appMenuButton
+            objectName: "menuButton"
+            visible: backgroundRect.appMenuShown
+            width: 26
+            height: 30
+            // A click leaves the focus where it is, so that it is back there
+            // when the menu closes.
+            focusPolicy: Qt.TabFocus
+            hoverEnabled: true
+            Accessible.name: appMenuToolTip.text
+            anchors {
+                left: parent.left
+                leftMargin: 4
+                verticalCenter: parent.verticalCenter
+            }
+            onClicked: {
+                if (appMenu.visible) {
+                    appMenu.close()
+                } else {
+                    appMenu.open()
+                }
+            }
+            background: Rectangle {
+                radius: 4
+                color: "transparent"
+                border {
+                    width: appMenuButton.visualFocus ? 1 : 0
+                    color: MMPTheme.cWhite
+                }
+            }
+            contentItem: Item {
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 4
+                    Repeater {
+                        model: 3
+                        Rectangle {
+                            width: 16
+                            height: 2
+                            color: appMenuButton.hovered || appMenu.visible
+                                   ? MMPTheme.themeSelect(MMPTheme.cWhite, MMPTheme.cHavelockBlue)
+                                   : MMPTheme.translucent(MMPTheme.cWhite, 0.7)
+                        }
+                    }
+                }
+            }
+            // Below the button: over it, it would take the click.
+            ToolTip {
+                id: appMenuToolTip
+                objectName: "menuButtonToolTip"
+                y: appMenuButton.height + 4
+                delay: 500
+                visible: appMenuButton.hovered && !appMenu.visible
+                text: qsTranslate("BitcoinGUI", "Open menu.")
+            }
+        }
         Image {
-            //id: gridcoinLogo
             source: "qrc:/icons/logos/ic_logo_app_gradient_white.svg"
-            anchors.centerIn: parent
-            width: parent.width - 20
+            anchors {
+                left: appMenuButton.visible ? appMenuButton.right : parent.left
+                leftMargin: appMenuButton.visible ? 4 : 10
+                right: parent.right
+                rightMargin: 10
+                verticalCenter: parent.verticalCenter
+            }
             height: parent.height - 20
             sourceSize: Qt.size(width, height)
             fillMode: Image.PreserveAspectFit
+            MouseArea {
+                objectName: "gridcoinLogo"
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Shell.openLink(Shell.Website)
+            }
         }
     }
     Column {
@@ -217,5 +298,11 @@ Rectangle {
             bottomMargin: 10
         }
 
+        MouseArea {
+            objectName: "boincLogo"
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: Shell.openLink(Shell.Boinc)
+        }
     }
 }

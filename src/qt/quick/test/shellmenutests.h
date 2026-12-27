@@ -18,6 +18,10 @@ private Q_SLOTS:
     void cleanup();
     void linksOpenTheirPages();
     void nativeBarHasEveryEntry();
+    void nativeBarWaitsForAPrompt();
+    void menuButtonOpensTheMenu();
+    void everyEntryHasItsEffect();
+    void entriesFollowTheWallet();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SHELLMENUTESTS_H

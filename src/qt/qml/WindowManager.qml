@@ -240,11 +240,12 @@ Item {
 
     // For an entry that shows something in the main window or above it: the menu
     // bar is there while the window is hidden or minimized. False when there is
-    // no window to use.
+    // no window to use, or while a prompt is open in it: the page behind the
+    // prompt stays until the user has answered.
     function bringMainWindowBack() {
         if (Shell.quitRequested || mainWindow === null) return false
         if (!mainWindow.visible || mainWindow.visibility === Window.Minimized) showMainWindow()
-        return true
+        return !mainWindow.promptOpen()
     }
 
     function showSplashScreen() {
@@ -288,7 +289,11 @@ Item {
     function createMainWindow() {
         if (!mainWindow) {
             var component = Qt.createComponent("MainWindow.qml")
-            mainWindow = component.createObject(root, { objectName: "mainWindow" })
+            mainWindow = component.createObject(root, {
+                objectName: "mainWindow",
+                shellActions: shellActions,
+                nativeMenuBar: Qt.binding(function() { return root.nativeMenuBar })
+            })
             Shell.prepareWindow(mainWindow)
         }
     }
