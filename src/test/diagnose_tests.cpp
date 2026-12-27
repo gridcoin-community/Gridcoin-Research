@@ -33,6 +33,132 @@ BOOST_AUTO_TEST_CASE(an_unresolvable_port_test_site_is_reported_not_thrown)
     BOOST_CHECK(check.getResultsTip().find("unable to be resolved") != std::string::npos);
 }
 
+namespace {
+
+//! Makes the wallet the researcher of one project for the life of the object.
+//! However the case ends, the destructor returns the researcher to non-cruncher
+//! mode, as other suites leave it, and puts back the diagnostics' mode flags,
+//! the time of the last best block and the settings. The beacon registry is
+//! empty on entry and on exit.
+//!
+//! The constructor empties that registry and changes nothing else, so a
+//! requirement that fails in a member function still reaches the destructor.
+struct ResearcherScope
+{
+    grc_test::StateGuard m_guard;
+    grc_test::RegistryResetFor<GRC::ContractType::BEACON> m_beacons;
+
+    const GRC::Cpid m_cpid{GRC::Cpid::Parse("00010203040506070809101112131415")};
+    const bool m_researcher_mode{DiagnoseLib::Diagnose::m_researcher_mode};
+    const bool m_has_eligible_projects{DiagnoseLib::Diagnose::m_hasEligibleProjects};
+    const bool m_has_pool_projects{DiagnoseLib::Diagnose::m_hasPoolProjects};
+    const bool m_noncruncher_mode{DiagnoseLib::Diagnose::m_configured_for_noncruncher_mode};
+    const int64_t m_time_best_received{g_nTimeBestReceived.load()};
+
+    //! Load one eligible project with this RAC, and set the mode the checks read.
+    void LoadProject(double rac)
+    {
+        // A check that fails then gives its own tip, not the one for a wallet
+        // that has not been in sync since it started.
+        g_nTimeBestReceived.store(GetAdjustedTime());
+
+        BOOST_REQUIRE(!gArgs.IsArgSet("-forcecpid"));
+        gArgs.ForceSetArg("-noncruncher", "0");
+
+        GRC::MiningProjectMap projects;
+        projects.Set(GRC::MiningProject("project", m_cpid, "gridcoin", "https://example.com/", rac));
+
+        {
+            LOCK(cs_main);
+            GRC::Researcher::Reload(projects);
+        }
+
+        DiagnoseLib::Diagnose::setResearcherModel();
+        BOOST_REQUIRE(DiagnoseLib::Diagnose::m_hasEligibleProjects);
+        BOOST_REQUIRE(DiagnoseLib::Diagnose::m_researcher_mode);
+    }
+
+    //! Register a beacon for the CPID and activate it, as a superblock does. One
+    //! that is only pending does not satisfy the check.
+    void ActivateBeacon()
+    {
+        const CPubKey public_key(ParseHex("111111111111111111111111111111111111111111111111111111111111111111"));
+        const int64_t now = GetAdjustedTime();
+
+        CMutableTransaction mtx;
+        mtx.nTime = now;
+        const CTransaction tx(mtx);
+        const GRC::Contract contract = GRC::MakeContract<GRC::BeaconPayload>(
+            GRC::ContractAction::ADD, m_cpid, public_key);
+
+        LOCK(cs_main);
+        GRC::BeaconRegistry& beacons = GRC::GetBeaconRegistry();
+        beacons.Add({contract, tx, nullptr});
+        beacons.ActivatePending({public_key.GetID()}, now, uint256(), -1);
+        BOOST_REQUIRE(beacons.ContainsActive(m_cpid));
+    }
+
+    ~ResearcherScope()
+    {
+        gArgs.ForceSetArg("-noncruncher", "1");
+
+        {
+            LOCK(cs_main);
+            GRC::Researcher::Reload(GRC::MiningProjectMap());
+        }
+
+        DiagnoseLib::Diagnose::m_researcher_mode = m_researcher_mode;
+        DiagnoseLib::Diagnose::m_hasEligibleProjects = m_has_eligible_projects;
+        DiagnoseLib::Diagnose::m_hasPoolProjects = m_has_pool_projects;
+        DiagnoseLib::Diagnose::m_configured_for_noncruncher_mode = m_noncruncher_mode;
+        g_nTimeBestReceived.store(m_time_best_received);
+    }
+};
+
+} // anonymous namespace
+
+//! A new solo researcher: RAC, and no beacon yet. Only the RAC check passes, and
+//! the tip of the other one is about the beacon. The Diagnostics dialog finds a
+//! check's label by its test id, so the case checks the ids too.
+BOOST_AUTO_TEST_CASE(a_cpid_with_rac_and_no_beacon_passes_only_the_rac_check)
+{
+    ResearcherScope scope;
+    scope.LoadProject(1.0);
+    BOOST_REQUIRE(GRC::Researcher::Get()->HasRAC());
+
+    DiagnoseLib::VerifyCPIDHasRAC has_rac;
+    DiagnoseLib::VerifyCPIDIsActive is_active;
+    has_rac.runCheck();
+    is_active.runCheck();
+
+    BOOST_CHECK_EQUAL(has_rac.getTestName(), DiagnoseLib::Diagnose::VerifyCPIDHasRAC);
+    BOOST_CHECK_EQUAL(is_active.getTestName(), DiagnoseLib::Diagnose::VerifyCPIDIsActive);
+    BOOST_CHECK_EQUAL(has_rac.getResults(), DiagnoseLib::Diagnose::PASS);
+    BOOST_CHECK_EQUAL(is_active.getResults(), DiagnoseLib::Diagnose::FAIL);
+    BOOST_CHECK(is_active.getResultsTip().find("advertise and verify your beacon") != std::string::npos);
+}
+
+//! The reverse: an active beacon, and no RAC. Only the active check passes, and
+//! the tip of the other one is about completing work.
+BOOST_AUTO_TEST_CASE(a_cpid_with_a_beacon_and_no_rac_passes_only_the_active_check)
+{
+    ResearcherScope scope;
+    scope.ActivateBeacon();
+    scope.LoadProject(0.0);
+    BOOST_REQUIRE(!GRC::Researcher::Get()->HasRAC());
+
+    DiagnoseLib::VerifyCPIDHasRAC has_rac;
+    DiagnoseLib::VerifyCPIDIsActive is_active;
+    has_rac.runCheck();
+    is_active.runCheck();
+
+    BOOST_CHECK_EQUAL(has_rac.getTestName(), DiagnoseLib::Diagnose::VerifyCPIDHasRAC);
+    BOOST_CHECK_EQUAL(is_active.getTestName(), DiagnoseLib::Diagnose::VerifyCPIDIsActive);
+    BOOST_CHECK_EQUAL(is_active.getResults(), DiagnoseLib::Diagnose::PASS);
+    BOOST_CHECK_EQUAL(has_rac.getResults(), DiagnoseLib::Diagnose::FAIL);
+    BOOST_CHECK(has_rac.getResultsTip().find("completed workunits") != std::string::npos);
+}
+
 //! walletdiagnose and the Diagnostics dialog fill a check's text with its
 //! arguments through ArgSubstitute(), the way QString::arg() does: each
 //! argument replaces every occurrence of the lowest-numbered "%N" marker left.
