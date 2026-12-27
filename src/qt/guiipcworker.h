@@ -34,7 +34,9 @@ public:
     //! What a worker is for. Each role has a thread of its own, so the work of one never waits
     //! behind the work of another.
     enum class Role {
-        //! Work a modal dialog waits for, such as a file transfer or a passphrase check.
+        //! Work a modal dialog waits for, such as a file transfer or a passphrase check. A
+        //! passphrase check may be left running when the front end detaches; see
+        //! ModalWorkerDrainGuard.
         Modal,
         //! The coin list's wallet scan, which takes as long as the wallet is large, so a prompt
         //! must never wait behind it.
@@ -62,6 +64,14 @@ public:
     //! A job must not wait for a job posted after it: they run one at a time.
     std::future<void> Post(std::function<void()> job) LOCKS_EXCLUDED(m_mutex);
 
+    //! Wait until every job posted so far has ended and been destroyed. Returns at once, and starts
+    //! no thread, when no job was ever posted or the worker is being destroyed. It says so in the
+    //! log when it finds a job queued or running. Not to be called from a job.
+    void Drain() LOCKS_EXCLUDED(m_mutex);
+
+    //! Whether the worker has started its thread.
+    bool Started() LOCKS_EXCLUDED(m_mutex);
+
 private:
     struct Job
     {
@@ -78,8 +88,31 @@ private:
     std::condition_variable m_cv;
     std::deque<Job> m_jobs GUARDED_BY(m_mutex){};
     bool m_stop GUARDED_BY(m_mutex){false};
+    //! A job has been taken from the queue and has not ended yet.
+    bool m_busy GUARDED_BY(m_mutex){false};
     //! Started by the first Post().
     std::thread m_thread GUARDED_BY(m_mutex){};
+};
+
+//! Drains a worker when its scope ends, by a return or by an exception, if it was armed.
+//!
+//! For StartGridcoinQt in the monolithic build. A front end may detach while a passphrase check it
+//! started still runs on the modal worker, on the wallet that Shutdown() is about to destroy. The
+//! split build must not arm it: there a cancel does not reach a blocked call, and the connection,
+//! whose loss ends one, is dropped later.
+class ModalWorkerDrainGuard
+{
+public:
+    //! \p worker may be null, and is then not drained.
+    ModalWorkerDrainGuard(GuiIpcWorker* worker, bool armed) : m_worker(armed ? worker : nullptr) {}
+    //! Nothing escapes it.
+    ~ModalWorkerDrainGuard();
+
+    ModalWorkerDrainGuard(const ModalWorkerDrainGuard&) = delete;
+    ModalWorkerDrainGuard& operator=(const ModalWorkerDrainGuard&) = delete;
+
+private:
+    GuiIpcWorker* const m_worker;
 };
 
 #endif // GRIDCOIN_QT_GUIIPCWORKER_H
