@@ -369,9 +369,11 @@ bool GRC::MaintainBackups(fs::path wallet_backup_path, std::vector<std::string> 
 
     const int64_t retention_cutoff_time = GetTimeSeconds() - int64_t{retention_by_days} * 86400;
 
-    // The wallet in use is never pruned, also when -backupdir is the data directory and the
-    // wallet file has a backup's name.
-    const fs::path wallet_in_use = GetDataDir() / gArgs.GetArg("-wallet", "wallet.dat");
+    // The wallet, the config file and the settings file in use are never pruned, also when they
+    // are in the backup directory and have a backup's name.
+    std::vector<fs::path> files_in_use{GetDataDir() / gArgs.GetArg("-wallet", "wallet.dat"), GetConfigFile()};
+    fs::path settings_file;
+    if (gArgs.GetSettingsPath(&settings_file)) files_in_use.push_back(settings_file);
 
     // Prune each file type on its own: keep the newest backups, by the time in the name, and
     // delete those beyond the retention rules.
@@ -392,7 +394,10 @@ bool GRC::MaintainBackups(fs::path wallet_backup_path, std::vector<std::string> 
                     AutomaticBackupName(dir_entry.path().filename().string(), file_type);
                 if (!backup || backup->m_has_suffix) continue;
 
-                if (fs::equivalent(dir_entry.path(), wallet_in_use, ec)) continue;
+                const bool in_use = std::any_of(files_in_use.begin(), files_in_use.end(), [&](const fs::path& file) {
+                    return fs::equivalent(dir_entry.path(), file, ec);
+                });
+                if (in_use) continue;
 
                 backups.emplace_back(backup->m_time, dir_entry.path());
             }
