@@ -3456,15 +3456,17 @@ UniValue backupwallet(const UniValue& params)
 
 static const RPCHelpMan maintainbackups_help{
     "maintainbackups",
-    "Maintain backup file retention by pruning old wallet backup files.\n"
+    "Prune old backups of wallet.dat, gridcoinresearch.conf and gridcoinsettings.json in the "
+    "backup directory. The limits apply to each of the three separately, and only files with "
+    "the names the core gives its backups are deleted.\n"
     "\n"
     "To run this command, -maintainbackupretention must be set as an argument "
     "during Gridcoin startup or given in the config file with "
     "maintainbackupretention=1.\n"
     "\n"
     "If arguments are omitted, the values from walletbackupretainnumfiles and "
-    "walletbackupretainnumdays in the config file are used (defaulting to 365 "
-    "each). Both arguments must be supplied together or both omitted.\n"
+    "walletbackupretainnumdays in the config file are used (365 each if neither "
+    "is set, 0 for the other if only one is). Both arguments must be supplied together or both omitted.\n"
     "\n"
     "WARNING: retention will not allow both values to be set lower than 7 - "
     "values below 7 are clamped to 7 to prevent unintended data loss. The "
@@ -3522,6 +3524,7 @@ UniValue maintainbackups(const UniValue& params)
 
     backup_file_type.push_back("wallet.dat");
     backup_file_type.push_back("gridcoinresearch.conf");
+    backup_file_type.push_back("gridcoinsettings.json");
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 

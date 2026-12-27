@@ -12,9 +12,12 @@
 #include "util/time.h"
 #include <algorithm>
 #include <atomic>
+#include <functional>
+#include <limits>
 #include <optional>
 
 #include <string>
+#include <utility>
 
 using namespace GRC;
 
@@ -261,163 +264,20 @@ bool GRC::BackupWallet(const CWallet& wallet, const std::string& strDest, Backup
     return false;
 }
 
-bool GRC::MaintainBackups(fs::path wallet_backup_path, std::vector<std::string> backup_file_type,
-                   unsigned int retention_by_num, unsigned int retention_by_days, std::vector<std::string>& files_removed)
-{
-    // Backup file retention maintainer. Adapted from the scraper/main log archiver core.
-    // This is count three for this type code:
-    // TODO: Probably a good idea to encapsulate it into its own function that can be
-    //used by backups and both loggers.
-
-    bool maintain_backup_retention = gArgs.GetBoolArg("-maintainbackupretention", false);
-
-    // Nothing to do if maintain_backup_retention is not set, which is the default to be
-    // safe (i.e. retain backups indefinitely is the default behavior).
-    if (!maintain_backup_retention) return true;
-
-    // Zeroes for both incoming retention arguments mean that the config file settings should be used.
-      if (!retention_by_num && !retention_by_days)
-    {
-        // If either argument is set, then assign the one that is set.
-        if (gArgs.IsArgSet("-walletbackupretainnumfiles") || gArgs.IsArgSet("-walletbackupretainnumdays"))
-        {
-            // Default to zero for the unset argument, which means unset here. Also, clamp
-            // to zero for nonsensical negative values. That kind of stupidity will be
-            // caught and dealt with below.
-            retention_by_num = (unsigned int) std::max((int64_t) 0, gArgs.GetArg("-walletbackupretainnumfiles", 0));
-            retention_by_days = (unsigned int) std::max((int64_t) 0, gArgs.GetArg("-walletbackupretainnumdays", 0));
-        }
-        else
-        {
-            // Default to 365 for each. (A very conservative setting.)
-            retention_by_num = (unsigned int) gArgs.GetArg("-walletbackupretainnumfiles", 365);
-            retention_by_days = (unsigned int) gArgs.GetArg("-walletbackupretainnumdays", 365);
-        }
-     }
-
-     // This is a conditional clamp that checks for nonsensical values to protect people.
-     // If -maintainbackupretention is set, but the other two are not, they both will default to
-     // 365, which will pass this check. What this does is detect a scenario where both are
-     // set to something less than 7, which is probably not a good idea. One of them can be set
-     // to less than seven, or even not set (which is the same as zero), as long as the other
-     // set to 7 or more. If both are set to less than seven, then they both will be clamped
-     // to 7. Remember the retention will follow whichever results in more files being
-     // retained, so the "and" condition is sufficient here.
-     if (retention_by_num < 7 && retention_by_days < 7)
-     {
-         LogPrintf("ERROR: MaintainBackups: Nonsensical values specified for backup retention. "
-                   "Clamping both number of files and number of days to 7. Retention will follow "
-                   "whichever results in the most retention to be safe.");
-
-         retention_by_num = 7;
-         retention_by_days = 7;
-     }
-
-    LogPrintf ("INFO: MaintainBackups: number of files to retain %i, number of days to retain %i. "
-               "The retention will follow whichever results in the greater number of files "
-               "retained.", retention_by_num, retention_by_days);
-
-    int64_t retention_cutoff_time = GetTimeSeconds() - retention_by_days * 86400;
-
-    // Iterate through the log archive directory and delete the oldest files beyond the retention rules.
-    // The names are in format <file type>-YYYY-MM-DDTHH-MM-SS for the backup entries, so iterate
-    // through each file type and then filter by the sort order. The greater than sort in the set
-    // will then return descending order by datetime.
-
-    try {
-        for (const auto& file_type : backup_file_type)
-        {
-            std::set<fs::directory_entry, std::greater <fs::directory_entry>> sorted_dir_entries;
-
-            for (fs::directory_entry& dir_entry : fs::directory_iterator(wallet_backup_path))
-            {
-                std::string filename = dir_entry.path().filename().string();
-                size_t found_pos = filename.find(file_type);
-
-                if (found_pos != std::string::npos) sorted_dir_entries.insert(dir_entry);
-            }
-
-            // Now iterate through set of filtered filenames. Delete all files that do not meet
-            // retention rules.
-            unsigned int i = 0;
-            for (auto const& iter : sorted_dir_entries)
-            {
-                std::string filename = iter.path().filename().string();
-
-                int64_t embedded_file_time = 0;
-
-                size_t found_pos = filename.find("-");
-
-                // If there is a dash in the filename to indicate the presence of a datetime,
-                // and the substring after the dash has positive length, then attempt to parse
-                // into a posix datetime;
-                if (found_pos != std::string::npos && filename.size() - (found_pos + 1) > 0)
-                {
-                    std::string datetime = filename.substr(found_pos + 1, filename.size() - (found_pos + 1));
-
-                    embedded_file_time = ParseISO8601DateTime(datetime);
-
-                    // If ParseISO8601DateTime can't parse the embedded datetime string, it will return 0.
-                    if (!embedded_file_time)
-                    {
-                        LogPrintf("WARN: MaintainBackups: Unable to parse date-time in backup filename."
-                                  "Ignoring time retention for this file.");
-                    }
-                }
-
-                // This is a little tricky. If retention_by_days is set (i.e. greater than zero), then if the datetime is parseable
-                // from the filename, then delete the file if both the datetime is earlier than the retention cutoff time AND
-                // the number of the file is greater than the maximum number to retain. There might be a more compressed way to
-                // write this, but it would probably be inscrutable, so it is expressed in a way that promotes understanding.
-                bool remove_file = false;
-
-                if (retention_by_days > 0)
-                {
-                    if (i >= retention_by_num && (!embedded_file_time || (embedded_file_time < retention_cutoff_time)))
-                    {
-                        remove_file = true;
-                    }
-
-                }
-                // If retention_by_days is zero, then it is not set, and just remove files based on the number to retain rule.
-                else
-                {
-                    if (i >= retention_by_num)
-                    {
-                        remove_file = true;
-                    }
-                }
-
-                // Remove the file and push the filename back to the passed by reference vector parameter for info.
-                if (remove_file)
-                {
-                    fs::remove(iter.path());
-
-                    files_removed.push_back(iter.path().filename().string());
-
-                    LogPrintf("INFO: MaintainBackups: Removed old backup file %s.", iter.path().filename().string());
-                }
-
-                ++i;
-            } // end of SortedDirEntries for loop.
-        } // end of backup_file_type for loop.
-    }
-    catch (const fs::filesystem_error &e)
-    {
-        LogPrintf("ERROR: MaintainBackups: Error managing backup file retention: %s", e.what());
-
-        return false;
-    }
-
-    return true;
-}
-
 namespace {
-//! The time, in seconds since the epoch, that the name of an automatic wallet backup gives
-//! (see ListAutomaticWalletBackupsBefore), or nullopt when \p name is not such a name.
-std::optional<int64_t> AutomaticWalletBackupTime(const std::string& name)
+//! What the name of a backup says (see AutomaticBackupName).
+struct BackupName
 {
-    static const std::string prefix{"wallet.dat-"};
+    int64_t m_time;    //!< In seconds since the epoch.
+    bool m_has_suffix; //!< Whether a suffix follows the time.
+};
+
+//! Reads \p name as the name GetBackupFilename(\p file_type) gives, or gave in an older
+//! release: the file type, YYYY-MM-DDTHH-MM-SS, then a Z, then a suffix that begins with '-',
+//! the last two each optional. Returns nullopt when \p name is not such a name.
+std::optional<BackupName> AutomaticBackupName(const std::string& name, const std::string& file_type)
+{
+    const std::string prefix = file_type + "-";
     // YYYY-MM-DDTHH-MM-SS, with 'd' for a digit.
     static const std::string shape{"dddd-dd-ddTdd-dd-dd"};
 
@@ -449,9 +309,121 @@ std::optional<int64_t> AutomaticWalletBackupTime(const std::string& name)
     const int64_t time = ParseISO8601DateTime(stamp + "Z");
     if (time <= 0) return std::nullopt;
 
-    return time;
+    return BackupName{time, rest < name.size()};
 }
 } // anonymous namespace
+
+bool GRC::MaintainBackups(fs::path wallet_backup_path, std::vector<std::string> backup_file_type,
+                   unsigned int retention_by_num, unsigned int retention_by_days, std::vector<std::string>& files_removed)
+{
+    // Backup file retention maintainer. Adapted from the scraper/main log archiver core.
+    // This is count three for this type code:
+    // TODO: Probably a good idea to encapsulate it into its own function that can be
+    //used by backups and both loggers.
+
+    bool maintain_backup_retention = gArgs.GetBoolArg("-maintainbackupretention", false);
+
+    // Nothing to do if maintain_backup_retention is not set, which is the default to be
+    // safe (i.e. retain backups indefinitely is the default behavior).
+    if (!maintain_backup_retention) return true;
+
+    // Zeroes for both incoming retention arguments mean that the config file settings should be used.
+      if (!retention_by_num && !retention_by_days)
+    {
+        // If neither argument is set, default to 365 for each. (A very conservative setting.)
+        // If only one is set, default to zero for the other, which means unset here. Nonsensical
+        // negative values become zero, which is dealt with below, and a value above 32 bits
+        // becomes the largest that fits.
+        const bool any_set = gArgs.IsArgSet("-walletbackupretainnumfiles") ||
+            gArgs.IsArgSet("-walletbackupretainnumdays");
+        const auto configured_limit = [any_set](const std::string& arg) {
+            const int64_t largest = std::numeric_limits<unsigned int>::max();
+            return static_cast<unsigned int>(std::clamp<int64_t>(gArgs.GetArg(arg, any_set ? 0 : 365), 0, largest));
+        };
+
+        retention_by_num = configured_limit("-walletbackupretainnumfiles");
+        retention_by_days = configured_limit("-walletbackupretainnumdays");
+     }
+
+     // This is a conditional clamp that checks for nonsensical values to protect people.
+     // If -maintainbackupretention is set, but the other two are not, they both will default to
+     // 365, which will pass this check. What this does is detect a scenario where both are
+     // set to something less than 7, which is probably not a good idea. One of them can be set
+     // to less than seven, or even not set (which is the same as zero), as long as the other
+     // set to 7 or more. If both are set to less than seven, then they both will be clamped
+     // to 7. Remember the retention will follow whichever results in more files being
+     // retained, so the "and" condition is sufficient here.
+     if (retention_by_num < 7 && retention_by_days < 7)
+     {
+         LogPrintf("ERROR: MaintainBackups: Nonsensical values specified for backup retention. "
+                   "Clamping both number of files and number of days to 7. Retention will follow "
+                   "whichever results in the most retention to be safe.");
+
+         retention_by_num = 7;
+         retention_by_days = 7;
+     }
+
+    LogPrintf ("INFO: MaintainBackups: number of files to retain %i, number of days to retain %i. "
+               "The retention will follow whichever results in the greater number of files "
+               "retained.", retention_by_num, retention_by_days);
+
+    const int64_t retention_cutoff_time = GetTimeSeconds() - int64_t{retention_by_days} * 86400;
+
+    // The wallet in use is never pruned, also when -backupdir is the data directory and the
+    // wallet file has a backup's name.
+    const fs::path wallet_in_use = GetDataDir() / gArgs.GetArg("-wallet", "wallet.dat");
+
+    // Prune each file type on its own: keep the newest backups, by the time in the name, and
+    // delete those beyond the retention rules.
+    try {
+        for (const auto& file_type : backup_file_type)
+        {
+            std::vector<std::pair<int64_t, fs::path>> backups;
+
+            for (const fs::directory_entry& dir_entry : fs::directory_iterator(wallet_backup_path))
+            {
+                // symlink_status() does not follow a link, so a link is never a regular file here.
+                boost::system::error_code ec;
+                if (!fs::is_regular_file(dir_entry.symlink_status(ec))) continue;
+
+                // Only a name that the core gives a backup makes a file one. Any other file,
+                // such as a copy made by hand, is the user's.
+                const std::optional<BackupName> backup =
+                    AutomaticBackupName(dir_entry.path().filename().string(), file_type);
+                if (!backup || backup->m_has_suffix) continue;
+
+                if (fs::equivalent(dir_entry.path(), wallet_in_use, ec)) continue;
+
+                backups.emplace_back(backup->m_time, dir_entry.path());
+            }
+
+            std::sort(backups.begin(), backups.end(), std::greater<>());
+
+            for (size_t i = retention_by_num; i < backups.size(); ++i)
+            {
+                const auto& [time, path] = backups[i];
+
+                // A backup beyond the number to keep is still kept while it is new enough. If
+                // retention_by_days is zero, only the number of files decides.
+                if (retention_by_days > 0 && time >= retention_cutoff_time) continue;
+
+                fs::remove(path);
+
+                files_removed.push_back(path.filename().string());
+
+                LogPrintf("INFO: MaintainBackups: Removed old backup file %s.", path.filename().string());
+            }
+        }
+    }
+    catch (const fs::filesystem_error &e)
+    {
+        LogPrintf("ERROR: MaintainBackups: Error managing backup file retention: %s", e.what());
+
+        return false;
+    }
+
+    return true;
+}
 
 std::vector<fs::path> GRC::ListAutomaticWalletBackupsBefore(const fs::path& backup_dir, int64_t encrypted_at)
 {
@@ -476,8 +448,9 @@ std::vector<fs::path> GRC::ListAutomaticWalletBackupsBefore(const fs::path& back
             boost::system::error_code entry_ec;
             if (!fs::is_regular_file(entry.symlink_status(entry_ec))) continue;
 
-            const std::optional<int64_t> time = AutomaticWalletBackupTime(entry.path().filename().string());
-            if (time && *time < encrypted_at) found.push_back(entry.path());
+            const std::optional<BackupName> backup =
+                AutomaticBackupName(entry.path().filename().string(), "wallet.dat");
+            if (backup && backup->m_time < encrypted_at) found.push_back(entry.path());
         }
     } catch (const fs::filesystem_error& e) {
         // What was listed before the error is kept.
