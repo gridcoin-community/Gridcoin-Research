@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 
+class AppNapControl;
 class Notifier;
 class QQmlEngine;
 class QWindow;
@@ -150,6 +151,7 @@ private:
     std::unique_ptr<QQmlEngine> m_engine;
     std::unique_ptr<QObject> m_root;
     std::unique_ptr<QmlCoreBridge> m_bridge;
+    std::unique_ptr<AppNapControl> m_app_nap;   // from construct() to destroyMain()
     bool m_constructed{false};                  // set by construct(), never cleared
     ClientModel* m_client{nullptr};
     WalletModel* m_wallet{nullptr};

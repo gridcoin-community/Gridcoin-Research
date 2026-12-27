@@ -8,6 +8,7 @@
 #include <qt/guilog.h>
 #include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
+#include <qt/quick/appnap.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/notifier.h>
 #include <qt/quick/qmlengine.h>
@@ -134,6 +135,7 @@ QObject* QmlFrontEnd::construct()
                                   "(debug.log, or debug_gui.log under -multiprocess)");
     }
     m_bridge = std::make_unique<QmlCoreBridge>(m_provider->shell(), &m_provider->notifier());
+    m_app_nap = std::make_unique<AppNapControl>(m_provider->clientStatus(), MakeAppNapSwitch());
     return m_bridge.get();
 }
 
@@ -144,6 +146,7 @@ void QmlFrontEnd::destroyMain()
     // is ready, an early throw).
     m_runner->close();
     m_runner->bumpGeneration();
+    m_app_nap.reset();
     m_bridge.reset();
     m_root.reset();
     m_engine.reset();

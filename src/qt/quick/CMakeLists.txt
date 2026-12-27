@@ -40,6 +40,8 @@ qt_add_qml_module(gridcoinqml
         aboutinfo.h
         notifier.cpp
         notifier.h
+        appnap.cpp
+        appnap.h
         clipboard.cpp
         clipboard.h
         walletpromptlatch.h

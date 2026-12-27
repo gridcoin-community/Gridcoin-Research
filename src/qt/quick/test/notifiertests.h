@@ -22,6 +22,7 @@ private Q_SLOTS:
     void onlyTheTitleWhileMasked();
     void silentWhenAsked();
     void silentAfterDetach();
+    void appNapFollowsStatus();
     void rootShowsNotices();
 };
 

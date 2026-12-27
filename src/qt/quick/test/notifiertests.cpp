@@ -12,12 +12,15 @@
 #include <interfaces/wallet_tx_record.h>
 #include <logging.h>
 #include <qt/bitcoinunits.h>
+#include <qt/quick/appnap.h>
+#include <qt/quick/clientstatus.h>
 #include <qt/quick/notifier.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/transactiontablemodel.h>
+#include <util/time.h>
 
 #include <QApplication>
 #include <QMessageBox>
@@ -32,6 +35,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <list>
 #include <mutex>
@@ -42,8 +46,8 @@
 //!
 //! \file notifiertests.cpp
 //! \brief The desktop notices: the route each one takes, the transaction
-//! notices, and the root's part, driven through the real QmlFrontEnd with a
-//! recording service in place of the system's.
+//! notices, macOS's App Nap rule, and the root's part, driven through the real
+//! QmlFrontEnd with a recording service in place of the system's.
 //!
 
 namespace {
@@ -453,6 +457,43 @@ void QmlNotifierTests::silentAfterDetach()
     fe.detachModels();
     emit harness.wallet_model.walletEventsDrained(events);
     QCOMPARE(static_cast<int>(recorder.m_notices.size()), 1);
+}
+
+void QmlNotifierTests::appNapFollowsStatus()
+{
+    QVERIFY(!AppNapAllowed(true, true));
+    QVERIFY(!AppNapAllowed(true, false));
+    QVERIFY(!AppNapAllowed(false, false));
+    QVERIFY(AppNapAllowed(false, true));
+
+    qml_test::ModelHarness harness;
+    QmlCallRunner runner(QmlCallRunner::DisconnectPolicy{[](const std::string&) { return false; },
+                                                         [](const std::string&) {}, [](std::exception_ptr) {}});
+    ClientStatus status(1);
+    std::vector<bool> calls;
+    AppNapControl control(status, [&calls](bool allow) { calls.push_back(allow); });
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        status.detach();
+    });
+    QCOMPARE(calls, std::vector<bool>({false}));
+
+    harness.node.m_node_count = 3;
+    harness.pushTip(100, GetAdjustedTime());
+    status.attach(harness.client, runner);
+    emit harness.client.numConnectionsChanged(3);
+    emit harness.client.numBlocksChanged(100, 100);
+    QVERIFY2(qml_test::PumpUntil([&] { return calls == std::vector<bool>({false, true}); }, 2s),
+             "in sync and not staking did not allow App Nap");
+
+    emit harness.client.minerStatusChanged(true, 1.0, 1.0, 1.0);
+    QCOMPARE(calls, std::vector<bool>({false, true, false}));
+    emit harness.client.minerStatusChanged(false, 1.0, 1.0, 1.0);
+    QCOMPARE(calls, std::vector<bool>({false, true, false, true}));
+    // Behind its peers again.
+    emit harness.client.numBlocksChanged(100, 200);
+    QVERIFY2(qml_test::PumpUntil([&] { return calls == std::vector<bool>({false, true, false, true, false}); }, 2s),
+             "falling out of sync did not stop App Nap");
 }
 
 void QmlNotifierTests::rootShowsNotices()
