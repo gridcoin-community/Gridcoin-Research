@@ -24,6 +24,12 @@ Item {
     // showNextCoreMessage() destroys it.
     property var coreMessageWindow: null
 
+    // The notice of a new version, or null.
+    property var updateWindow: null
+    // How long the notice waits before it is shown, as in the Widgets front
+    // end, so the main window does not open over it.
+    property int updateNoticeDelay: 5000
+
     // The stored theme. The root loads before the models attach, so this
     // first shows the default and then follows Settings.appliedTheme, at
     // attach and at each Apply that changes the stored theme.
@@ -62,6 +68,7 @@ Item {
             if (mainWindow) mainWindow.hide()
             if (aboutWindow) aboutWindow.hide()
             if (coreMessageWindow) coreMessageWindow.hide()
+            if (updateWindow) updateWindow.hide()
             if (splashWindow) splashWindow.hide()
             if (onboardingWindow) onboardingWindow.hide()
         }
@@ -75,6 +82,17 @@ Item {
             coreMessages = coreMessages.concat([{ caption: caption, message: message, modal: modal }])
             Qt.callLater(showNextCoreMessage)
         }
+        function onUpdateAvailable(caption, version, updateVersion, message) {
+            updateTimer.notice = { title: caption, version: version, upgradeType: updateVersion, details: message }
+            updateTimer.restart()
+        }
+    }
+
+    Timer {
+        id: updateTimer
+        property var notice: null
+        interval: root.updateNoticeDelay
+        onTriggered: showUpdateWindow(notice)
     }
 
     // The tray icon shows the notices the system has no service for.
@@ -230,6 +248,23 @@ Item {
         Notifier.notify(kind === "error" ? Notifier.Error
                         : kind === "warning" ? Notifier.Warning
                         : Notifier.Information, title, text)
+    }
+
+    // A newer notice replaces the one on screen. It stays below a core
+    // message, which may be modal and then has to be answered first.
+    function showUpdateWindow(notice) {
+        if (Shell.quitRequested) return
+        if (updateWindow) updateWindow.destroy()
+        const component = Qt.createComponent("VersionInfoWindow.qml")
+        updateWindow = component.createObject(root, notice)
+        updateWindow.show()
+        updateWindow.raise()
+        if (coreMessageWindow !== null && coreMessageWindow.visible) {
+            coreMessageWindow.raise()
+            coreMessageWindow.requestActivate()
+        } else {
+            updateWindow.requestActivate()
+        }
     }
 
     function showOnboardingWindow() {

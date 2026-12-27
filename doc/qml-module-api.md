@@ -340,7 +340,7 @@ signals and return, so the core thread is never held by QML.
 | Slot | Effect |
 |---|---|
 | `error(caption, message, modal)` | Modal: `Shell.coreMessage`. Not modal: an error notice through `Notifier`, which ends on `Shell.coreMessage` when neither the system nor the tray can show it. Every message is delivered queued; a modal one is also written to the GUI log and stderr when it is posted. |
-| `update(caption, version, updateVersion, message)` | `Shell.updateAvailable`. |
+| `update(caption, version, updateVersion, message)` | `Shell.updateAvailable`. The root shows it in a window five seconds later; a later one replaces it, and none is shown after a quit. |
 | `handleURI(uri)` | Stores the URI as `pendingUri` and emits `pendingUriChanged`. |
 
 `pendingUri` keeps the URI until the send screen's adapter claims it with `takePendingUri()`.

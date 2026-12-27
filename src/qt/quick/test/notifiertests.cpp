@@ -23,7 +23,10 @@
 #include <util/time.h>
 
 #include <QApplication>
+#include <QGuiApplication>
 #include <QMessageBox>
+#include <QMetaObject>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QQmlExpression>
@@ -545,4 +548,100 @@ void QmlNotifierTests::rootShowsNotices()
     QVERIFY(caption);
     QCOMPARE(caption->property("text").toString(), QStringLiteral("<b>t</b>"));
     QCOMPARE(caption->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+}
+
+void QmlNotifierTests::updateNotice()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::ForwardingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    QObject* bridge = fe.construct();
+    QVERIFY2(fe.rootObject(), "the root did not load");
+    fe.showMain(false);
+    QCOMPARE(fe.rootObject()->property("updateNoticeDelay").toInt(), 5000);
+    fe.rootObject()->setProperty("updateNoticeDelay", 300);
+
+    const auto update = [&](const char* version) {
+        return QMetaObject::invokeMethod(bridge, "update", Qt::DirectConnection,
+                                         Q_ARG(QString, QStringLiteral("New Version Available")),
+                                         Q_ARG(QString, QString::fromLatin1(version)), Q_ARG(int, 2),
+                                         Q_ARG(QString, QStringLiteral("<b>details</b>")));
+    };
+    QVERIFY(update("v1"));
+    qml_test::PumpFor(50ms);
+    QVERIFY2(!RootWindow(fe, "updateWindow"), "the notice did not wait");
+    QVERIFY2(qml_test::PumpUntil([&] {
+                 QQuickWindow* window = RootWindow(fe, "updateWindow");
+                 return window && window->isVisible();
+             }, 3s),
+             "the notice was not shown");
+    QPointer<QQuickWindow> first = RootWindow(fe, "updateWindow");
+    QCOMPARE(first->title(), QStringLiteral("New Version Available"));
+    QCOMPARE(first->modality(), Qt::NonModal);
+    QCOMPARE(first->property("version").toString(), QStringLiteral("v1"));
+    QCOMPARE(first->property("upgradeType").toInt(), 2);
+    QObject* details = first->findChild<QObject*>(QStringLiteral("versionInfoDetails"));
+    QVERIFY(details);
+    QCOMPARE(details->property("text").toString(), QStringLiteral("<b>details</b>"));
+    QCOMPARE(details->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+
+    // A later one replaces it.
+    QVERIFY(update("v2"));
+    QVERIFY2(qml_test::PumpUntil([&] {
+                 QQuickWindow* window = RootWindow(fe, "updateWindow");
+                 return window && window->property("version").toString() == QStringLiteral("v2");
+             }, 3s),
+             "the later notice was not shown");
+    QVERIFY2(qml_test::PumpUntil([&] { return first.isNull(); }, 2s), "the earlier notice stayed");
+
+    // The root hides it with its other windows.
+    fe.provider().shell().notifyHideMain();
+    QVERIFY(!RootWindow(fe, "updateWindow")->isVisible());
+
+    // None after a quit.
+    QVERIFY(update("v3"));
+    fe.requestQuit();
+    qml_test::PumpFor(600ms);
+    QCOMPARE(RootWindow(fe, "updateWindow")->property("version").toString(), QStringLiteral("v2"));
+}
+
+void QmlNotifierTests::updateNoticeBelowCoreMessage()
+{
+    NoQuitOnLastWindow no_quit;
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    QObject* bridge = fe.construct();
+    QVERIFY2(fe.rootObject(), "the root did not load");
+    fe.showMain(false);
+    fe.rootObject()->setProperty("updateNoticeDelay", 1);
+    const auto update = [&](const QString& details) {
+        return QMetaObject::invokeMethod(bridge, "update", Qt::DirectConnection,
+                                         Q_ARG(QString, QStringLiteral("New Version Available")),
+                                         Q_ARG(QString, QStringLiteral("v1")), Q_ARG(int, 2), Q_ARG(QString, details));
+    };
+    const auto active = [&](const char* name) {
+        return qml_test::PumpUntil([&] {
+            QQuickWindow* window = RootWindow(fe, name);
+            return window && window->isVisible() && QGuiApplication::focusWindow() == window;
+        }, 3s);
+    };
+
+    // Notes longer than the window can be scrolled.
+    QVERIFY(update(QStringLiteral("a line\n").repeated(200)));
+    QVERIFY2(active("updateWindow"), "the notice is not the active window");
+    QObject* scroll = RootWindow(fe, "updateWindow")->findChild<QObject*>(QStringLiteral("versionInfoScroll"));
+    QVERIFY(scroll);
+    QVERIFY(qml_test::PumpUntil([&] {
+        return scroll->property("height").toReal() > 0 &&
+               scroll->property("contentHeight").toReal() > 2 * scroll->property("height").toReal();
+    }, 2s));
+
+    // With a modal message on screen, the notice leaves it the active window.
+    fe.provider().shell().notifyCoreMessage(QStringLiteral("caption"), QStringLiteral("text"), true);
+    QVERIFY2(active("coreMessageWindow"), "the message is not the active window");
+    QPointer<QQuickWindow> first = RootWindow(fe, "updateWindow");
+    QVERIFY(update(QStringLiteral("short")));
+    QVERIFY(qml_test::PumpUntil([&] { return first.isNull() && RootWindow(fe, "updateWindow")->isVisible(); }, 3s));
+    qml_test::PumpFor(100ms);
+    QCOMPARE(QGuiApplication::focusWindow(), RootWindow(fe, "coreMessageWindow"));
 }

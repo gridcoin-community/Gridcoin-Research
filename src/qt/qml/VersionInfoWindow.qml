@@ -2,8 +2,11 @@
     The result of a version information check: the version, its details and
     an icon for its upgrade type. AboutWindow.qml creates one for each result
     it shows, with the three values as initial properties, and shows it.
+    WindowManager.qml creates one for a new version the core found, with that
+    message's caption as the title.
 */
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Window
 import MMPTheme 1.0
 
@@ -53,13 +56,21 @@ Window {
             margins: 20
         }
     }
-    Text {
-        id: detailsLabel
-        objectName: "versionInfoDetails"
-        textFormat: Text.PlainText
-        text: versionInfoWindow.details
-        color: MMPTheme.textColor
-        wrapMode: Text.WordWrap
+    // Release notes can be longer than the window.
+    ScrollView {
+        id: detailsScroll
+        objectName: "versionInfoScroll"
+        clip: true
+        contentWidth: availableWidth
+        Text {
+            id: detailsLabel
+            objectName: "versionInfoDetails"
+            width: detailsScroll.availableWidth
+            textFormat: Text.PlainText
+            text: versionInfoWindow.details
+            color: MMPTheme.textColor
+            wrapMode: Text.WordWrap
+        }
         anchors {
             top: versionLabel.bottom
             left: typeIcon.right

@@ -24,6 +24,8 @@ private Q_SLOTS:
     void silentAfterDetach();
     void appNapFollowsStatus();
     void rootShowsNotices();
+    void updateNotice();
+    void updateNoticeBelowCoreMessage();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_NOTIFIERTESTS_H
