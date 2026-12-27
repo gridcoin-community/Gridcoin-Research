@@ -119,6 +119,19 @@ if [ -n "${OUTPUT}" ]; then
     EXIT_CODE=1
 fi
 
+# WalletModel drains the wallet's events and hands each batch to every reader
+# (walletEventsDrained). A second drain would take events from the others.
+OUTPUT=$(git grep -n -E '\bdrainEvents\b' -- src/qt/quick ':!src/qt/quick/test')
+RC=$? # 0: a match, 1: no match, anything else: git grep failed
+if [ ${RC} -eq 0 ]; then
+    echo "The QML module drains wallet events itself (src/qt/quick, tests excluded); connect to WalletModel::walletEventsDrained instead:"
+    echo "${OUTPUT}"
+    EXIT_CODE=1
+elif [ ${RC} -ne 1 ]; then
+    echo "lint-qml-module: git grep failed (exit ${RC})."
+    exit 1
+fi
+
 OUTPUT=$(git ls-files -- 'src/qt/qml/*.cpp' 'src/qt/qml/*.h')
 if [ -n "${OUTPUT}" ]; then
     echo "C++ under the carried QML tree (src/qt/qml holds QML only):"

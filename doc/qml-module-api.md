@@ -310,7 +310,7 @@ warning or an error, a core-message window.
 The notifier shows one notice for each new wallet transaction, with the Widgets front end's
 texts and without its icon. It is silent during the initial block download and while `disableTrxNotifications` is
 on. While values are masked the notice says only whether it was sent or received. It reads the batches
-`WalletModel` drains.
+`WalletModel` drains; `test/lint/lint-qml-module.sh` refuses a second drain in the module.
 
 ### `Splash` (singleton)
 
