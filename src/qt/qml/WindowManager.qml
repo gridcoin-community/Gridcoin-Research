@@ -77,6 +77,19 @@ Item {
         }
     }
 
+    // The tray icon shows the notices the system has no service for.
+    Binding {
+        target: Notifier
+        property: "trayIcon"
+        value: trayIcon
+    }
+    Connections {
+        target: Notifier
+        function onTrayNotice(kind, title, text) {
+            trayIcon.showMessage(title, text, trayMessageIcon(kind))
+        }
+    }
+
     SystemTrayIcon {
         id: trayIcon
         objectName: "trayIcon"
@@ -203,6 +216,12 @@ Item {
     function coreMessageDismissed() {
         currentMessage = null
         Qt.callLater(showNextCoreMessage)
+    }
+
+    function trayMessageIcon(kind) {
+        return kind === Notifier.Error ? SystemTrayIcon.Critical
+             : kind === Notifier.Warning ? SystemTrayIcon.Warning
+             : SystemTrayIcon.Information
     }
 
     function showOnboardingWindow() {

@@ -173,7 +173,7 @@ public:
     /** Cached address-book label for `address`, snapshotted producer-side at fill
      *  time (windowed-model PR4). Empty if `address` has no address-book entry.
      *  Used for the Address sort key, the address/label substring filter and
-     *  the QML overview's address text
+     *  the address text of the QML overview and of the QML transaction notice
      *  (TransactionTableModel::RecordAddressTextRole).
      */
     std::string label;

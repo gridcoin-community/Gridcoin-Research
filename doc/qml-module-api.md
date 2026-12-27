@@ -294,6 +294,24 @@ without a call.
 | `refresh()` | invokable | Reads the table again. |
 | `lastError` | property, string | The last refusal of an add or edit (`EditSideStakeDialog`'s text for the table's answer) or the mandatory-row refusal; after a refused delete, the text when it needed the wallet passphrase, and otherwise empty. |
 
+### `Notifier` (singleton)
+
+The desktop notices. Each takes one route: the system's notification service (D-Bus in a
+build that has it, the notification centre on macOS), else the root's tray icon, else, for a
+warning or an error, a core-message window.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | Identifies the provider that owns the instance. |
+| `trayIcon` | property, object, writable | The root's tray icon, set by the root. Whether it can show a message is read for each notice. |
+| `notify(kind, title, text)` | invokable | Shows a translated text. `kind` is `Notifier.Information`, `Notifier.Warning` or `Notifier.Error`. Returns the route: `Notifier.System`, `Notifier.Tray`, `Notifier.Window` or `Notifier.Dropped`, the last for information that neither the service nor the tray can show. |
+| `trayNotice(kind, title, text)` | signal | A notice for the root's tray icon. |
+
+The notifier shows one notice for each new wallet transaction, with the Widgets front end's
+texts and without its icon. It is silent during the initial block download and while `disableTrxNotifications` is
+on. While values are masked the notice says only whether it was sent or received. It reads the batches
+`WalletModel` drains.
+
 ### `Splash` (singleton)
 
 | Name | Kind | Meaning |

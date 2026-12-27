@@ -7,9 +7,11 @@
 #endif
 
 #include <qt/guifrontend.h>
+#include <qt/quick/notifier.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/qmlfonts.h>
 #include <qt/quick/qmlfrontend.h>
+#include <qt/quick/qmlprovider.h>
 #include <util/system.h>
 
 #include <QMessageBox>
@@ -78,7 +80,9 @@ std::unique_ptr<GuiFrontEnd> MakeQmlFrontEnd()
             QuitOnDaemonConnectionLost("a QML front-end call was interrupted by the daemon disconnecting");
         },
         HandleGuiThreadException};
-    return std::make_unique<QmlFrontEnd>(QUrl(QML_ROOT_URL), std::move(callbacks));
+    auto frontend = std::make_unique<QmlFrontEnd>(QUrl(QML_ROOT_URL), std::move(callbacks));
+    frontend->provider().notifier().setBackend(MakeSystemNotifierBackend());
+    return frontend;
 }
 
 } // namespace

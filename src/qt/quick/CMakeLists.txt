@@ -38,6 +38,8 @@ qt_add_qml_module(gridcoinqml
         votingsummary.h
         aboutinfo.cpp
         aboutinfo.h
+        notifier.cpp
+        notifier.h
         clipboard.cpp
         clipboard.h
         walletpromptlatch.h

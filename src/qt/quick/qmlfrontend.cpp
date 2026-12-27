@@ -9,6 +9,7 @@
 #include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/notifier.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
@@ -185,6 +186,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
+    m_provider->notifier().attach(models.client, models.wallet);
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.
     if (m_bridge) {
@@ -272,6 +274,7 @@ void QmlFrontEnd::detachClient()
 void QmlFrontEnd::detachWallet()
 {
     m_wallet = nullptr;
+    m_provider->notifier().detach();
     m_provider->walletSummary().detach();
     m_provider->recentTransactions().detach();
     // After the drain, so that no serial call uses the wallet. It cancels a

@@ -7,6 +7,7 @@
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
+#include <qt/quick/notifier.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/sendadapter.h>
@@ -48,6 +49,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_wallet_ops = std::make_unique<WalletOpGate>(m_marker, *m_wallet_prompt_latch);
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
+    m_notifier = std::make_unique<Notifier>(m_marker, *m_shell);
 }
 
 QmlProvider::~QmlProvider()
@@ -128,6 +130,11 @@ SendAdapter& QmlProvider::sendAdapter()
 SettingsAdapter& QmlProvider::settings()
 {
     return *m_settings;
+}
+
+Notifier& QmlProvider::notifier()
+{
+    return *m_notifier;
 }
 
 int QmlProvider::marker() const

@@ -11,6 +11,7 @@ class AboutInfo;
 class ClientStatus;
 class Clipboard;
 class GuiFrontEnd;
+class Notifier;
 class RecentTransactions;
 class ResearcherSummary;
 class SendAdapter;
@@ -55,6 +56,7 @@ public:
     WalletOpGate& walletOps();
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
+    Notifier& notifier();
     int marker() const;
 
 private:
@@ -72,6 +74,7 @@ private:
     std::unique_ptr<WalletOpGate> m_wallet_ops;
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;
+    std::unique_ptr<Notifier> m_notifier;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H
