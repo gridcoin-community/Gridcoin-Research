@@ -1751,15 +1751,16 @@ struct ConvergedScraperStats
     {
         unsigned int nDeleted = 0;
 
+        // The retention time is copied out here, so cs_ScraperGlobals is not held while the entries are deleted.
+        const int64_t nRetentionTime = WITH_LOCK(cs_ScraperGlobals, return SCRAPER_CMANIFEST_RETENTION_TIME);
+
         std::map<uint32_t, std::pair<GRC::QuorumHash, ConvergedManifest>>::iterator iter;
         for (iter = PastConvergences.begin(); iter != PastConvergences.end(); )
         {
-            LOCK(cs_ScraperGlobals);
-
             // If the convergence entry is older than CManifest retention time, then delete the past convergence
             // entry, because the underlying CManifest will be deleted by the housekeeping loop using the same
             // aging. The erase advances the iterator in C++11.
-            if (iter->second.second.timestamp < GetAdjustedTime() - SCRAPER_CMANIFEST_RETENTION_TIME)
+            if (iter->second.second.timestamp < GetAdjustedTime() - nRetentionTime)
             {
                 iter = PastConvergences.erase(iter);
 
