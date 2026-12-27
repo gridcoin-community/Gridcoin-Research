@@ -32,6 +32,10 @@ add_executable(test_gridcoin-qt
     ../../test/wine.cpp
 )
 
+if(USE_DBUS)
+    target_sources(test_gridcoin-qt PRIVATE notificatortests.cpp)
+endif()
+
 set_target_properties(test_gridcoin-qt PROPERTIES
     AUTOMOC ON
 )

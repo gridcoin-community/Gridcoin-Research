@@ -1,3 +1,7 @@
+#if defined(HAVE_CONFIG_H)
+#include <config/gridcoin-config.h>
+#endif
+
 #include <QApplication>
 #include <QTest>
 #include <QObject>
@@ -33,6 +37,9 @@
 #include "tablemodelindextests.h"
 #include "uritests.h"
 #include "walletmodeltests.h"
+#ifdef USE_DBUS
+#include "notificatortests.h"
+#endif
 
 #include <cstring>
 #include <exception>
@@ -169,6 +176,10 @@ int main(int argc, char *argv[])
     if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
+#ifdef USE_DBUS
+    // Before the application: Qt connects to the session bus once per process.
+    PrivateSessionBus session_bus;
+#endif
     QApplication app(argc, argv);
 
     // Log to the console, as test_gridcoin does. Until StartLogging() the
@@ -299,6 +310,12 @@ int main(int argc, char *argv[])
     DetailedTxModelTests test28;
     if (QTest::qExec(&test28) != 0)
         fInvalid = true;
+
+#ifdef USE_DBUS
+    NotificatorTests test29;
+    if (QTest::qExec(&test29) != 0)
+        fInvalid = true;
+#endif
 
     return fInvalid;
 }
