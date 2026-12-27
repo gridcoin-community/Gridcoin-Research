@@ -28,8 +28,9 @@ bool BackupSettingsFile(const std::string& strDest);
 //! of \p backup_file_type on its own, and adds their names to \p files_removed.
 //!
 //! Only a regular file with a name that GetBackupFilename gives, or gave in an older release, is a
-//! backup here, and one with a suffix is not. Any other file, a symbolic link and the wallet file
-//! in use are left alone and do not count towards the number to keep.
+//! backup here, and one with a suffix is not. Any other file, a symbolic link, and the wallet, the
+//! config file and the settings file in use are left alone and do not count towards the number to
+//! keep.
 //!
 //! A backup is kept if it is among the newest \p retention_by_num or no older than
 //! \p retention_by_days. A limit of zero keeps nothing by itself. Zero for both means the

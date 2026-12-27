@@ -683,29 +683,37 @@ BOOST_AUTO_TEST_CASE(prune_removes_only_automatic_backups)
     BOOST_CHECK_EQUAL(NamesIn(by_age).size(), 2U);
 }
 
-// The wallet in use stays even when its file has a backup's name and the data directory is the
-// backup directory. It does not use up a place in the count.
-BOOST_AUTO_TEST_CASE(prune_never_removes_the_wallet_in_use)
+// The wallet, the settings file and the config file in use stay even when they have a backup's
+// name and the data directory is the backup directory. They do not use up a place in the count.
+BOOST_AUTO_TEST_CASE(prune_never_removes_a_file_in_use)
 {
     const fs::path data_dir = GetDataDir();
     grc_test::ForcedArgGuard retention_arg("maintainbackupretention", "1");
 
-    // Newer than the nine, where it could use up a place, and older, where it could go.
-    for (const int age : {390, 500}) {
-        const std::string in_use = BackupNameFrom(age, "wallet.dat");
-        grc_test::ForcedArgGuard wallet_arg("wallet", in_use);
+    const std::vector<std::pair<std::string, std::string>> files{
+        {"wallet", "wallet.dat"}, {"settings", "gridcoinsettings.json"}, {"conf", "gridcoinresearch.conf"}};
 
-        const std::vector<std::string> names = NineBackups(data_dir, "wallet.dat", 400);
-        Touch(data_dir / in_use);
+    for (const auto& [arg, file_type] : files) {
+        // Newer than the nine, where it could use up a place, and older, where it could go.
+        for (const int age : {390, 500}) {
+            BOOST_TEST_CONTEXT("-" << arg << " file made " << age << " days ago")
+            {
+                const std::string in_use = BackupNameFrom(age, file_type);
+                grc_test::ForcedArgGuard in_use_arg(arg, in_use);
 
-        std::vector<std::string> removed;
-        BOOST_CHECK(GRC::MaintainBackups(data_dir, {"wallet.dat"}, 7, 30, removed));
+                const std::vector<std::string> names = NineBackups(data_dir, file_type, 400);
+                Touch(data_dir / in_use);
 
-        BOOST_CHECK(fs::exists(data_dir / in_use));
-        BOOST_CHECK_EQUAL_COLLECTIONS(removed.begin(), removed.end(), names.begin() + 7, names.end());
+                std::vector<std::string> removed;
+                BOOST_CHECK(GRC::MaintainBackups(data_dir, {file_type}, 7, 30, removed));
 
-        for (const std::string& name : names) fs::remove(data_dir / name);
-        fs::remove(data_dir / in_use);
+                BOOST_CHECK(fs::exists(data_dir / in_use));
+                BOOST_CHECK_EQUAL_COLLECTIONS(removed.begin(), removed.end(), names.begin() + 7, names.end());
+
+                for (const std::string& name : names) fs::remove(data_dir / name);
+                fs::remove(data_dir / in_use);
+            }
+        }
     }
 }
 
