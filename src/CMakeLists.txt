@@ -182,6 +182,7 @@ add_library(gridcoin_util STATIC
     arith_uint256.cpp
     banman.cpp
     base58.cpp
+    bech32.cpp
     chain.cpp
     chainparams.cpp
     chainparamsbase.cpp

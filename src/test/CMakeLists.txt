@@ -54,6 +54,7 @@ add_executable(test_gridcoin
     base32_tests.cpp
     base58_tests.cpp
     base64_tests.cpp
+    bech32_tests.cpp
     bip32_tests.cpp
     #compilerbug_tests.cpp
     connection_scope_tests.cpp
