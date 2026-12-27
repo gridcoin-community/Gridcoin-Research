@@ -2648,9 +2648,9 @@ static const RPCHelpMan lifetime_help{
         {"cpid", RPCArg::Type::STR, RPCArg::Optional::OMITTED,
             "CPID to look up. Defaults to the current wallet CPID."},
     },
-    RPCResult{RPCResult::Type::OBJ_DYN, "", "Block height -> research subsidy (GRC) for each block in which the CPID earned research rewards.",
+    RPCResult{RPCResult::Type::OBJ_DYN, "", "Block height -> research subsidy (GRC) for each block that paid the CPID research rewards: for staking the block, or for an MRC (Manual Research Claim) in it.",
         {
-            {RPCResult::Type::STR_AMOUNT, "height", "Research subsidy (GRC) paid in that block."},
+            {RPCResult::Type::STR_AMOUNT, "height", "Research subsidy (GRC) paid in that block. The subsidy of an MRC is given before the MRC fee; the researcher receives it less the fee."},
         }},
     RPCExamples{
         HelpExampleCli("lifetime", "") +
@@ -2682,10 +2682,20 @@ UniValue lifetime(const UniValue& params)
         pindex;
         pindex = pindex->pnext)
     {
-        if (pindex->ResearchSubsidy() > 0 && pindex->GetMiningId() == *cpid) {
-            results.pushKV(
-                ToString(pindex->nHeight),
-                ValueFromAmount(pindex->ResearchSubsidy()));
+        CAmount research_subsidy = 0;
+
+        if (pindex->GetMiningId() == *cpid) {
+            research_subsidy += pindex->ResearchSubsidy();
+        }
+
+        for (const auto& mrc_researcher : pindex->m_mrc_researchers) {
+            if (mrc_researcher->m_cpid == *cpid) {
+                research_subsidy += mrc_researcher->m_research_subsidy;
+            }
+        }
+
+        if (research_subsidy > 0) {
+            results.pushKV(ToString(pindex->nHeight), ValueFromAmount(research_subsidy));
         }
     }
 
@@ -4565,7 +4575,7 @@ static const RPCHelpMan network_help{
             {RPCResult::Type::NUM, "total_magnitude", "Sum of all CPID magnitudes."},
             {RPCResult::Type::NUM, "average_magnitude", "Average CPID magnitude."},
             {RPCResult::Type::NUM, "magnitude_unit", "Current magnitude unit."},
-            {RPCResult::Type::STR_AMOUNT, "research_paid_two_weeks", "Research subsidies paid in the past two weeks (GRC)."},
+            {RPCResult::Type::STR_AMOUNT, "research_paid_two_weeks", "Research subsidies paid in the past two weeks (GRC), to stakers and for MRCs (Manual Research Claims). The subsidy of an MRC is counted before the MRC fee."},
             {RPCResult::Type::STR_AMOUNT, "research_paid_daily_average", "Average daily research subsidy over the past two weeks (GRC)."},
             {RPCResult::Type::STR_AMOUNT, "research_paid_daily_limit", "Daily research subsidy emission limit (GRC)."},
             {RPCResult::Type::STR_AMOUNT, "total_money_supply", "Total money supply (GRC)."},
@@ -4593,7 +4603,7 @@ UniValue network(const UniValue& params)
         pindex && pindex->nTime > two_weeks_ago;
         pindex = pindex->pprev)
     {
-        two_week_research_subsidy += pindex->ResearchSubsidy();
+        two_week_research_subsidy += pindex->ResearchSubsidy() + pindex->ResearchMRCSubsidy();
     }
 
     res.pushKV("total_magnitude", superblock->m_cpids.TotalMagnitude());

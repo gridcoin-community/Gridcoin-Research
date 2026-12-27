@@ -25,11 +25,13 @@
 #include <primitives/transaction.h>
 #include <random.h>
 #include <rpc/blockchain.h>
+#include <rpc/server.h>
 #include <support/allocators/secure.h>
 #include <test/state_guard.h>
 #include <txmempool.h>
 #include <test/test_gridcoin.h>
 #include <tinyformat.h>
+#include <univalue.h>
 #include <util.h>
 #include <validation.h>
 #include <wallet/wallet.h>
@@ -381,6 +383,51 @@ struct Setup {
         delete wallet;
     }
 };
+
+//!
+//! \brief Block index entries one day apart, linked both ways, that take the place of the active chain until the
+//! object is destroyed. They are not in mapBlockIndex.
+//!
+class DailyChain
+{
+public:
+    explicit DailyChain(const int length)
+    {
+        for (int height = 0; height < length; ++height) {
+            auto block = std::make_unique<CBlockIndex>();
+            block->nVersion = 12;
+            block->nHeight = height;
+            block->nTime = 1600000000 + height * 24 * 60 * 60;
+
+            if (height > 0) {
+                block->pprev = m_blocks.back().get();
+                block->pprev->pnext = block.get();
+            }
+
+            m_blocks.push_back(std::move(block));
+        }
+
+        LOCK(cs_main);
+        pindexGenesisBlock = m_blocks.front().get();
+        pindexBest = m_blocks.back().get();
+    }
+
+    CBlockIndex& operator[](const int height) { return *m_blocks.at(height); }
+
+private:
+    std::vector<std::unique_ptr<CBlockIndex>> m_blocks;
+    // After the blocks, so that the chain globals are put back before the blocks are freed.
+    grc_test::StateGuard m_guard{grc_test::StateGuard::CHAIN};
+};
+
+//! The result of the lifetime RPC for \p cpid, as JSON text.
+std::string LifetimeOf(const GRC::Cpid& cpid)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back(cpid.ToString());
+
+    return ::lifetime(params).write();
+}
 } // Anonymous namespace
 
 BOOST_FIXTURE_TEST_SUITE(mrc_tests, Setup)
@@ -1323,6 +1370,63 @@ BOOST_AUTO_TEST_CASE(a_block_that_carries_a_superblock_and_pays_an_mrc_is_refuse
 
     // A block version 15 block that carries no superblock pays the same MRC.
     BOOST_CHECK_EQUAL(JudgeBlockPayingMRCs({mrc}, 15, outputs), "");
+}
+
+// Block validation accepts such a block below block version 15. The miner does not make one.
+BOOST_AUTO_TEST_CASE(lifetime_adds_the_stake_and_mrc_rewards_a_block_pays_the_cpid)
+{
+    DailyChain chain(3);
+    chain[1].SetResearcherContext(cpid, 3 * COIN, 0.0);
+    chain[1].AddMRCResearcherContext(cpid, 5 * COIN, 0.0);
+
+    BOOST_CHECK_EQUAL(LifetimeOf(cpid), R"({"1":8.00000000})");
+}
+
+BOOST_AUTO_TEST_CASE(lifetime_gives_each_cpid_its_own_mrc_reward)
+{
+    const GRC::Cpid other_cpid(InsecureRandBytes(16));
+    BOOST_REQUIRE(other_cpid != cpid);
+
+    DailyChain chain(3);
+    chain[1].AddMRCResearcherContext(cpid, 5 * COIN, 0.0);
+    chain[1].AddMRCResearcherContext(other_cpid, 7 * COIN, 0.0);
+
+    BOOST_CHECK_EQUAL(LifetimeOf(cpid), R"({"1":5.00000000})");
+    BOOST_CHECK_EQUAL(LifetimeOf(other_cpid), R"({"1":7.00000000})");
+}
+
+BOOST_AUTO_TEST_CASE(lifetime_lists_a_block_that_only_pays_its_staker)
+{
+    const GRC::Cpid other_cpid(InsecureRandBytes(16));
+    BOOST_REQUIRE(other_cpid != cpid);
+
+    DailyChain chain(3);
+    chain[1].SetResearcherContext(cpid, 3 * COIN, 0.0);
+
+    BOOST_CHECK_EQUAL(LifetimeOf(cpid), R"({"1":3.00000000})");
+    BOOST_CHECK_EQUAL(LifetimeOf(other_cpid), "{}");
+}
+
+// The magnitudes network reports come from the process-wide superblock index, so they are not checked here.
+BOOST_AUTO_TEST_CASE(network_adds_the_stake_and_mrc_rewards_of_the_last_two_weeks)
+{
+    const GRC::Cpid other_cpid(InsecureRandBytes(16));
+    BOOST_REQUIRE(other_cpid != cpid);
+
+    DailyChain chain(21);
+    // Fifteen days before the tip.
+    chain[5].SetResearcherContext(cpid, 1000 * COIN, 0.0);
+    chain[5].AddMRCResearcherContext(other_cpid, 2000 * COIN, 0.0);
+    // Ten days before the tip, and one day before it.
+    chain[10].SetResearcherContext(cpid, 5 * COIN, 0.0);
+    chain[10].AddMRCResearcherContext(other_cpid, 7 * COIN + 8, 0.0);
+    chain[19].SetResearcherContext(cpid, 3 * COIN, 0.0);
+
+    const UniValue result = ::network(UniValue(UniValue::VARR));
+
+    BOOST_CHECK_EQUAL(result["research_paid_two_weeks"].getValStr(), "15.00000008");
+    // A fourteenth is 1.0714285771..., and the RPC drops what is below a satoshi.
+    BOOST_CHECK_EQUAL(result["research_paid_daily_average"].getValStr(), "1.07142857");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
