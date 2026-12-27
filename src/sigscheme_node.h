@@ -14,7 +14,7 @@ class CPubKey;
 class uint256;
 
 //! EXPERIMENTAL. How the node signs with a key of the key class: through the
-//! dispatcher of the selected chain (CChainParams::SignatureSchemes()). Every
+//! dispatcher of the selected chain (SignatureSchemes() in chainparams.h). Every
 //! signature the node makes goes through one of the two functions here.
 //! SignDigest signs through the dispatcher. SignMessageDigestCompact asks the
 //! dispatcher whether the key may sign and has the key class make the

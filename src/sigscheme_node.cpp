@@ -38,7 +38,7 @@ bool SignDigest(const CKey& key,
 {
     const SecretBytes secret(key.begin(), key.end());
 
-    const SignResult result = Params().SignatureSchemes().Sign(
+    const SignResult result = ::SignatureSchemes().Sign(
         Algorithm::ECDSA_SECP256K1, role, height, kind, MakeUCharSpan(digest), secret,
         MakeUCharSpan(held_public_key), sig);
 
@@ -66,7 +66,7 @@ bool SignMessageDigestCompact(const CKey& key,
         return false;
     };
 
-    if (!Params().SignatureSchemes().MayServe(Algorithm::ECDSA_SECP256K1, Role::OWN, height)) {
+    if (!::SignatureSchemes().MayServe(Algorithm::ECDSA_SECP256K1, Role::OWN, height)) {
         return refused(SignResult::NOT_PERMITTED);
     }
 

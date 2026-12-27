@@ -12,6 +12,7 @@
 #include <key.h>
 #include "primitives/block.h"
 #include "script.h"
+#include "sync.h"
 #include "tinyformat.h"
 #include "util.h"
 #include "util/strencodings.h"
@@ -19,10 +20,14 @@
 
 #include <assert.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 
@@ -162,15 +167,25 @@ CBlock CreateGenesisBlock()
 /**
  * Main network
  */
-//! The schedule every chain has so far: the elliptic-curve scheme from the first
-//! block, under today's rules, for every role. A chain that differs sets its
-//! own in its constructor.
-static sigscheme::Dispatcher TodaysSignatureSchemes()
+//! The schedule of a chain: the elliptic-curve scheme from the first block,
+//! under today's rules, for every role, and the two post-quantum schemes from
+//! the v16 gate, the hash-based one for owning and the lattice-based one for
+//! staking and for a scraper. No row ends a role of the elliptic-curve scheme.
+//!
+//! A gate that is not set is std::numeric_limits<int>::max(), a height no block
+//! has, so neither post-quantum scheme is active on such a chain. A gate below
+//! the first block, which only an override can give, begins at the first block.
+static sigscheme::Dispatcher MakeSignatureSchemes(const sigscheme::NetworkName& network, const int block_v16_height)
 {
-    const std::optional<sigscheme::Dispatcher> dispatcher = sigscheme::Dispatcher::Create({
+    const int gate = std::max(block_v16_height, 0);
+
+    const std::optional<sigscheme::Dispatcher> dispatcher = sigscheme::Dispatcher::Create(network, {
         {sigscheme::Algorithm::ECDSA_SECP256K1, 0,
          sigscheme::Role::OWN | sigscheme::Role::STAKE | sigscheme::Role::SCRAPER,
          &sigscheme::EcdsaSecp256k1Handler()},
+        {sigscheme::Algorithm::SLH_DSA_SHA2_128S, gate, sigscheme::Role::OWN, &sigscheme::SlhDsaSha2_128sHandler()},
+        {sigscheme::Algorithm::ML_DSA_44, gate, sigscheme::Role::STAKE | sigscheme::Role::SCRAPER,
+         &sigscheme::MlDsa44Handler()},
     });
 
     if (!dispatcher) {
@@ -180,8 +195,15 @@ static sigscheme::Dispatcher TodaysSignatureSchemes()
     return *dispatcher;
 }
 
-CChainParams::CChainParams() : m_signature_schemes(TodaysSignatureSchemes())
+static_assert(std::tuple_size<sigscheme::NetworkName>::value == CMessageHeader::MESSAGE_START_SIZE,
+              "a network's name is its message start");
+
+void CChainParams::SetSignatureSchemes()
 {
+    sigscheme::NetworkName network;
+    std::copy(std::begin(pchMessageStart), std::end(pchMessageStart), network.begin());
+
+    m_signature_schemes.emplace(MakeSignatureSchemes(network, consensus.BlockV16Height));
 }
 
 class CMainParams : public CChainParams {
@@ -314,6 +336,8 @@ public:
             {0,       ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")},
             {2671700, ParseHex("0288b33697c4c752f922764bf1a5075fa96bad46aaf4f0579bf7d19ab048e200f0")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -402,6 +426,8 @@ public:
             {0,       ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")},
             {1964600, ParseHex("031886a6776699cbd6362df7641c5d128146afabc769dfa36f1630889c706ce730")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -492,6 +518,8 @@ public:
         masterkeys = {
             {0, ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -527,6 +555,36 @@ int GetBlockV15Height()
     // low height for end-to-end exercise. Defaults to the
     // chainparams value (std::numeric_limits<int>::max() until pinned).
     return GetConsensusOverride("-blockv15height", Params().GetConsensus().BlockV15Height);
+}
+
+//! The schedules made for a -blockv16height override, one for each network and
+//! height asked for. None is ever removed, so a reference to one stays valid.
+static Mutex g_overridden_signature_schemes_mutex;
+static std::map<std::pair<sigscheme::NetworkName, int>, sigscheme::Dispatcher> g_overridden_signature_schemes
+    GUARDED_BY(g_overridden_signature_schemes_mutex);
+
+const sigscheme::Dispatcher& SignatureSchemes()
+{
+    const CChainParams& params = Params();
+    const sigscheme::Dispatcher& chains_own = params.OwnSignatureSchemes();
+    const int gate = GetBlockV16Height();
+
+    if (gate == params.GetConsensus().BlockV16Height) {
+        return chains_own;
+    }
+
+    // An override is in effect, which only regtest and the unit tests honour.
+    const std::pair<sigscheme::NetworkName, int> key{chains_own.Network(), gate};
+
+    LOCK(g_overridden_signature_schemes_mutex);
+
+    auto found = g_overridden_signature_schemes.find(key);
+
+    if (found == g_overridden_signature_schemes.end()) {
+        found = g_overridden_signature_schemes.emplace(key, MakeSignatureSchemes(key.first, gate)).first;
+    }
+
+    return found->second;
 }
 
 int GetBlockV16Height()

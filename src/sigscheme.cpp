@@ -5,6 +5,7 @@
 #include <sigscheme.h>
 
 #include <crypto/pqsig.h>
+#include <hash.h>
 #include <key.h>
 #include <logging.h>
 #include <pubkey.h>
@@ -24,13 +25,38 @@
 namespace sigscheme {
 namespace {
 
-// A tag is a name followed by a zero byte. No name holds a zero byte, so no tag
-// is the beginning of another.
-const char TAG_TRANSACTION[] = "gridcoin-trial transaction";
-const char TAG_BALANCE_CLAIM[] = "gridcoin-trial balance claim";
-const char TAG_SIGNED_MESSAGE[] = "gridcoin-trial signed message";
-const char TAG_SCRAPER_MANIFEST[] = "gridcoin-trial scraper manifest";
-const char TAG_BLOCK[] = "gridcoin-trial block";
+// What every tag begins with.
+constexpr unsigned char TAG_PREFIX[] = {'G', 'r', 'i', 'd', 'c', 'o', 'i', 'n'};
+
+static_assert(sizeof(TAG_PREFIX) + std::tuple_size<NetworkName>::value + 1 == TAG_SIZE,
+              "a tag is the prefix, the network's name and the kind's byte");
+
+// The tag string of a key identifier.
+const char KEY_IDENTIFIER_TAG[] = "Gridcoin/key";
+
+//! The byte a kind has in its tag, or zero for a kind that has no tag and for a
+//! value that names no kind. 0x02 was a balance claim's, which no post-quantum
+//! key signs. It is left empty.
+constexpr unsigned char TagKindByte(const SignedKind kind) noexcept
+{
+    switch (kind) {
+        case SignedKind::TRANSACTION:      return 0x01;
+        case SignedKind::SIGNED_MESSAGE:   return 0x03;
+        case SignedKind::SCRAPER_MANIFEST: return 0x04;
+        case SignedKind::BLOCK:            return 0x05;
+
+        // What the elliptic-curve scheme alone signs has no tag.
+        case SignedKind::BEACON:
+        case SignedKind::RESEARCH_CLAIM:
+        case SignedKind::MANUAL_CLAIM:
+        case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::BALANCE_CLAIM:
+        case SignedKind::POOL_REGISTRATION:
+            break;
+    }
+
+    return 0;
+}
 
 constexpr bool EveryKindIsListed() noexcept
 {
@@ -50,17 +76,19 @@ constexpr bool EveryKindIsListed() noexcept
 static_assert(EveryKindIsListed(), "ALL_SIGNED_KINDS names every kind once, in the enum's order");
 
 //! The bytes a post-quantum handler signs, or nothing for a kind with no tag.
-std::optional<std::vector<unsigned char>> TaggedMessage(const SignedKind kind, const Span<const unsigned char> payload)
+std::optional<std::vector<unsigned char>> TaggedMessage(const SignedKind kind,
+                                                        const NetworkName& network,
+                                                        const Span<const unsigned char> payload)
 {
-    const Span<const unsigned char> tag = TagBytes(kind);
+    const std::optional<Tag> tag = TagBytes(network, kind);
 
-    if (tag.empty()) {
+    if (!tag) {
         return std::nullopt;
     }
 
     std::vector<unsigned char> message;
-    message.reserve(tag.size() + payload.size());
-    message.insert(message.end(), tag.begin(), tag.end());
+    message.reserve(tag->size() + payload.size());
+    message.insert(message.end(), tag->begin(), tag->end());
     message.insert(message.end(), payload.begin(), payload.end());
 
     return message;
@@ -127,6 +155,7 @@ public:
     Algorithm GetAlgorithm() const noexcept override { return Algorithm::ECDSA_SECP256K1; }
 
     bool Sign(SignedKind,
+              const NetworkName&,
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
@@ -168,6 +197,7 @@ public:
     }
 
     bool Verify(SignedKind,
+                const NetworkName&,
                 Span<const unsigned char> payload,
                 Span<const unsigned char> pub,
                 Span<const unsigned char> sig) const override
@@ -200,6 +230,7 @@ public:
     Algorithm GetAlgorithm() const noexcept override { return Algorithm::SLH_DSA_SHA2_128S; }
 
     bool Sign(SignedKind kind,
+              const NetworkName& network,
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
@@ -211,7 +242,7 @@ public:
             return false;
         }
 
-        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, payload);
+        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, network, payload);
 
         if (!message) {
             return false;
@@ -228,11 +259,12 @@ public:
     }
 
     bool Verify(SignedKind kind,
+                const NetworkName& network,
                 Span<const unsigned char> payload,
                 Span<const unsigned char> pub,
                 Span<const unsigned char> sig) const override
     {
-        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, payload);
+        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, network, payload);
 
         if (!message) {
             return false;
@@ -248,6 +280,7 @@ public:
     Algorithm GetAlgorithm() const noexcept override { return Algorithm::ML_DSA_44; }
 
     bool Sign(SignedKind kind,
+              const NetworkName& network,
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
@@ -259,7 +292,7 @@ public:
             return false;
         }
 
-        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, payload);
+        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, network, payload);
 
         if (!message) {
             return false;
@@ -276,11 +309,12 @@ public:
     }
 
     bool Verify(SignedKind kind,
+                const NetworkName& network,
                 Span<const unsigned char> payload,
                 Span<const unsigned char> pub,
                 Span<const unsigned char> sig) const override
     {
-        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, payload);
+        const std::optional<std::vector<unsigned char>> message = TaggedMessage(kind, network, payload);
 
         if (!message) {
             return false;
@@ -308,10 +342,10 @@ struct Worker
     {
     }
 
-    void Run(const IHandler& handler, const SignedKind kind) noexcept
+    void Run(const IHandler& handler, const SignedKind kind, const NetworkName& network) noexcept
     {
         try {
-            ok = handler.Sign(kind, payload, secret, random, output);
+            ok = handler.Sign(kind, network, payload, secret, random, output);
         } catch (...) {
             ok = false;
         }
@@ -324,7 +358,11 @@ struct Worker
 //! Run the two workers at the same time and return when both have finished. A
 //! worker whose thread cannot be started runs on the calling thread instead,
 //! which costs time and changes no result. Returns how many ran that way.
-int RunBoth(const IHandler& handler, const SignedKind kind, Worker& first, Worker& second) noexcept
+int RunBoth(const IHandler& handler,
+            const SignedKind kind,
+            const NetworkName& network,
+            Worker& first,
+            Worker& second) noexcept
 {
     std::thread threads[2];
     Worker* const workers[2] = {&first, &second};
@@ -332,14 +370,14 @@ int RunBoth(const IHandler& handler, const SignedKind kind, Worker& first, Worke
 
     for (int i = 0; i < 2; ++i) {
         try {
-            threads[i] = std::thread([&handler, kind, worker = workers[i]]() noexcept {
+            threads[i] = std::thread([&handler, kind, &network, worker = workers[i]]() noexcept {
                 try {
                     util::ThreadRename("sigworker");
                 } catch (...) {
                     // A thread without a name signs as well as one with.
                 }
 
-                worker->Run(handler, kind);
+                worker->Run(handler, kind, network);
             });
         } catch (...) {
             // The thread did not start. The loop below runs its worker here.
@@ -348,7 +386,7 @@ int RunBoth(const IHandler& handler, const SignedKind kind, Worker& first, Worke
 
     for (int i = 0; i < 2; ++i) {
         if (!threads[i].joinable()) {
-            workers[i]->Run(handler, kind);
+            workers[i]->Run(handler, kind, network);
             ++ran_here;
         }
     }
@@ -376,25 +414,49 @@ std::optional<Algorithm> AlgorithmFromTag(const uint8_t tag) noexcept
     return std::nullopt;
 }
 
-Span<const unsigned char> TagBytes(const SignedKind kind) noexcept
+std::optional<Tag> TagBytes(const NetworkName& network, const SignedKind kind) noexcept
 {
-    switch (kind) {
-        case SignedKind::TRANSACTION:      return MakeUCharSpan(TAG_TRANSACTION);
-        case SignedKind::BALANCE_CLAIM:    return MakeUCharSpan(TAG_BALANCE_CLAIM);
-        case SignedKind::SIGNED_MESSAGE:   return MakeUCharSpan(TAG_SIGNED_MESSAGE);
-        case SignedKind::SCRAPER_MANIFEST: return MakeUCharSpan(TAG_SCRAPER_MANIFEST);
-        case SignedKind::BLOCK:            return MakeUCharSpan(TAG_BLOCK);
+    const unsigned char kind_byte = TagKindByte(kind);
 
-        // What the elliptic-curve scheme alone signs has no tag.
-        case SignedKind::BEACON:
-        case SignedKind::RESEARCH_CLAIM:
-        case SignedKind::MANUAL_CLAIM:
-        case SignedKind::MAGNITUDE_CLAIM:
-        case SignedKind::POOL_REGISTRATION:
+    if (kind_byte == 0) {
+        return std::nullopt;
+    }
+
+    Tag tag;
+    auto at = std::copy(std::begin(TAG_PREFIX), std::end(TAG_PREFIX), tag.begin());
+    at = std::copy(network.begin(), network.end(), at);
+    *at = kind_byte;
+
+    return tag;
+}
+
+std::optional<uint256> KeyIdentifier(const NetworkName& network,
+                                     const Algorithm algorithm,
+                                     const Span<const unsigned char> pub)
+{
+    switch (algorithm) {
+        case Algorithm::SLH_DSA_SHA2_128S:
+        case Algorithm::ML_DSA_44: {
+            if (!CheckPublicKeySize(algorithm, pub.size())) {
+                return std::nullopt;
+            }
+
+            const unsigned char algorithm_tag = static_cast<unsigned char>(algorithm);
+
+            CHashWriter writer = TaggedHash(KEY_IDENTIFIER_TAG);
+            writer.write(MakeByteSpan(network));
+            writer.write(AsBytes(Span<const unsigned char>(&algorithm_tag, 1)));
+            writer.write(AsBytes(pub));
+
+            return writer.GetSHA256();
+        }
+
+        // Its keys keep the identifiers they have today.
+        case Algorithm::ECDSA_SECP256K1:
             break;
     }
 
-    return {};
+    return std::nullopt;
 }
 
 const Form& GetForm(const Algorithm algorithm) noexcept
@@ -448,7 +510,6 @@ bool SignsKind(const Algorithm algorithm, const SignedKind kind) noexcept
 
     switch (kind) {
         case SignedKind::TRANSACTION:
-        case SignedKind::BALANCE_CLAIM:
         case SignedKind::SCRAPER_MANIFEST:
         case SignedKind::BLOCK:
             return true;
@@ -460,6 +521,7 @@ bool SignsKind(const Algorithm algorithm, const SignedKind kind) noexcept
         case SignedKind::RESEARCH_CLAIM:
         case SignedKind::MANUAL_CLAIM:
         case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::BALANCE_CLAIM:
         case SignedKind::POOL_REGISTRATION:
             return elliptic_curve;
     }
@@ -539,11 +601,13 @@ const IHandler& MlDsa44Handler() noexcept
     return handler;
 }
 
-Dispatcher::Dispatcher(std::vector<Revision> schedule) : m_schedule(std::move(schedule))
+Dispatcher::Dispatcher(const NetworkName& network, std::vector<Revision> schedule)
+    : m_network(network)
+    , m_schedule(std::move(schedule))
 {
 }
 
-std::optional<Dispatcher> Dispatcher::Create(std::vector<Revision> schedule)
+std::optional<Dispatcher> Dispatcher::Create(const NetworkName& network, std::vector<Revision> schedule)
 {
     const auto order = [](const Revision& a, const Revision& b) {
         return std::tie(a.algorithm, a.from_height) < std::tie(b.algorithm, b.from_height);
@@ -568,7 +632,7 @@ std::optional<Dispatcher> Dispatcher::Create(std::vector<Revision> schedule)
         }
     }
 
-    return Dispatcher(std::move(schedule));
+    return Dispatcher(network, std::move(schedule));
 }
 
 const Revision* Dispatcher::Find(const Algorithm algorithm, const int height) const noexcept
@@ -618,7 +682,7 @@ bool Dispatcher::Verify(const Algorithm algorithm,
         return false;
     }
 
-    return row->handler->Verify(kind, payload, pub, sig);
+    return row->handler->Verify(kind, m_network, payload, pub, sig);
 }
 
 SignResult Dispatcher::Sign(const Algorithm algorithm,
@@ -661,7 +725,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
         Worker first(payload, secret, random);
         Worker second(payload, secret, random);
 
-        const int ran_here = RunBoth(*row->handler, kind, first, second);
+        const int ran_here = RunBoth(*row->handler, kind, m_network, first, second);
 
         if (ran_here > 0) {
             LogPrintf("WARNING: %s: %d of the two signing workers ran on the calling thread, because a thread "
@@ -678,7 +742,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
         }
 
         result.swap(first.output);
-    } else if (!row->handler->Sign(kind, payload, secret, random, result)) {
+    } else if (!row->handler->Sign(kind, m_network, payload, secret, random, result)) {
         return SignResult::SIGN_FAILED;
     }
 
@@ -687,7 +751,7 @@ SignResult Dispatcher::Sign(const Algorithm algorithm,
     // hash-based scheme. Doing it for the other two as well is this code's own
     // choice.
     if (!CheckSignatureSize(algorithm, result.size())
-        || !row->handler->Verify(kind, payload, held_public_key, result)) {
+        || !row->handler->Verify(kind, m_network, payload, held_public_key, result)) {
         return SignResult::DOES_NOT_VERIFY;
     }
 

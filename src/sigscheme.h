@@ -8,7 +8,9 @@
 #include <span.h>
 #include <support/allocators/secure.h>
 #include <support/allocators/zeroafterfree.h>
+#include <uint256.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -36,7 +38,10 @@
 //! Verify and Sign may throw std::bad_alloc. Nothing is released then.
 namespace sigscheme {
 
-//! The algorithm tag. The values are placeholders; none is decided.
+//! The algorithm tag, one byte. A value names its algorithm for ever. The
+//! post-quantum values appear on the wire and in the bytes a key identifier is
+//! made from. The elliptic-curve scheme's value appears in neither: it names
+//! the scheme inside the program only.
 enum class Algorithm : uint8_t
 {
     ECDSA_SECP256K1 = 0,   //!< today's scheme, under today's rules
@@ -46,6 +51,11 @@ enum class Algorithm : uint8_t
 
 //! The algorithm a tag byte names, or nothing for a byte that names none.
 [[nodiscard]] std::optional<Algorithm> AlgorithmFromTag(uint8_t tag) noexcept;
+
+//! A network's name: the four message-start bytes of its chain. It is part of
+//! every tag a post-quantum key signs under and of every key identifier, so
+//! that nothing made with such a key on one network means anything on another.
+using NetworkName = std::array<unsigned char, 4>;
 
 //! What a key is used for. Every signature is judged, and made, for one role.
 enum class Role : uint8_t
@@ -103,20 +113,22 @@ constexpr RoleSet operator|(Role a, Role b) noexcept
 
 //! The kind of thing a signature is over.
 //!
-//! The first five have a tag of bytes, and no tag is the beginning of another.
-//! Every post-quantum scheme signs them. The elliptic-curve scheme signs four
-//! of them: not a signed message (SignsKind).
+//! The first four have a tag of bytes. Every post-quantum scheme signs them.
+//! The elliptic-curve scheme signs three of them: not a signed message
+//! (SignsKind).
 //!
 //! The rest are what the elliptic-curve scheme alone signs, under today's
 //! rules: the signatures that today's contracts and messages carry in
 //! themselves. None has a tag, because that scheme signs a digest its caller
 //! builds and puts no tag in it. No other scheme signs or accepts one.
 //!
+//! The values are the program's own. None is stored or sent: what a tag
+//! carries for a kind is the byte TagBytes gives it.
+//!
 //! POOL_REGISTRATION stays the last one: the list below is checked against it.
 enum class SignedKind : uint8_t
 {
     TRANSACTION,
-    BALANCE_CLAIM,
     SIGNED_MESSAGE,   //!< text signed with an address's key outside any transaction; not the message contract
     SCRAPER_MANIFEST, //!< what a scraper signs and publishes to other nodes
     BLOCK,
@@ -125,12 +137,12 @@ enum class SignedKind : uint8_t
     RESEARCH_CLAIM,    //!< the beacon key's signature on a block's research claim
     MANUAL_CLAIM,      //!< the beacon key's signature on a manual research claim
     MAGNITUDE_CLAIM,   //!< the beacon key's signature on a vote's claim of magnitude
+    BALANCE_CLAIM,     //!< an address key's signature on a vote's claim of balance
     POOL_REGISTRATION, //!< a pool operator's signature on a pool's entry
 };
 
 inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
     SignedKind::TRANSACTION,
-    SignedKind::BALANCE_CLAIM,
     SignedKind::SIGNED_MESSAGE,
     SignedKind::SCRAPER_MANIFEST,
     SignedKind::BLOCK,
@@ -138,13 +150,20 @@ inline constexpr SignedKind ALL_SIGNED_KINDS[] = {
     SignedKind::RESEARCH_CLAIM,
     SignedKind::MANUAL_CLAIM,
     SignedKind::MAGNITUDE_CLAIM,
+    SignedKind::BALANCE_CLAIM,
     SignedKind::POOL_REGISTRATION,
 };
 
-//! The tag of a kind, or no bytes for a kind that has none and for a value that
-//! names no kind. The bytes are placeholders; neither they nor whether a tag
-//! also names the network is decided.
-[[nodiscard]] Span<const unsigned char> TagBytes(SignedKind kind) noexcept;
+//! A tag is thirteen bytes: "Gridcoin", the network's name and one byte for
+//! the kind. Every tag has that length, so no tag is the beginning of another.
+inline constexpr size_t TAG_SIZE = 13;
+using Tag = std::array<unsigned char, TAG_SIZE>;
+
+//! The tag of a kind on a network, or nothing for a kind that has none and for
+//! a value that names no kind. The kind's byte is 0x01 for a transaction, 0x03
+//! for a signed message, 0x04 for a scraper's manifest and 0x05 for a block.
+//! 0x02 is not assigned.
+[[nodiscard]] std::optional<Tag> TagBytes(const NetworkName& network, SignedKind kind) noexcept;
 
 //! Bytes of a secret, wiped when freed, in memory that is locked where the
 //! system allows it.
@@ -187,6 +206,19 @@ struct Form
 //! that no verifier of today accepts.
 [[nodiscard]] bool SignsKind(Algorithm algorithm, SignedKind kind) noexcept;
 
+//! The identifier of a post-quantum public key on a network: 32 bytes that
+//! commit to the network, to the algorithm and to the key. It is the tagged
+//! hash "Gridcoin/key" over the network's name, the algorithm's tag and the
+//! key, in that order. An address names a key by it. Like the form it needs no
+//! height.
+//!
+//! Nothing for the elliptic-curve scheme, whose keys keep today's identifiers,
+//! for a value that names no algorithm, and for a key that is not of the
+//! algorithm's length.
+[[nodiscard]] std::optional<uint256> KeyIdentifier(const NetworkName& network,
+                                                   Algorithm algorithm,
+                                                   Span<const unsigned char> pub);
+
 //! Make a key pair from a seed of the form's seed_size bytes. What a seed makes
 //! is part of the form: it depends on the algorithm alone, never on a height or
 //! a revision, and needs no schedule. So a wallet can make keys before an
@@ -207,11 +239,12 @@ struct Form
 //! arguments alone: it draws no randomness, takes no lock and keeps no state,
 //! so two calls with the same arguments give the same bytes, on any thread.
 //!
-//! A handler decides how the kind enters what is signed. The two post-quantum
-//! handlers sign the kind's tag followed by the payload, with the standard's
-//! context string empty, so the result is an ordinary signature of the
-//! standard over those bytes. The elliptic-curve handler signs a 32-byte digest
-//! as the node does today, and the kind is not in what it signs.
+//! A handler decides how the kind and the network enter what is signed. The
+//! two post-quantum handlers sign the kind's tag on the network followed by the
+//! payload, with the standard's context string empty, so the result is an
+//! ordinary signature of the standard over those bytes. The elliptic-curve
+//! handler signs a 32-byte digest as the node does today, and neither the kind
+//! nor the network is in what it signs.
 class IHandler
 {
 public:
@@ -224,12 +257,14 @@ public:
     //! random holds the form's random_size bytes. sig counts only when true is
     //! returned. The handlers of this file leave it empty otherwise.
     [[nodiscard]] virtual bool Sign(SignedKind kind,
+                                    const NetworkName& network,
                                     Span<const unsigned char> payload,
                                     Span<const unsigned char> secret,
                                     Span<const unsigned char> random,
                                     UnreleasedBytes& sig) const = 0;
 
     [[nodiscard]] virtual bool Verify(SignedKind kind,
+                                      const NetworkName& network,
                                       Span<const unsigned char> payload,
                                       Span<const unsigned char> pub,
                                       Span<const unsigned char> sig) const = 0;
@@ -268,10 +303,10 @@ enum class SignResult
 [[nodiscard]] const char* SignResultName(SignResult result) noexcept;
 
 //! Selects the revision in force at a height. The schedule is a chain's own
-//! (its heights are consensus parameters), so a dispatcher is built from one
-//! instead of reading a global. A dispatcher never changes after Create and may
-//! be used from any number of threads at once. Every handler it names must
-//! outlive it.
+//! (its heights are consensus parameters), and so is the network's name, so a
+//! dispatcher is built from them instead of reading a global. A dispatcher
+//! never changes after Create and may be used from any number of threads at
+//! once. Every handler it names must outlive it.
 //!
 //! Every call that judges or signs takes its role and its height as arguments
 //! with no default. For a block being connected the height is the block's. For
@@ -288,11 +323,15 @@ enum class SignResult
 class Dispatcher
 {
 public:
-    //! A dispatcher over the schedule, or nothing if the schedule is not well
-    //! formed: a row without a handler, with a handler of another algorithm,
-    //! with an algorithm or a role that is none of those above, or with a
-    //! negative height; or two rows of one algorithm at one height.
-    [[nodiscard]] static std::optional<Dispatcher> Create(std::vector<Revision> schedule);
+    //! A dispatcher over the schedule of the network, or nothing if the
+    //! schedule is not well formed: a row without a handler, with a handler of
+    //! another algorithm, with an algorithm or a role that is none of those
+    //! above, or with a negative height; or two rows of one algorithm at one
+    //! height.
+    [[nodiscard]] static std::optional<Dispatcher> Create(const NetworkName& network, std::vector<Revision> schedule);
+
+    //! The network whose name is in every tag signed and judged here.
+    [[nodiscard]] const NetworkName& Network() const noexcept { return m_network; }
 
     [[nodiscard]] bool IsActive(Algorithm algorithm, int height) const noexcept;
 
@@ -361,10 +400,12 @@ public:
                                   std::vector<unsigned char>& sig) const;
 
 private:
-    explicit Dispatcher(std::vector<Revision> schedule);
+    Dispatcher(const NetworkName& network, std::vector<Revision> schedule);
 
     //! The row in force for the algorithm at the height, or nullptr.
     const Revision* Find(Algorithm algorithm, int height) const noexcept;
+
+    NetworkName m_network;
 
     //! Sorted by algorithm, then by height.
     std::vector<Revision> m_schedule;

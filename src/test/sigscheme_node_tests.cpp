@@ -5,6 +5,7 @@
 #include <sigscheme_node.h>
 
 #include <chain.h>
+#include <chainparams.h>
 #include <gridcoin/beacon.h>
 #include <gridcoin/claim.h>
 #include <gridcoin/contract/contract.h>
@@ -16,10 +17,14 @@
 #include <pubkey.h>
 #include <test/state_guard.h>
 #include <test/test_gridcoin.h>
+#include <tinyformat.h>
 #include <uint256.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <limits>
+#include <string>
 #include <vector>
 
 BOOST_AUTO_TEST_SUITE(sigscheme_node_tests)
@@ -211,6 +216,116 @@ BOOST_AUTO_TEST_CASE(a_payload_is_signed_only_for_the_key_it_is_judged_against)
     BOOST_CHECK(its_key.VerifySignature());
     BOOST_CHECK(its_key.Sign(key, GRC::ContractAction::ADD, uint256()));
     BOOST_CHECK(its_key.VerifySignature(GRC::ContractAction::ADD, uint256()));
+}
+
+// Each chain's own schedule: the elliptic-curve scheme from the first block for
+// every role, and no post-quantum scheme at any height a block can have, since
+// no network has a v16 height. The network's name is the chain's message start.
+BOOST_AUTO_TEST_CASE(no_chain_schedules_a_post_quantum_scheme_yet)
+{
+    using sigscheme::Algorithm;
+    using sigscheme::Role;
+
+    for (const std::string& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const auto params = CreateChainParams(network);
+        const sigscheme::Dispatcher& schemes = params->OwnSignatureSchemes();
+
+        BOOST_CHECK_MESSAGE(std::equal(schemes.Network().begin(), schemes.Network().end(), params->MessageStart()),
+                            network);
+
+        for (const int height : {0, 1, 4000000, std::numeric_limits<int>::max() - 1}) {
+            for (const Role role : {Role::OWN, Role::STAKE, Role::SCRAPER}) {
+                BOOST_CHECK_MESSAGE(schemes.MayServe(Algorithm::ECDSA_SECP256K1, role, height), network);
+                BOOST_CHECK_MESSAGE(!schemes.MayServe(Algorithm::SLH_DSA_SHA2_128S, role, height), network);
+                BOOST_CHECK_MESSAGE(!schemes.MayServe(Algorithm::ML_DSA_44, role, height), network);
+            }
+
+            BOOST_CHECK_MESSAGE(!schemes.IsActive(Algorithm::SLH_DSA_SHA2_128S, height), network);
+            BOOST_CHECK_MESSAGE(!schemes.IsActive(Algorithm::ML_DSA_44, height), network);
+        }
+    }
+
+    // With no override, what signs and judges is the selected chain's own.
+    BOOST_CHECK_EQUAL(GetBlockV16Height(), std::numeric_limits<int>::max());
+    BOOST_CHECK(&SignatureSchemes() == &Params().OwnSignatureSchemes());
+}
+
+// With the gate at a height, each post-quantum scheme is refused one block
+// below it and accepted at it, for each role it has, and refused for each role
+// it has not. The elliptic-curve scheme keeps every role on both sides.
+BOOST_AUTO_TEST_CASE(the_post_quantum_schemes_begin_at_the_v16_gate)
+{
+    using sigscheme::Algorithm;
+    using sigscheme::Role;
+    using sigscheme::SignedKind;
+    using sigscheme::SignResult;
+
+    const int gate = 5000000;
+    const sigscheme::Dispatcher* at_gate = nullptr;
+
+    {
+        const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+        BOOST_REQUIRE_EQUAL(GetBlockV16Height(), gate);
+
+        const sigscheme::Dispatcher& schemes = SignatureSchemes();
+        at_gate = &schemes;
+
+        BOOST_CHECK(&schemes != &Params().OwnSignatureSchemes());
+        BOOST_CHECK(&SignatureSchemes() == &schemes);
+        BOOST_CHECK(schemes.Network() == Params().OwnSignatureSchemes().Network());
+
+        for (const int height : {gate - 1, gate, gate + 1}) {
+            const bool open = height >= gate;
+
+            BOOST_CHECK_EQUAL(schemes.IsActive(Algorithm::SLH_DSA_SHA2_128S, height), open);
+            BOOST_CHECK_EQUAL(schemes.IsActive(Algorithm::ML_DSA_44, height), open);
+
+            BOOST_CHECK_EQUAL(schemes.MayServe(Algorithm::SLH_DSA_SHA2_128S, Role::OWN, height), open);
+            BOOST_CHECK(!schemes.MayServe(Algorithm::SLH_DSA_SHA2_128S, Role::STAKE, height));
+            BOOST_CHECK(!schemes.MayServe(Algorithm::SLH_DSA_SHA2_128S, Role::SCRAPER, height));
+
+            BOOST_CHECK(!schemes.MayServe(Algorithm::ML_DSA_44, Role::OWN, height));
+            BOOST_CHECK_EQUAL(schemes.MayServe(Algorithm::ML_DSA_44, Role::STAKE, height), open);
+            BOOST_CHECK_EQUAL(schemes.MayServe(Algorithm::ML_DSA_44, Role::SCRAPER, height), open);
+
+            for (const Role role : {Role::OWN, Role::STAKE, Role::SCRAPER}) {
+                BOOST_CHECK(schemes.MayServe(Algorithm::ECDSA_SECP256K1, role, height));
+            }
+        }
+
+        // The same for a signature, with the lattice scheme: made and accepted
+        // at the gate, neither one block below it, and never for owning.
+        const std::vector<unsigned char> payload(40, 0x6b);
+        const std::vector<unsigned char> seed(sigscheme::GetForm(Algorithm::ML_DSA_44).seed_size, 0x01);
+
+        sigscheme::SecretBytes secret;
+        std::vector<unsigned char> pub;
+        BOOST_REQUIRE(sigscheme::MakeKey(Algorithm::ML_DSA_44, seed, secret, pub));
+
+        std::vector<unsigned char> sig;
+        BOOST_CHECK(schemes.Sign(Algorithm::ML_DSA_44, Role::STAKE, gate - 1, SignedKind::BLOCK, payload, secret, pub, sig)
+                    == SignResult::NOT_ACTIVE);
+        BOOST_CHECK(sig.empty());
+        BOOST_CHECK(schemes.Sign(Algorithm::ML_DSA_44, Role::OWN, gate, SignedKind::TRANSACTION, payload, secret, pub, sig)
+                    == SignResult::NOT_PERMITTED);
+        BOOST_CHECK(sig.empty());
+        BOOST_REQUIRE(schemes.Sign(Algorithm::ML_DSA_44, Role::STAKE, gate, SignedKind::BLOCK, payload, secret, pub, sig)
+                      == SignResult::OK);
+
+        BOOST_CHECK(schemes.Verify(Algorithm::ML_DSA_44, Role::STAKE, gate, SignedKind::BLOCK, payload, pub, sig));
+        BOOST_CHECK(!schemes.Verify(Algorithm::ML_DSA_44, Role::STAKE, gate - 1, SignedKind::BLOCK, payload, pub, sig));
+        BOOST_CHECK(!schemes.Verify(Algorithm::ML_DSA_44, Role::OWN, gate, SignedKind::BLOCK, payload, pub, sig));
+
+        // The chain's own schedule, which has no gate, accepts it at no height.
+        BOOST_CHECK(!Params().OwnSignatureSchemes().Verify(Algorithm::ML_DSA_44, Role::STAKE, gate, SignedKind::BLOCK, payload,
+                                                        pub, sig));
+    }
+
+    // With the override gone the chain's own schedule is in force again, and
+    // the one made for the override is still there for whoever holds it.
+    BOOST_CHECK(&SignatureSchemes() == &Params().OwnSignatureSchemes());
+    BOOST_REQUIRE(at_gate != nullptr);
+    BOOST_CHECK(at_gate->IsActive(sigscheme::Algorithm::ML_DSA_44, gate));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -72,42 +72,58 @@ std::vector<unsigned char> SlhDsaSeed()
     return seed;
 }
 
-//! The tag each kind is expected to have, written out here and not read from
-//! the code under test: the name, then one zero byte. No bytes for the kinds
-//! the elliptic-curve scheme alone signs, which have no tag.
-std::vector<unsigned char> ExpectedTag(const SignedKind kind)
+//! The network most cases sign and judge on, and another one. They are
+//! regtest's and testnet's message starts.
+const sigscheme::NetworkName NETWORK = {0xfa, 0xbf, 0xb5, 0xda};
+const sigscheme::NetworkName OTHER_NETWORK = {0xcd, 0xf2, 0xc0, 0xef};
+
+//! The tag each kind is expected to have on a network, written out here and not
+//! read from the code under test: "Gridcoin", the network's four bytes, and the
+//! kind's byte. No bytes for the kinds the elliptic-curve scheme alone signs,
+//! which have no tag.
+std::vector<unsigned char> ExpectedTag(const sigscheme::NetworkName& network, const SignedKind kind)
 {
-    std::string name;
+    unsigned char kind_byte = 0;
 
     switch (kind) {
-        case SignedKind::TRANSACTION:      name = "gridcoin-trial transaction"; break;
-        case SignedKind::BALANCE_CLAIM:    name = "gridcoin-trial balance claim"; break;
-        case SignedKind::SIGNED_MESSAGE:   name = "gridcoin-trial signed message"; break;
-        case SignedKind::SCRAPER_MANIFEST: name = "gridcoin-trial scraper manifest"; break;
-        case SignedKind::BLOCK:            name = "gridcoin-trial block"; break;
+        case SignedKind::TRANSACTION:      kind_byte = 0x01; break;
+        case SignedKind::SIGNED_MESSAGE:   kind_byte = 0x03; break;
+        case SignedKind::SCRAPER_MANIFEST: kind_byte = 0x04; break;
+        case SignedKind::BLOCK:            kind_byte = 0x05; break;
 
         case SignedKind::BEACON:
         case SignedKind::RESEARCH_CLAIM:
         case SignedKind::MANUAL_CLAIM:
         case SignedKind::MAGNITUDE_CLAIM:
+        case SignedKind::BALANCE_CLAIM:
         case SignedKind::POOL_REGISTRATION:
             return {};
     }
 
-    BOOST_REQUIRE(!name.empty());
+    BOOST_REQUIRE(kind_byte != 0);
 
-    std::vector<unsigned char> tag = Bytes(name);
-    tag.push_back(0);
+    std::vector<unsigned char> tag = Bytes("Gridcoin");
+    tag.insert(tag.end(), network.begin(), network.end());
+    tag.push_back(kind_byte);
 
     return tag;
 }
 
+//! The bytes a post-quantum key signs for a payload of a kind on NETWORK.
 std::vector<unsigned char> Tagged(const SignedKind kind, const std::vector<unsigned char>& payload)
 {
-    std::vector<unsigned char> message = ExpectedTag(kind);
+    std::vector<unsigned char> message = ExpectedTag(NETWORK, kind);
     message.insert(message.end(), payload.begin(), payload.end());
 
     return message;
+}
+
+//! The tag the code under test gives, as a vector, empty where it gives none.
+std::vector<unsigned char> TagOf(const sigscheme::NetworkName& network, const SignedKind kind)
+{
+    const std::optional<sigscheme::Tag> tag = sigscheme::TagBytes(network, kind);
+
+    return tag ? std::vector<unsigned char>(tag->begin(), tag->end()) : std::vector<unsigned char>();
 }
 
 //! A value that is none of the kinds, as a cast from a byte off the wire could
@@ -117,9 +133,9 @@ const SignedKind NO_KIND_FAR = static_cast<SignedKind>(200);
 
 const Algorithm NO_ALGORITHM = static_cast<Algorithm>(200);
 
-Dispatcher MakeDispatcher(std::vector<Revision> schedule)
+Dispatcher MakeDispatcher(std::vector<Revision> schedule, const sigscheme::NetworkName& network = NETWORK)
 {
-    std::optional<Dispatcher> dispatcher = Dispatcher::Create(std::move(schedule));
+    std::optional<Dispatcher> dispatcher = Dispatcher::Create(network, std::move(schedule));
     BOOST_REQUIRE(dispatcher.has_value());
 
     return *dispatcher;
@@ -131,6 +147,7 @@ struct SignCall
 {
     std::thread::id thread;
     SignedKind kind;
+    sigscheme::NetworkName network;
     uintptr_t payload_at;
     uintptr_t secret_at;
     uintptr_t random_at;
@@ -142,6 +159,7 @@ struct SignCall
 struct VerifyCall
 {
     SignedKind kind;
+    sigscheme::NetworkName network;
     std::vector<unsigned char> payload;
     std::vector<unsigned char> pub;
     std::vector<unsigned char> sig;
@@ -170,6 +188,7 @@ public:
     Algorithm GetAlgorithm() const noexcept override { return m_algorithm; }
 
     bool Sign(SignedKind kind,
+              const sigscheme::NetworkName& network,
               Span<const unsigned char> payload,
               Span<const unsigned char> secret,
               Span<const unsigned char> random,
@@ -180,6 +199,7 @@ public:
             LOCK(m_mutex);
             m_sign_calls.push_back({std::this_thread::get_id(),
                                     kind,
+                                    network,
                                     reinterpret_cast<uintptr_t>(payload.data()),
                                     reinterpret_cast<uintptr_t>(secret.data()),
                                     reinterpret_cast<uintptr_t>(random.data()),
@@ -195,12 +215,14 @@ public:
     }
 
     bool Verify(SignedKind kind,
+                const sigscheme::NetworkName& network,
                 Span<const unsigned char> payload,
                 Span<const unsigned char> pub,
                 Span<const unsigned char> sig) const override
     {
         LOCK(m_mutex);
-        m_verify_calls.push_back({kind, {payload.begin(), payload.end()}, {pub.begin(), pub.end()}, {sig.begin(), sig.end()}});
+        m_verify_calls.push_back(
+            {kind, network, {payload.begin(), payload.end()}, {pub.begin(), pub.end()}, {sig.begin(), sig.end()}});
 
         return m_verifies && !sig.empty() && sig[sig.size() - 1] == m_id;
     }
@@ -236,55 +258,206 @@ const sigscheme::Form& ML_FORM = sigscheme::GetForm(Algorithm::ML_DSA_44);
 
 BOOST_AUTO_TEST_SUITE(sigscheme_tests)
 
-BOOST_AUTO_TEST_CASE(no_tag_is_the_beginning_of_another)
+BOOST_AUTO_TEST_CASE(no_tag_is_another_or_the_beginning_of_another)
 {
-    for (const SignedKind a : sigscheme::ALL_SIGNED_KINDS) {
-        const Span<const unsigned char> tag_a = sigscheme::TagBytes(a);
+    // Every tag of every network, with the network and the kind it belongs to.
+    struct Made
+    {
+        std::vector<unsigned char> bytes;
+        const sigscheme::NetworkName* network;
+        SignedKind kind;
+    };
 
-        if (tag_a.empty()) {
-            continue;
+    std::vector<Made> tags;
+
+    for (const sigscheme::NetworkName* network : {&NETWORK, &OTHER_NETWORK}) {
+        for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
+            const std::vector<unsigned char> bytes = TagOf(*network, kind);
+
+            if (!bytes.empty()) {
+                tags.push_back({bytes, network, kind});
+            }
         }
+    }
 
-        for (const SignedKind b : sigscheme::ALL_SIGNED_KINDS) {
-            const Span<const unsigned char> tag_b = sigscheme::TagBytes(b);
+    BOOST_CHECK_EQUAL(tags.size(), 8U);
 
-            if (a == b || tag_b.empty()) {
+    for (const Made& a : tags) {
+        // What keeps one tag from beginning another: every tag has one length.
+        BOOST_CHECK_EQUAL(a.bytes.size(), sigscheme::TAG_SIZE);
+
+        for (const Made& b : tags) {
+            if (a.network == b.network && a.kind == b.kind) {
                 continue;
             }
 
-            const bool a_begins_b = tag_a.size() <= tag_b.size() && std::equal(tag_a.begin(), tag_a.end(), tag_b.begin());
-
-            BOOST_CHECK_MESSAGE(!a_begins_b, "tag " << static_cast<int>(a) << " begins tag " << static_cast<int>(b));
+            BOOST_CHECK_MESSAGE(a.bytes != b.bytes,
+                                "kind " << static_cast<int>(a.kind) << " and kind " << static_cast<int>(b.kind));
         }
     }
 }
 
-BOOST_AUTO_TEST_CASE(a_tag_is_a_name_and_one_zero_byte)
+BOOST_AUTO_TEST_CASE(a_tag_is_gridcoin_the_network_and_the_kinds_byte)
 {
     BOOST_CHECK_EQUAL(std::size(sigscheme::ALL_SIGNED_KINDS), 10U);
+    BOOST_CHECK_EQUAL(sigscheme::TAG_SIZE, 13U);
 
-    size_t with_a_tag = 0;
+    for (const sigscheme::NetworkName& network : {NETWORK, OTHER_NETWORK}) {
+        size_t with_a_tag = 0;
 
-    for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
-        const Span<const unsigned char> tag = sigscheme::TagBytes(kind);
-        const std::vector<unsigned char> bytes(tag.begin(), tag.end());
+        for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
+            const std::vector<unsigned char> bytes = TagOf(network, kind);
 
-        BOOST_CHECK_MESSAGE(bytes == ExpectedTag(kind), "tag of kind " << static_cast<int>(kind));
+            BOOST_CHECK_MESSAGE(bytes == ExpectedTag(network, kind), "tag of kind " << static_cast<int>(kind));
 
-        if (bytes.empty()) {
-            continue;
+            if (!bytes.empty()) {
+                ++with_a_tag;
+            }
         }
 
-        ++with_a_tag;
-
-        // What keeps one tag from beginning another, whatever names are added
-        // later: the zero byte at the end, and none before it.
-        BOOST_REQUIRE_GT(bytes.size(), 1U);
-        BOOST_CHECK(bytes.back() == 0);
-        BOOST_CHECK_EQUAL(std::count(bytes.begin(), bytes.end(), 0), 1);
+        BOOST_CHECK_EQUAL(with_a_tag, 4U);
     }
 
-    BOOST_CHECK_EQUAL(with_a_tag, 5U);
+    // The bytes themselves, for each network's message start. These are the
+    // vectors an integrator checks against.
+    struct Vector
+    {
+        sigscheme::NetworkName network;
+        SignedKind kind;
+        const char* tag;
+    };
+
+    const sigscheme::NetworkName mainnet = {0x70, 0x35, 0x22, 0x05};
+    const sigscheme::NetworkName testnet = {0xcd, 0xf2, 0xc0, 0xef};
+    const sigscheme::NetworkName regtest = {0xfa, 0xbf, 0xb5, 0xda};
+
+    const Vector vectors[] = {
+        {mainnet, SignedKind::TRANSACTION, "47726964636f696e7035220501"},
+        {mainnet, SignedKind::SIGNED_MESSAGE, "47726964636f696e7035220503"},
+        {mainnet, SignedKind::SCRAPER_MANIFEST, "47726964636f696e7035220504"},
+        {mainnet, SignedKind::BLOCK, "47726964636f696e7035220505"},
+        {testnet, SignedKind::TRANSACTION, "47726964636f696ecdf2c0ef01"},
+        {testnet, SignedKind::SIGNED_MESSAGE, "47726964636f696ecdf2c0ef03"},
+        {testnet, SignedKind::SCRAPER_MANIFEST, "47726964636f696ecdf2c0ef04"},
+        {testnet, SignedKind::BLOCK, "47726964636f696ecdf2c0ef05"},
+        {regtest, SignedKind::TRANSACTION, "47726964636f696efabfb5da01"},
+        {regtest, SignedKind::SIGNED_MESSAGE, "47726964636f696efabfb5da03"},
+        {regtest, SignedKind::SCRAPER_MANIFEST, "47726964636f696efabfb5da04"},
+        {regtest, SignedKind::BLOCK, "47726964636f696efabfb5da05"},
+    };
+
+    for (const Vector& vector : vectors) {
+        BOOST_CHECK_MESSAGE(TagOf(vector.network, vector.kind) == ParseHex(vector.tag), vector.tag);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_key_identifier_commits_to_the_network_the_algorithm_and_the_key)
+{
+    const std::vector<unsigned char> slh_pub = Filled(SLH_FORM.public_key_size, 0x11);
+    const std::vector<unsigned char> ml_pub = Filled(ML_FORM.public_key_size, 0x22);
+
+    const auto identifier = [](const sigscheme::NetworkName& network, const Algorithm algorithm,
+                               const std::vector<unsigned char>& pub) {
+        const std::optional<uint256> id = sigscheme::KeyIdentifier(network, algorithm, pub);
+
+        return id ? std::vector<unsigned char>(id->begin(), id->end()) : std::vector<unsigned char>();
+    };
+
+    // Computed apart from the code under test: SHA-256 over the SHA-256 of
+    // "Gridcoin/key" twice, the network's four bytes, the algorithm's byte and
+    // the key. The 32 bytes are in the order the hash gives them.
+    struct Vector
+    {
+        sigscheme::NetworkName network;
+        const char* slh;
+        const char* ml;
+    };
+
+    const Vector vectors[] = {
+        {{0x70, 0x35, 0x22, 0x05},
+         "ee3a17f34a3aaa1f046c79fc621ac3ddb3a3b1e2c59933dfb394fe7434a467bd",
+         "2e14ce1f1a358cbe6d91759c56660f1efcd8ac418f9611d45befa56cfc698a3f"},
+        {{0xcd, 0xf2, 0xc0, 0xef},
+         "de6fe982c675bed0e2b53db23430d5e7628bf5cf591806ca3b1f0a80e958170a",
+         "31792b5e96ed3ec0cd8da21b70db4236faa91d5229a6b61b1a2285fe7f1d3f44"},
+        {{0xfa, 0xbf, 0xb5, 0xda},
+         "03e6af4da3e8aa887cf127be9a19add89de61f2a09fe9186bf58589b3a108ab6",
+         "7160f60f350531e6accae765145f63b0898edc03ea17ce8b256b168db3c115a4"},
+    };
+
+    std::set<std::vector<unsigned char>> seen;
+
+    for (const Vector& vector : vectors) {
+        BOOST_CHECK_MESSAGE(identifier(vector.network, Algorithm::SLH_DSA_SHA2_128S, slh_pub) == ParseHex(vector.slh),
+                            vector.slh);
+        BOOST_CHECK_MESSAGE(identifier(vector.network, Algorithm::ML_DSA_44, ml_pub) == ParseHex(vector.ml), vector.ml);
+
+        seen.insert(ParseHex(vector.slh));
+        seen.insert(ParseHex(vector.ml));
+    }
+
+    // The same key has a different identifier on each network.
+    BOOST_CHECK_EQUAL(seen.size(), 6U);
+
+    // One changed byte of the key changes the identifier.
+    std::vector<unsigned char> changed = slh_pub;
+    changed.back() ^= 0x01;
+    BOOST_CHECK(identifier(NETWORK, Algorithm::SLH_DSA_SHA2_128S, changed)
+                != identifier(NETWORK, Algorithm::SLH_DSA_SHA2_128S, slh_pub));
+    BOOST_CHECK_EQUAL(identifier(NETWORK, Algorithm::SLH_DSA_SHA2_128S, changed).size(), 32U);
+
+    // A key that is not of the algorithm's length has no identifier, so the
+    // algorithm's byte cannot be read as the first byte of a longer key.
+    BOOST_CHECK(identifier(NETWORK, Algorithm::SLH_DSA_SHA2_128S, ml_pub).empty());
+    BOOST_CHECK(identifier(NETWORK, Algorithm::ML_DSA_44, slh_pub).empty());
+    BOOST_CHECK(identifier(NETWORK, Algorithm::SLH_DSA_SHA2_128S, Filled(SLH_FORM.public_key_size - 1, 0x11)).empty());
+    BOOST_CHECK(identifier(NETWORK, Algorithm::ML_DSA_44, Filled(ML_FORM.public_key_size + 1, 0x22)).empty());
+    BOOST_CHECK(identifier(NETWORK, Algorithm::ML_DSA_44, {}).empty());
+
+    // An elliptic-curve key keeps the identifier it has today, which is not
+    // made here. A value that names no algorithm has none.
+    BOOST_CHECK(identifier(NETWORK, Algorithm::ECDSA_SECP256K1, Filled(33, 0x02)).empty());
+    BOOST_CHECK(identifier(NETWORK, Algorithm::ECDSA_SECP256K1, Filled(65, 0x04)).empty());
+    BOOST_CHECK(identifier(NETWORK, NO_ALGORITHM, slh_pub).empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_signature_of_one_network_is_none_on_another)
+{
+    // Through two dispatchers that differ in the network alone. Each handler is
+    // asked directly in its own case below (slhdsa_signs_the_tag_then_the_payload,
+    // mldsa_signs_the_tag_then_the_payload).
+    const std::vector<Revision> schedule = {{Algorithm::ML_DSA_44, 0, Role::STAKE, &sigscheme::MlDsa44Handler()}};
+    const Dispatcher here = MakeDispatcher(schedule, NETWORK);
+    const Dispatcher there = MakeDispatcher(schedule, OTHER_NETWORK);
+
+    BOOST_CHECK(here.Network() == NETWORK);
+    BOOST_CHECK(there.Network() == OTHER_NETWORK);
+
+    SecretBytes secret;
+    std::vector<unsigned char> pub;
+    BOOST_REQUIRE(sigscheme::MakeKey(Algorithm::ML_DSA_44, Filled(32, 0x01), secret, pub));
+
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(here.Sign(Algorithm::ML_DSA_44, Role::STAKE, 0, SignedKind::BLOCK, PAYLOAD, secret, pub, sig)
+                  == SignResult::OK);
+
+    BOOST_CHECK(here.Verify(Algorithm::ML_DSA_44, Role::STAKE, 0, SignedKind::BLOCK, PAYLOAD, pub, sig));
+    BOOST_CHECK(!there.Verify(Algorithm::ML_DSA_44, Role::STAKE, 0, SignedKind::BLOCK, PAYLOAD, pub, sig));
+
+    // A handler is given the network of the dispatcher that asks it, to sign
+    // and to judge, the elliptic-curve handler too, which leaves it out.
+    const FakeHandler ec(Algorithm::ECDSA_SECP256K1, 0xA1, 1);
+    const Dispatcher asking = MakeDispatcher({{Algorithm::ECDSA_SECP256K1, 0, Role::OWN, &ec}}, OTHER_NETWORK);
+
+    std::vector<unsigned char> fake_sig;
+    BOOST_REQUIRE(asking.Sign(Algorithm::ECDSA_SECP256K1, Role::OWN, 0, SignedKind::TRANSACTION, PAYLOAD,
+                              SecretBytes(32, 0x5a), Filled(33, 2), fake_sig)
+                  == SignResult::OK);
+
+    BOOST_REQUIRE_EQUAL(ec.SignCalls().size(), 1U);
+    BOOST_REQUIRE_EQUAL(ec.VerifyCalls().size(), 1U);
+    BOOST_CHECK(ec.SignCalls()[0].network == OTHER_NETWORK);
+    BOOST_CHECK(ec.VerifyCalls()[0].network == OTHER_NETWORK);
 }
 
 BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
@@ -299,7 +472,6 @@ BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
 
     const Row rows[] = {
         {SignedKind::TRANSACTION, true, true},
-        {SignedKind::BALANCE_CLAIM, true, true},
         {SignedKind::SIGNED_MESSAGE, false, true},
         {SignedKind::SCRAPER_MANIFEST, true, true},
         {SignedKind::BLOCK, true, true},
@@ -307,6 +479,7 @@ BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
         {SignedKind::RESEARCH_CLAIM, true, false},
         {SignedKind::MANUAL_CLAIM, true, false},
         {SignedKind::MAGNITUDE_CLAIM, true, false},
+        {SignedKind::BALANCE_CLAIM, true, false},
         {SignedKind::POOL_REGISTRATION, true, false},
         {NO_KIND, false, false},
         {NO_KIND_FAR, false, false},
@@ -323,7 +496,7 @@ BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
         BOOST_CHECK_MESSAGE(!sigscheme::SignsKind(NO_ALGORITHM, row.kind), "kind " << n);
 
         // A post-quantum scheme signs exactly the kinds that have a tag.
-        BOOST_CHECK_MESSAGE(sigscheme::TagBytes(row.kind).empty() == !row.post_quantum, "kind " << n);
+        BOOST_CHECK_MESSAGE(sigscheme::TagBytes(NETWORK, row.kind).has_value() == row.post_quantum, "kind " << n);
     }
 
     // The dispatcher refuses a kind a scheme does not sign before a handler is
@@ -381,8 +554,8 @@ BOOST_AUTO_TEST_CASE(a_kind_is_signed_by_the_schemes_it_belongs_to)
 
 BOOST_AUTO_TEST_CASE(a_kind_that_names_nothing_is_refused)
 {
-    BOOST_CHECK(sigscheme::TagBytes(NO_KIND).empty());
-    BOOST_CHECK(sigscheme::TagBytes(NO_KIND_FAR).empty());
+    BOOST_CHECK(!sigscheme::TagBytes(NETWORK, NO_KIND).has_value());
+    BOOST_CHECK(!sigscheme::TagBytes(NETWORK, NO_KIND_FAR).has_value());
 
     // With no tag the bytes signed would be the payload alone, and a payload
     // can begin with any tag. So the lattice handler refuses the kind, where
@@ -399,10 +572,10 @@ BOOST_AUTO_TEST_CASE(a_kind_that_names_nothing_is_refused)
     BOOST_REQUIRE(pqsig::MlDsaVerify(pub, PAYLOAD.data(), PAYLOAD.size(), bare));
 
     for (const SignedKind kind : {NO_KIND, NO_KIND_FAR}) {
-        BOOST_CHECK(!handler.Verify(kind, PAYLOAD, pub, bare));
+        BOOST_CHECK(!handler.Verify(kind, NETWORK, PAYLOAD, pub, bare));
 
         UnreleasedBytes unused(3, 0xEE);
-        BOOST_CHECK(!handler.Sign(kind, PAYLOAD, secret, random, unused));
+        BOOST_CHECK(!handler.Sign(kind, NETWORK, PAYLOAD, secret, random, unused));
         BOOST_CHECK(unused.empty());
     }
 
@@ -497,50 +670,50 @@ BOOST_AUTO_TEST_CASE(a_schedule_must_be_well_formed)
     const FakeHandler ml(Algorithm::ML_DSA_44, 0xA1, 1);
     const FakeHandler of_no_algorithm(NO_ALGORITHM, 0xA1, 1);
 
-    BOOST_CHECK(Dispatcher::Create({}).has_value());
-    BOOST_CHECK(Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}}).has_value());
-    BOOST_CHECK(Dispatcher::Create({{Algorithm::ML_DSA_44, 200, Role::STAKE, &ml},
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {}).has_value());
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}}).has_value());
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 200, Role::STAKE, &ml},
                                     {Algorithm::ML_DSA_44, 100, Role::STAKE, &ml},
                                     {Algorithm::ECDSA_SECP256K1, 100, Role::OWN, &ec}})
                     .has_value());
-    BOOST_CHECK(Dispatcher::Create({{Algorithm::ML_DSA_44, INT_MAX, Role::OWN | Role::STAKE, &ml}}).has_value());
-    BOOST_CHECK(Dispatcher::Create({{Algorithm::ML_DSA_44, 0, RoleSet{}, &ml}}).has_value());
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, INT_MAX, Role::OWN | Role::STAKE, &ml}}).has_value());
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, RoleSet{}, &ml}}).has_value());
 
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE, nullptr}}).has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, -1, Role::STAKE, &ml}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE, nullptr}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, -1, Role::STAKE, &ml}}).has_value());
 
     // Two rows of one algorithm at one height, wherever they fall in the order.
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 100, Role::STAKE, &ml},
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 100, Role::STAKE, &ml},
                                      {Algorithm::ECDSA_SECP256K1, 100, Role::OWN, &ec},
                                      {Algorithm::ML_DSA_44, 100, RoleSet{}, &ml}})
                      .has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}, {Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}})
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}, {Algorithm::ML_DSA_44, 0, Role::STAKE, &ml}})
                      .has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 5, Role::STAKE, &ml},
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 5, Role::STAKE, &ml},
                                      {Algorithm::ML_DSA_44, 5, Role::STAKE, &ml},
                                      {Algorithm::ML_DSA_44, 9, Role::STAKE, &ml}})
                      .has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 5, Role::STAKE, &ml},
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 5, Role::STAKE, &ml},
                                      {Algorithm::ML_DSA_44, 9, Role::STAKE, &ml},
                                      {Algorithm::ML_DSA_44, 9, Role::STAKE, &ml}})
                      .has_value());
 
     // A handler of another algorithm.
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE, &slh}}).has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE, &sigscheme::EcdsaSecp256k1Handler()}}).has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::SLH_DSA_SHA2_128S, 0, Role::OWN, &sigscheme::MlDsa44Handler()}}).has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ECDSA_SECP256K1, 0, Role::OWN, &sigscheme::SlhDsaSha2_128sHandler()}})
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE, &slh}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE, &sigscheme::EcdsaSecp256k1Handler()}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::SLH_DSA_SHA2_128S, 0, Role::OWN, &sigscheme::MlDsa44Handler()}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ECDSA_SECP256K1, 0, Role::OWN, &sigscheme::SlhDsaSha2_128sHandler()}})
                      .has_value());
 
     // An algorithm that is none, even with a handler that says it is that one.
-    BOOST_CHECK(!Dispatcher::Create({{NO_ALGORITHM, 0, Role::OWN, &of_no_algorithm}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{NO_ALGORITHM, 0, Role::OWN, &of_no_algorithm}}).has_value());
 
     // A role that is none.
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, static_cast<Role>(8), &ml}}).has_value());
-    BOOST_CHECK(!Dispatcher::Create({{Algorithm::ML_DSA_44, 0, Role::STAKE | static_cast<Role>(0x80), &ml}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, static_cast<Role>(8), &ml}}).has_value());
+    BOOST_CHECK(!Dispatcher::Create(NETWORK, {{Algorithm::ML_DSA_44, 0, Role::STAKE | static_cast<Role>(0x80), &ml}}).has_value());
 
     // The real handlers, each under its own algorithm.
-    BOOST_CHECK(Dispatcher::Create({{Algorithm::ECDSA_SECP256K1, 0, Role::OWN | Role::STAKE, &sigscheme::EcdsaSecp256k1Handler()},
+    BOOST_CHECK(Dispatcher::Create(NETWORK, {{Algorithm::ECDSA_SECP256K1, 0, Role::OWN | Role::STAKE, &sigscheme::EcdsaSecp256k1Handler()},
                                     {Algorithm::SLH_DSA_SHA2_128S, 100, Role::OWN, &sigscheme::SlhDsaSha2_128sHandler()},
                                     {Algorithm::ML_DSA_44, 100, Role::STAKE, &sigscheme::MlDsa44Handler()}})
                     .has_value());
@@ -903,19 +1076,19 @@ BOOST_AUTO_TEST_CASE(ecdsa_is_the_key_class_unchanged)
     const sigscheme::IHandler& handler = sigscheme::EcdsaSecp256k1Handler();
 
     UnreleasedBytes of_handler(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, longer, secret, {}, of_handler));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, longer, secret, {}, of_handler));
     BOOST_CHECK(of_handler.empty());
 
     of_handler.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, payload, secret, Filled(1, 0x04), of_handler));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, payload, secret, Filled(1, 0x04), of_handler));
     BOOST_CHECK(of_handler.empty());
 
     of_handler.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, payload, SecretBytes(32, 0x00), {}, of_handler));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, payload, SecretBytes(32, 0x00), {}, of_handler));
     BOOST_CHECK(of_handler.empty());
 
     of_handler.assign(3, 0xEE);
-    BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, payload, secret, {}, of_handler));
+    BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, NETWORK, payload, secret, {}, of_handler));
     BOOST_CHECK(Plain(of_handler) == sig);
 }
 
@@ -941,51 +1114,52 @@ BOOST_AUTO_TEST_CASE(slhdsa_signs_the_tag_then_the_payload)
     // context string, over the tag followed by the payload.
     UnreleasedBytes sig;
     std::vector<unsigned char> of_library_sig;
-    BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, random, sig));
+    BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, NETWORK, PAYLOAD, secret, random, sig));
 
     const std::vector<unsigned char> message = Tagged(SignedKind::TRANSACTION, PAYLOAD);
     BOOST_REQUIRE(pqsig::SlhDsaSign(of_library.secret, message.data(), message.size(), random.data(), of_library_sig));
     BOOST_CHECK(Plain(sig) == of_library_sig);
     BOOST_CHECK(pqsig::SlhDsaVerify(pub, message.data(), message.size(), sig));
 
-    BOOST_CHECK(handler.Verify(SignedKind::TRANSACTION, PAYLOAD, pub, sig));
+    BOOST_CHECK(handler.Verify(SignedKind::TRANSACTION, NETWORK, PAYLOAD, pub, sig));
+    BOOST_CHECK(!handler.Verify(SignedKind::TRANSACTION, OTHER_NETWORK, PAYLOAD, pub, sig));
 
     // A signature over one kind of thing is not a signature over another, and
     // not one over the tag and the payload as a payload of no kind.
     for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
         if (kind != SignedKind::TRANSACTION) {
-            BOOST_CHECK(!handler.Verify(kind, PAYLOAD, pub, sig));
+            BOOST_CHECK(!handler.Verify(kind, NETWORK, PAYLOAD, pub, sig));
         }
     }
 
-    BOOST_CHECK(!handler.Verify(NO_KIND, message, pub, sig));
+    BOOST_CHECK(!handler.Verify(NO_KIND, NETWORK, message, pub, sig));
 
     // A random value of the wrong length is refused. What the output held
     // before is gone whenever nothing is signed.
     UnreleasedBytes unused(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, Filled(15, 0x04), unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, PAYLOAD, secret, Filled(15, 0x04), unused));
     BOOST_CHECK(unused.empty());
 
     unused.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, {}, unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, PAYLOAD, secret, {}, unused));
     BOOST_CHECK(unused.empty());
 
     unused.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(NO_KIND, PAYLOAD, secret, random, unused));
+    BOOST_CHECK(!handler.Sign(NO_KIND, NETWORK, PAYLOAD, secret, random, unused));
     BOOST_CHECK(unused.empty());
 
     // A secret of the wrong length signs nothing.
     unused.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::TRANSACTION, NETWORK, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
     BOOST_CHECK(unused.empty());
 
     // A payload of no bytes is a payload: the tag alone is signed.
     UnreleasedBytes of_nothing;
-    BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, {}, secret, random, of_nothing));
-    BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, {}, pub, of_nothing));
-    BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, {}, pub, of_nothing));
+    BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, NETWORK, {}, secret, random, of_nothing));
+    BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, NETWORK, {}, pub, of_nothing));
+    BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, NETWORK, {}, pub, of_nothing));
 
-    const std::vector<unsigned char> tag_alone = ExpectedTag(SignedKind::SIGNED_MESSAGE);
+    const std::vector<unsigned char> tag_alone = ExpectedTag(NETWORK, SignedKind::SIGNED_MESSAGE);
     BOOST_CHECK(pqsig::SlhDsaVerify(pub, tag_alone.data(), tag_alone.size(), of_nothing));
 }
 
@@ -1009,39 +1183,40 @@ BOOST_AUTO_TEST_CASE(mldsa_signs_the_tag_then_the_payload)
 
     UnreleasedBytes sig;
     std::vector<unsigned char> of_library_sig;
-    BOOST_REQUIRE(handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, random, sig));
+    BOOST_REQUIRE(handler.Sign(SignedKind::BLOCK, NETWORK, PAYLOAD, secret, random, sig));
 
     const std::vector<unsigned char> message = Tagged(SignedKind::BLOCK, PAYLOAD);
     BOOST_REQUIRE(pqsig::MlDsaSign(of_library.secret, message.data(), message.size(), random.data(), of_library_sig));
     BOOST_CHECK(Plain(sig) == of_library_sig);
     BOOST_CHECK(pqsig::MlDsaVerify(pub, message.data(), message.size(), sig));
 
-    BOOST_CHECK(handler.Verify(SignedKind::BLOCK, PAYLOAD, pub, sig));
+    BOOST_CHECK(handler.Verify(SignedKind::BLOCK, NETWORK, PAYLOAD, pub, sig));
+    BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, OTHER_NETWORK, PAYLOAD, pub, sig));
 
     for (const SignedKind kind : sigscheme::ALL_SIGNED_KINDS) {
         if (kind != SignedKind::BLOCK) {
-            BOOST_CHECK(!handler.Verify(kind, PAYLOAD, pub, sig));
+            BOOST_CHECK(!handler.Verify(kind, NETWORK, PAYLOAD, pub, sig));
         }
     }
 
-    BOOST_CHECK(!handler.Verify(NO_KIND, message, pub, sig));
+    BOOST_CHECK(!handler.Verify(NO_KIND, NETWORK, message, pub, sig));
 
     UnreleasedBytes unused(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, Filled(31, 0x04), unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, NETWORK, PAYLOAD, secret, Filled(31, 0x04), unused));
     BOOST_CHECK(unused.empty());
 
     unused.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, secret, Filled(33, 0x04), unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, NETWORK, PAYLOAD, secret, Filled(33, 0x04), unused));
     BOOST_CHECK(unused.empty());
 
     unused.assign(3, 0xEE);
-    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
+    BOOST_CHECK(!handler.Sign(SignedKind::BLOCK, NETWORK, PAYLOAD, Filled(secret.size() - 1, 0x5a), random, unused));
     BOOST_CHECK(unused.empty());
 
     UnreleasedBytes of_nothing;
-    BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, {}, secret, random, of_nothing));
-    BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, {}, pub, of_nothing));
-    BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, {}, pub, of_nothing));
+    BOOST_REQUIRE(handler.Sign(SignedKind::SIGNED_MESSAGE, NETWORK, {}, secret, random, of_nothing));
+    BOOST_CHECK(handler.Verify(SignedKind::SIGNED_MESSAGE, NETWORK, {}, pub, of_nothing));
+    BOOST_CHECK(!handler.Verify(SignedKind::BLOCK, NETWORK, {}, pub, of_nothing));
 }
 
 BOOST_AUTO_TEST_CASE(a_guarded_signing_releases_what_verifies)
@@ -1067,15 +1242,15 @@ BOOST_AUTO_TEST_CASE(a_guarded_signing_releases_what_verifies)
     std::vector<unsigned char> first = Filled(9000, 0xEE);
     std::vector<unsigned char> second = Filled(3, 0xEE);
     BOOST_REQUIRE(sign(100, SignedKind::TRANSACTION, secret, pub, first) == SignResult::OK);
-    BOOST_REQUIRE(sign(100, SignedKind::BALANCE_CLAIM, secret, pub, second) == SignResult::OK);
+    BOOST_REQUIRE(sign(100, SignedKind::SIGNED_MESSAGE, secret, pub, second) == SignResult::OK);
     BOOST_CHECK_EQUAL(first.size(), SLH_FORM.signature_size);
     BOOST_CHECK_EQUAL(second.size(), SLH_FORM.signature_size);
 
     // Each verifies as the kind it was signed for and as no other: the kind
     // given to the dispatcher is the kind both workers signed.
     BOOST_CHECK(verify(SignedKind::TRANSACTION, first));
-    BOOST_CHECK(verify(SignedKind::BALANCE_CLAIM, second));
-    BOOST_CHECK(!verify(SignedKind::BALANCE_CLAIM, first));
+    BOOST_CHECK(verify(SignedKind::SIGNED_MESSAGE, second));
+    BOOST_CHECK(!verify(SignedKind::SIGNED_MESSAGE, first));
     BOOST_CHECK(!verify(SignedKind::TRANSACTION, second));
 
     // The signature is checked against the public key the caller holds. With
@@ -1399,7 +1574,7 @@ BOOST_AUTO_TEST_CASE(timing, *boost::unit_test::disabled())
         std::vector<unsigned char> sig;
 
         int64_t start = GetTimeMicros();
-        BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, PAYLOAD, secret, random, one));
+        BOOST_REQUIRE(handler.Sign(SignedKind::TRANSACTION, NETWORK, PAYLOAD, secret, random, one));
         one_ms += (GetTimeMicros() - start) / 1000.0;
 
         start = GetTimeMicros();

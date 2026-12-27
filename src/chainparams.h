@@ -11,9 +11,11 @@
 #include "consensus/params.h"
 #include "protocol.h"
 #include "sigscheme.h"
+#include "util/check.h"
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -90,12 +92,18 @@ public:
     const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
     const CCheckpointData& Checkpoints() const { return checkpointData; }
     //! EXPERIMENTAL. The signature schemes of this chain and the heights their
-    //! rules take effect at. The node asks it before it signs anything, and
-    //! signs through it except for a signed message, whose compact form the
-    //! key class makes (sigscheme_node.h).
-    const sigscheme::Dispatcher& SignatureSchemes() const { return m_signature_schemes; }
+    //! rules take effect at, as the chain's own parameters give them: the
+    //! elliptic-curve scheme from the first block, and the post-quantum schemes
+    //! from BlockV16Height. It does not follow the -blockv16height override.
+    //! What signs or judges asks the free function SignatureSchemes() below,
+    //! which does. The reference is good while this chain is the selected one.
+    const sigscheme::Dispatcher& OwnSignatureSchemes() const { return *Assert(m_signature_schemes); }
 protected:
-    CChainParams();
+    CChainParams() = default;
+
+    //! Build this chain's schedule from its message start and BlockV16Height.
+    //! Each chain's constructor calls it once both are set.
+    void SetSignatureSchemes();
 
     Consensus::Params consensus;
     CMessageHeader::MessageStartChars pchMessageStart;
@@ -108,7 +116,7 @@ protected:
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
     MapMasterKeys masterkeys;
-    sigscheme::Dispatcher m_signature_schemes;
+    std::optional<sigscheme::Dispatcher> m_signature_schemes;
 };
 
 /**
@@ -325,6 +333,17 @@ inline bool IsV16Enabled(int nHeight)
 {
     return nHeight >= GetBlockV16Height();
 }
+
+//!
+//! \brief The signature schemes in force on the selected chain. This is the
+//! chain's own schedule (CChainParams::OwnSignatureSchemes()), unless the hidden
+//! -blockv16height argument is honoured and set: the post-quantum schemes then
+//! begin at that height, as IsV16Enabled() says. The node signs through it
+//! (sigscheme_node.h). A schedule made for an override stays valid for the life
+//! of the program. The chain's own is good while that chain is the selected
+//! one, which outside the unit tests is from startup on.
+//!
+const sigscheme::Dispatcher& SignatureSchemes();
 
 //!
 //! \brief GetMessageContractDisableHeight. The block height at which transaction MESSAGE
