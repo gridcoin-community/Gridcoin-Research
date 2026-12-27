@@ -29,8 +29,8 @@
 #include <stdexcept>
 #include <utility>
 
-QmlCoreBridge::QmlCoreBridge(ShellAdapter& shell)
-    : QObject(nullptr), m_shell(shell)
+QmlCoreBridge::QmlCoreBridge(ShellAdapter& shell, Notifier* notifier)
+    : QObject(nullptr), m_shell(shell), m_notifier(notifier)
 {
 }
 
@@ -48,7 +48,15 @@ QString QmlCoreBridge::takePendingUri()
 
 void QmlCoreBridge::error(const QString& caption, const QString& message, bool modal)
 {
-    m_shell.notifyCoreMessage(caption, message, modal);
+    if (modal || !m_notifier) {
+        m_shell.notifyCoreMessage(caption, message, modal);
+        return;
+    }
+    // The root logs a message it shows in a window; any other route is logged
+    // here, so each message is logged once.
+    if (m_notifier->notify(Notifier::Error, caption, message) != Notifier::Window) {
+        GUILogPrintf("core message: %s: %s", caption.toStdString(), message.toStdString());
+    }
 }
 
 void QmlCoreBridge::update(const QString& caption, const QString& version, int update_version, const QString& message)
@@ -125,7 +133,7 @@ QObject* QmlFrontEnd::construct()
                                   " did not load; the QML errors are on stderr and in the GUI log "
                                   "(debug.log, or debug_gui.log under -multiprocess)");
     }
-    m_bridge = std::make_unique<QmlCoreBridge>(m_provider->shell());
+    m_bridge = std::make_unique<QmlCoreBridge>(m_provider->shell(), &m_provider->notifier());
     return m_bridge.get();
 }
 

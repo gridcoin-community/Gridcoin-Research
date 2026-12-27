@@ -10,22 +10,31 @@
 
 #include <interfaces/wallet_tx_channel.h>
 #include <interfaces/wallet_tx_record.h>
+#include <logging.h>
 #include <qt/bitcoinunits.h>
 #include <qt/quick/notifier.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/transactiontablemodel.h>
 
 #include <QApplication>
+#include <QMessageBox>
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QQmlExpression>
+#include <QQuickWindow>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QVariant>
 
 #include <atomic>
+#include <chrono>
+#include <functional>
+#include <list>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +47,8 @@
 //!
 
 namespace {
+
+using namespace std::chrono_literals;
 
 //! The carried root, as gridcoinresearch-qml loads it.
 const QUrl ROOT_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/WindowManager.qml")};
@@ -65,6 +76,35 @@ public:
         };
         return result;
     }
+};
+
+//! Counts the core logger's lines that hold a text.
+class LogCounter
+{
+public:
+    explicit LogCounter(std::string needle)
+        : m_needle(std::move(needle)), m_callback(LogInstance().PushBackCallback([this](const std::string& line) {
+              // Runs under the logger's own lock, so it must not log.
+              std::lock_guard<std::mutex> lock(m_mutex);
+              if (line.find(m_needle) != std::string::npos) ++m_count;
+          }))
+    {
+    }
+    ~LogCounter() { LogInstance().DeleteCallback(m_callback); }
+    LogCounter(const LogCounter&) = delete;
+    LogCounter& operator=(const LogCounter&) = delete;
+
+    int count() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_count;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    const std::string m_needle;
+    int m_count{0};
+    std::list<std::function<void(const std::string&)>>::iterator m_callback;
 };
 
 //! Qt quits its event loop when the last window closes unless told otherwise.
@@ -109,6 +149,12 @@ QVariant Evaluate(QmlFrontEnd& fe, const QString& expression, QString& error)
     QVariant value = expr.evaluate();
     error = expr.hasError() ? expr.error().toString() : QString();
     return value;
+}
+
+QQuickWindow* RootWindow(QmlFrontEnd& fe, const char* name)
+{
+    QObject* root = fe.rootObject();
+    return root ? qobject_cast<QQuickWindow*>(root->property(name).value<QObject*>()) : nullptr;
 }
 
 } // namespace
@@ -177,6 +223,65 @@ void QmlNotifierTests::oneRouteEach()
         QCOMPARE(to_window.at(0).at(1).toString(), QStringLiteral("text"));
         QCOMPARE(to_window.at(0).at(2).toBool(), false);
     }
+}
+
+void QmlNotifierTests::coreMessageRoutes()
+{
+    qml_test::QueuingFrontEnd fe;
+    QmlProvider provider(fe);
+    QmlCoreBridge bridge(provider.shell(), &provider.notifier());
+    RecordingService recorder;
+    provider.notifier().setBackend(recorder.backend());
+    QSignalSpy to_window(&provider.shell(), &ShellAdapter::coreMessage);
+    LogCounter log("core message: caption");
+
+    // Not modal: one error notice, logged once.
+    bridge.error(QStringLiteral("caption"), QStringLiteral("text"), false);
+    QCOMPARE(static_cast<int>(recorder.m_notices.size()), 1);
+    QCOMPARE(recorder.m_notices.at(0).kind, Notifier::Error);
+    QCOMPARE(recorder.m_notices.at(0).title, QStringLiteral("caption"));
+    QCOMPARE(recorder.m_notices.at(0).text, QStringLiteral("text"));
+    QCOMPARE(to_window.count(), 0);
+    QCOMPARE(log.count(), 1);
+
+    // Modal: a window, even with a service.
+    bridge.error(QStringLiteral("caption"), QStringLiteral("text"), true);
+    QCOMPARE(static_cast<int>(recorder.m_notices.size()), 1);
+    QCOMPARE(to_window.count(), 1);
+    QCOMPARE(to_window.at(0).at(2).toBool(), true);
+
+    // Not modal and no service: a window, which the root logs.
+    recorder.m_available = false;
+    bridge.error(QStringLiteral("caption"), QStringLiteral("text"), false);
+    QCOMPARE(static_cast<int>(recorder.m_notices.size()), 1);
+    QCOMPARE(to_window.count(), 2);
+    QCOMPARE(to_window.at(1).at(2).toBool(), false);
+    QCOMPARE(log.count(), 1);
+    QVERIFY(!qobject_cast<QMessageBox*>(QApplication::activeModalWidget()));
+}
+
+void QmlNotifierTests::unansweredClickKeepsItsWindow()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    std::atomic<int> disconnects{0};
+    RecordingService recorder;
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.provider().notifier().setBackend(recorder.backend());
+    fe.attachModels(harness.bundle());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    GuiIpcInfo info;
+    info.core_paths.config_file = dir.filePath(QStringLiteral("missing.conf")).toStdString();
+    fe.setIpcConnectionInfo(info);
+    QSignalSpy to_window(&fe.provider().shell(), &ShellAdapter::coreMessage);
+
+    // The answer to the user's own click is a window, not a notice that can
+    // pass unseen.
+    QVERIFY(!fe.provider().settings().openConfigFile());
+    QCOMPARE(to_window.count(), 1);
+    QCOMPARE(static_cast<int>(recorder.m_notices.size()), 0);
 }
 
 void QmlNotifierTests::oneNoticePerTransaction()
@@ -354,23 +459,49 @@ void QmlNotifierTests::rootShowsNotices()
 {
     NoQuitOnLastWindow no_quit;
     std::atomic<int> disconnects{0};
+    RecordingService recorder;
     qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    fe.provider().notifier().setBackend(recorder.backend());
     fe.construct();
     QVERIFY2(fe.rootObject(), "the root did not load");
     fe.showMain(false);
 
+    // The one function a view shows a notice with.
+    QString error;
+    for (const char* kind : {"information", "warning", "error"}) {
+        Evaluate(fe, QStringLiteral("showNotice(\"%1\", \"t\", \"x\")").arg(QLatin1String(kind)), error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+    QCOMPARE(static_cast<int>(recorder.m_notices.size()), 3);
+    QCOMPARE(recorder.m_notices.at(0).kind, Notifier::Information);
+    QCOMPARE(recorder.m_notices.at(1).kind, Notifier::Warning);
+    QCOMPARE(recorder.m_notices.at(2).kind, Notifier::Error);
+
     // The root follows its tray icon. The offscreen platform has none that
-    // shows messages.
+    // shows messages, so with no service an error ends in a window, its markup
+    // shown as text.
     QObject* tray_icon = fe.provider().notifier().trayIcon();
     QVERIFY(tray_icon);
     QCOMPARE(tray_icon->objectName(), QStringLiteral("trayIcon"));
     QVERIFY(!(tray_icon->property("available").toBool() && tray_icon->property("supportsMessages").toBool()));
     // Qt.labs.platform's Information, Warning and Critical.
-    QString error;
     const std::vector<std::pair<Notifier::Kind, int>> icons{
         {Notifier::Information, 1}, {Notifier::Warning, 2}, {Notifier::Error, 3}};
     for (const auto& [kind, icon] : icons) {
         QCOMPARE(Evaluate(fe, QStringLiteral("trayMessageIcon(%1)").arg(static_cast<int>(kind)), error).toInt(), icon);
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
+    recorder.m_available = false;
+    Evaluate(fe, QStringLiteral("showNotice(\"error\", \"<b>t</b>\", \"<b>x</b>\")"), error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY2(qml_test::PumpUntil([&] {
+                 QQuickWindow* window = RootWindow(fe, "coreMessageWindow");
+                 return window && window->isVisible();
+             }, 2s),
+             "the notice had no window");
+    QCOMPARE(RootWindow(fe, "coreMessageWindow")->property("text").toString(), QStringLiteral("<b>x</b>"));
+    QObject* caption = RootWindow(fe, "coreMessageWindow")->findChild<QObject*>(QStringLiteral("coreMessageCaption"));
+    QVERIFY(caption);
+    QCOMPARE(caption->property("text").toString(), QStringLiteral("<b>t</b>"));
+    QCOMPARE(caption->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
 }

@@ -304,7 +304,7 @@ warning or an error, a core-message window.
 |---|---|---|
 | `marker` | property, constant | Identifies the provider that owns the instance. |
 | `trayIcon` | property, object, writable | The root's tray icon, set by the root. Whether it can show a message is read for each notice. |
-| `notify(kind, title, text)` | invokable | Shows a translated text. `kind` is `Notifier.Information`, `Notifier.Warning` or `Notifier.Error`. Returns the route: `Notifier.System`, `Notifier.Tray`, `Notifier.Window` or `Notifier.Dropped`, the last for information that neither the service nor the tray can show. |
+| `notify(kind, title, text)` | invokable | Shows a translated text. `kind` is `Notifier.Information`, `Notifier.Warning` or `Notifier.Error`. Returns the route: `Notifier.System`, `Notifier.Tray`, `Notifier.Window` or `Notifier.Dropped`, the last for information that neither the service nor the tray can show. The root's `showNotice(kind, title, text)` calls it. |
 | `trayNotice(kind, title, text)` | signal | A notice for the root's tray icon. |
 
 The notifier shows one notice for each new wallet transaction, with the Widgets front end's
@@ -339,7 +339,7 @@ signals and return, so the core thread is never held by QML.
 
 | Slot | Effect |
 |---|---|
-| `error(caption, message, modal)` | `Shell.coreMessage`. Every message is delivered queued; a modal one is also written to the GUI log and stderr when it is posted. |
+| `error(caption, message, modal)` | Modal: `Shell.coreMessage`. Not modal: an error notice through `Notifier`, which ends on `Shell.coreMessage` when neither the system nor the tray can show it. Every message is delivered queued; a modal one is also written to the GUI log and stderr when it is posted. |
 | `update(caption, version, updateVersion, message)` | `Shell.updateAvailable`. |
 | `handleURI(uri)` | Stores the URI as `pendingUri` and emits `pendingUriChanged`. |
 
@@ -547,9 +547,10 @@ The gate's serial closures capture what they need of the `Wallet&`, the request'
 
 ## 7. Core messages
 
-A core message raised in the GUI process while the main window exists reaches
+A modal core message raised in the GUI process while the main window exists reaches
 `Shell.coreMessage` queued, from whatever thread raised it, and that thread never waits for
-the QML front end. `Settings.openConfigFile()` emits the signal itself, non-modal, on the GUI
+the QML front end. One that is not modal is queued the same way and becomes a notice of
+`Notifier`, which reaches `Shell.coreMessage` only when nothing else can show it. `Settings.openConfigFile()` emits the signal itself, non-modal, on the GUI
 thread. Under `-multiprocess`, messages raised in the daemon stay in the
 daemon's log and stderr. A message raised while no main window exists (before it is
 constructed, or once teardown has cleared it after the event loop) is not shown, and is
@@ -580,9 +581,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
 - Once a quit is requested, the queued messages are cleared and not shown; each is already
   in the GUI log.
 - Who logs what: the front end writes each modal message to the GUI log and stderr when it
-  is posted, and the root writes each non-modal message to the GUI log when it is delivered,
-  so every message the root receives reaches the GUI log once, whether or not a window shows
-  it. A non-modal message posted after the event loop has returned, before teardown clears
+  is posted. A non-modal one is logged when it is delivered, by the core bridge when it
+  became a notice and otherwise by the root, so each reaches the GUI log once, whether or not
+  a window shows it. A non-modal message posted after the event loop has returned, before teardown clears
   the main window, is never delivered and is not logged, as before.
 - Under `QApplication`, `QCoreApplication::quit()` and a quit the platform posts close only
   top-level widgets: no quit closes a QML window, so the root's close handler sees only the

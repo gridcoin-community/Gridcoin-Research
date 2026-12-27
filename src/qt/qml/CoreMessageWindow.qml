@@ -64,7 +64,9 @@ Window {
         }
         Label {
             id: captionLabel
+            objectName: "coreMessageCaption"
             text: coreMessageWindow.caption
+            textFormat: Text.PlainText
             font.bold: true
             color: MMPTheme.textColor
             elide: Text.ElideRight

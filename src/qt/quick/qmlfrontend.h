@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 
+class Notifier;
 class QQmlEngine;
 class QWindow;
 class ShellAdapter;
@@ -29,7 +30,8 @@ class QmlCoreBridge : public QObject
     Q_OBJECT
 
 public:
-    explicit QmlCoreBridge(ShellAdapter& shell);
+    //! Without a notifier, every message goes to the shell.
+    explicit QmlCoreBridge(ShellAdapter& shell, Notifier* notifier = nullptr);
 
     //! The URI is kept until the send screen's adapter claims it.
     QString pendingUri() const;
@@ -37,7 +39,9 @@ public:
     QString takePendingUri();
 
 public Q_SLOTS:
-    //! A core message: emitted on Shell.coreMessage.
+    //! A core message. A modal one is emitted on Shell.coreMessage; one that is
+    //! not modal becomes a notice, which ends there too when nothing else can
+    //! show it.
     void error(const QString& caption, const QString& message, bool modal);
     void update(const QString& caption, const QString& version, int update_version, const QString& message);
     //! Stores the URI as the pending one and signals it.
@@ -48,6 +52,7 @@ Q_SIGNALS:
 
 private:
     ShellAdapter& m_shell;
+    Notifier* m_notifier;
     QString m_pending_uri;
 };
 

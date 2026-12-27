@@ -224,6 +224,14 @@ Item {
              : SystemTrayIcon.Information
     }
 
+    // A desktop notice. kind is "information", "warning" or "error"; title and
+    // text are plain, translated text.
+    function showNotice(kind, title, text) {
+        Notifier.notify(kind === "error" ? Notifier.Error
+                        : kind === "warning" ? Notifier.Warning
+                        : Notifier.Information, title, text)
+    }
+
     function showOnboardingWindow() {
         var component = Qt.createComponent("OnboardingWindow.qml")
         onboardingWindow = component.createObject(root)

@@ -15,6 +15,8 @@ class QmlNotifierTests : public QObject
 private Q_SLOTS:
     void oneRouteEach_data();
     void oneRouteEach();
+    void coreMessageRoutes();
+    void unansweredClickKeepsItsWindow();
     void oneNoticePerTransaction();
     void noticeTexts();
     void onlyTheTitleWhileMasked();
