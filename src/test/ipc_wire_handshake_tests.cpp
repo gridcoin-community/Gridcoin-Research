@@ -84,6 +84,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -506,6 +507,52 @@ struct WalletServingInit : interfaces::Init {
 
     CWallet* m_wallet{nullptr};
 };
+
+//! A transaction source that answers every getRowDetail with one detail. The
+//! other calls are not under test.
+class OneDetailTxSource final : public interfaces::WalletTxSource
+{
+public:
+    explicit OneDetailTxSource(GRC::WalletTxDetail detail) : m_detail(std::move(detail)) {}
+
+    void registerView(int, GRC::FilterSpec, int, int) override {}
+    void unregisterView(int) override {}
+    void setViewSort(int, int, int) override {}
+    void setViewFilter(int, GRC::FilterSpec) override {}
+    void setViewLimit(int, int) override {}
+    GRC::RowsResult getRows(int, int, int) override { return {}; }
+    GRC::RowsResult getAllRows(int) override { return {}; }
+    int rowForKey(int, const uint256&, int) override { return -1; }
+    GRC::WalletTxDetail getRowDetail(const uint256&, int) override { return m_detail; }
+    void prime(bool, int64_t) override {}
+    std::vector<GRC::WalletEvent> drainEvents(std::size_t) override { return {}; }
+    void noteAddressBookChanged(const std::string&, const std::string&) override {}
+
+private:
+    const GRC::WalletTxDetail m_detail;
+};
+
+struct TxDetailServingInit : interfaces::Init {
+    explicit TxDetailServingInit(GRC::WalletTxDetail detail) : m_detail(std::move(detail)) {}
+
+    std::shared_ptr<interfaces::WalletTxSource> makeWalletTxSource() override
+    {
+        return std::make_shared<OneDetailTxSource>(m_detail);
+    }
+
+    GRC::WalletTxDetail m_detail;
+};
+
+//! \p sent as the client receives it from getRowDetail over the real wire.
+GRC::WalletTxDetail TxDetailOverTheWire(const GRC::WalletTxDetail& sent)
+{
+    WireLink link([&sent](int) -> std::unique_ptr<interfaces::Init> {
+        return std::make_unique<TxDetailServingInit>(sent);
+    });
+    const std::shared_ptr<interfaces::WalletTxSource> source = link.client->makeWalletTxSource();
+    BOOST_REQUIRE(source != nullptr);
+    return source->getRowDetail(uint256(), 0);
+}
 
 //! The in-process wallet, but answering setAutoUnlockSecret with a byte no
 //! AutoUnlockSetupResult of this build has, as a core of a later build could. Every other
@@ -1330,6 +1377,54 @@ BOOST_AUTO_TEST_CASE(wire_capability_kind_out_of_range_is_refused)
     BOOST_CHECK(!fx.wallet.IpcCapability({}).has_value());
 
     wallet.reset();
+}
+
+// A transaction's detail over the real wire. Each presence flag sits beside a
+// value of the same name in the schema, where mpgen once read it as that value's
+// companion and carried it nowhere, so the values are checked with the flags.
+BOOST_AUTO_TEST_CASE(wire_tx_detail_carries_its_presence_flags)
+{
+    GRC::WalletTxDetail sent;
+    sent.found = true;
+    sent.has_fee = true;
+    sent.fee = 1000;
+    sent.has_block_hash = true;
+    sent.block_hash = "b10c";
+    sent.debits.resize(2);
+    sent.debits[0].has_address = true;
+    sent.debits[0].address = "to";
+    sent.debits[1].amount = 7;
+    sent.inputs.resize(2);
+    sent.inputs[0].has_address = true;
+    sent.inputs[0].address = "from";
+    sent.inputs[1].amount = 8;
+
+    const GRC::WalletTxDetail got = TxDetailOverTheWire(sent);
+    BOOST_CHECK(got.found);
+    BOOST_CHECK(got.has_fee);
+    BOOST_CHECK_EQUAL(got.fee, 1000);
+    BOOST_CHECK(got.has_block_hash);
+    BOOST_CHECK_EQUAL(got.block_hash, "b10c");
+    BOOST_REQUIRE_EQUAL(got.debits.size(), 2U);
+    BOOST_CHECK(got.debits[0].has_address);
+    BOOST_CHECK_EQUAL(got.debits[0].address, "to");
+    BOOST_CHECK(!got.debits[1].has_address);
+    BOOST_CHECK_EQUAL(got.debits[1].amount, 7);
+    BOOST_REQUIRE_EQUAL(got.inputs.size(), 2U);
+    BOOST_CHECK(got.inputs[0].has_address);
+    BOOST_CHECK_EQUAL(got.inputs[0].address, "from");
+    BOOST_CHECK(!got.inputs[1].has_address);
+    BOOST_CHECK_EQUAL(got.inputs[1].amount, 8);
+
+    // The flags also arrive unset, beside values that are set.
+    sent.has_fee = false;
+    sent.has_block_hash = false;
+
+    const GRC::WalletTxDetail unset = TxDetailOverTheWire(sent);
+    BOOST_CHECK(!unset.has_fee);
+    BOOST_CHECK_EQUAL(unset.fee, 1000);
+    BOOST_CHECK(!unset.has_block_hash);
+    BOOST_CHECK_EQUAL(unset.block_hash, "b10c");
 }
 
 // Autounlock setup over the real wire: the passphrase crosses as Data, the result as a byte

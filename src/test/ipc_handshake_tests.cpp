@@ -427,6 +427,21 @@ BOOST_AUTO_TEST_CASE(handshake_rejects_gui_newer_minor)
     BOOST_CHECK(!r.ok);
 }
 
+// This build's own version against a node of schema 5.0, the one 5.5.3.0 has. Such
+// a node leaves the transaction detail's presence flags unset, so the GUI has to
+// refuse it. A later major refuses it too, with another message.
+BOOST_AUTO_TEST_CASE(handshake_of_this_build_rejects_a_schema_5_0_node)
+{
+    FakeInit f;
+    f.build = ipc::GetLocalBuildInfo();
+    f.build.schema_major = 5;
+    f.build.schema_minor = 0;
+    f.ident.network = "main";
+    const auto r = ipc::ClientHandshake(f, "c", "main");
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK(r.error.find("Update the node") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(handshake_rejects_network_mismatch)
 {
     const auto local = MakeLocal();

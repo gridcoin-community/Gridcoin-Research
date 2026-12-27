@@ -150,6 +150,13 @@ struct WalletEvent $Proxy.wrap("GRC::WalletEvent") {
 
 # --- Transaction detail (GRC::WalletTxDetail + nested DebitOut / InputInfo) ---
 
+# hasAddress, hasFee and hasBlockHash below each sit beside a field named
+# address, fee or blockHash, so mpgen reads them as that field's presence
+# companion and maps no member to them (mergeFields in mp/gen.cpp): has_address,
+# has_fee and has_block_hash never crossed. They are plain members beside plain
+# values, so the *Present fields carry them under names that pair with no field.
+# The old ordinals stay, because they are released, and carry nothing.
+
 # Generic string pair for WalletTxDetail.stake_info (vector<pair<string,string>>).
 struct StrPair {
     first @0 :Text;
@@ -161,6 +168,7 @@ struct DebitOut $Proxy.wrap("GRC::WalletTxDetail::DebitOut") {
     address @1 :Text;
     label @2 :Text;
     amount @3 :Int64;
+    addressPresent @4 :Bool $Proxy.name("has_address");
 }
 
 struct InputInfo $Proxy.wrap("GRC::WalletTxDetail::InputInfo") {
@@ -168,6 +176,7 @@ struct InputInfo $Proxy.wrap("GRC::WalletTxDetail::InputInfo") {
     address @1 :Text;
     amount @2 :Int64;
     isMine @3 :Bool $Proxy.name("is_mine");
+    addressPresent @4 :Bool $Proxy.name("has_address");
 }
 
 struct WalletTxDetail $Proxy.wrap("GRC::WalletTxDetail") {
@@ -210,4 +219,6 @@ struct WalletTxDetail $Proxy.wrap("GRC::WalletTxDetail") {
     verboseCredits @36 :List(Int64) $Proxy.name("verbose_credits");
     txDump @37 :Text $Proxy.name("tx_dump");
     inputs @38 :List(InputInfo);
+    feePresent @39 :Bool $Proxy.name("has_fee");
+    blockHashPresent @40 :Bool $Proxy.name("has_block_hash");
 }
