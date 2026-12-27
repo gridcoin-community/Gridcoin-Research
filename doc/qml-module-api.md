@@ -323,12 +323,13 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
 | `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits, false when the close is refused. Once `quitRequested` is true it always returns true. Before that, with minimise-on-close on and a system tray, it emits `minimizeRequested` and returns false; with minimise-to-tray on too, and on macOS, it emits `hideToTrayRequested` instead. In every other case it is a `requestExit()`. Without a tray there is no minimise and no hide. |
-| `requestExit()` | invokable | The tray's Quit, and a close that neither minimises nor hides. With confirm-on-close on it emits `exitConfirmationRequested` and returns false; a further call while the question is open emits it again. It asks nothing on macOS, or when the program is going to end anyway: `quitRequested` is true, a held quit waits, or closing an open notice ends it (section 6). When it asks nothing it makes the user's quit, as `requestQuit()`: true when the quit was made or had been requested before, false when it is held. |
+| `requestExit()` | invokable | Exit in the menus, Ctrl+Q, the tray's Quit, and a close that neither minimises nor hides. With confirm-on-close on it emits `exitConfirmationRequested` and returns false; a further call while the question is open emits it again. It asks nothing on macOS, or when the program is going to end anyway: `quitRequested` is true, a held quit waits, or closing an open notice ends it (section 6). When it asks nothing it makes the user's quit, as `requestQuit()`: true when the quit was made or had been requested before, false when it is held. |
 | `answerExitConfirmation(yes)` | invokable | Answers the open question and emits `exitConfirmationClosed`. Yes makes the user's quit, which can still be held. Ignored while no question is open. |
 | `hidesWhenMinimized()` | invokable | True when a minimised main window belongs in the tray: minimise-to-tray is on, there is a tray and `quitRequested` is false. The main window then hides itself when it is minimised, and a `-min` start does not show it. Always false on macOS. |
 | `prepareWindow(window)` | invokable | Gives the main window its saved position, size and maximised state, before it is first shown, and starts to follow it. The front end stores them in `hideMain()`, the first step of the detach, under the settings key `QmlMainWindowGeometry` of the node's group; on Wayland without the position, which a program does not learn there. Without models attached nothing is read or stored. |
 | `minimizeWindow()`, `restoreWindow()` | invokables | Minimise the prepared window, or show it un-minimised. It comes back in its place, and a maximised window maximised, also when it was hidden; on Wayland the compositor chooses the place. |
-| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message, the exit question or the About window, for a further exit while the question is open, and when the last core message or the question is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; and the About window after opening its version window. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message, the exit question or the About window, for a further exit while the question is open, and when the last core message or the question is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; the main window's `openDebugWindow()` after raising the open one; and the About window after opening its version window. |
+| `openLink(link)` | invokable, enum `Link` | Opens one page in the browser: `BlockExplorer`, `Exchange`, `BoincStatistics`, `Chat`, `Website`, `Boinc`, `Wiki`, `Faq` or `Guides`. The adapter holds the addresses, which are the Widgets ones, so QML never builds one. False, with one line in the GUI log, when no program took it. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
@@ -731,9 +732,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   loads.
 - Fonts: `Fonts.uiFamily` is the system font family on macOS and iOS and Inter elsewhere, and
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
-- The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
-  `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
-  status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
+- The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml`,
+  `TabMenu.qml`, `ShellActions.qml` and `AppMenu.qml`), the overview
+  (`OverviewView.qml` and `RecentTransactionItem.qml`), the status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
   (`UnlockDialog.qml`) and the new
   `BuildMismatchBanner.qml`, `ConfirmExitWindow.qml`, `VersionInfoWindow.qml`,
@@ -768,6 +769,22 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   is raised again. A minimized core message or modal window is restored. The window manager has
   the last word on the order, under Wayland above all. A new application-modal window needs no
   line of its own in any of these places.
+- The menus: `ShellActions.qml` holds the text, the state and the handler of every entry once,
+  and the root owns the one instance. On Windows and Linux `AppMenu.qml` shows them, opened by
+  the button beside the logo in `TabMenu.qml`; on macOS the menu bar in `WindowManager.qml`
+  does, and there is no button. The root's `nativeMenuBar` chooses, and a test can set it. A new
+  entry is an `Action` in `ShellActions.qml` and one line in each of the two menus; it comes
+  with the screen it opens, never before. In the menu bar each entry names its role, `NoRole`
+  for all but Exit, Options and About, so that Qt moves none because of its text. Exit is
+  `Shell.requestExit()`. Through its role it should take over the application menu's Quit and
+  Cmd+Q, which until now go straight to the application (section 6); that has not been tried on
+  a Mac.
+- Shortcuts: `MainWindow.qml` defines Alt+1 to Alt+6, which open the pages in the tab menu's
+  order, and Ctrl+Q, each once. An `Action` names none, because Qt runs neither of two shortcuts
+  with the same key. They act while the main window has the focus and no popup, such as a wallet
+  prompt, is open in it.
+- There is one debug window at most: every control that opens it calls the main window's
+  `openDebugWindow(tab)`, which raises the open one and switches its tab, or creates one.
 - The debug window is created by the main window's `openWindow(file, properties)`, not in the
   view whose button opens it: a window's bindings and handlers end with the context that
   created it, and a view's goes when another view is shown. The function returns the window, or
