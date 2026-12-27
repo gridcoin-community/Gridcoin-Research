@@ -155,8 +155,9 @@ inline bool OnMainnet()
 
 //! The hidden consensus-override arguments that ConsensusOverridesAllowed()
 //! governs. Each is read through GetConsensusOverride().
-inline constexpr std::array<const char*, 7> CONSENSUS_OVERRIDE_ARGS {
+inline constexpr std::array<const char*, 8> CONSENSUS_OVERRIDE_ARGS {
     "-blockv15height",
+    "-blockv16height",
     "-messagecontractdisableheight",
     "-pendingpoolretention",
     "-pollmultiaddressheight",
@@ -310,6 +311,19 @@ int GetBlockV15Height();
 inline bool IsV15Enabled(int nHeight)
 {
     return nHeight >= GetBlockV15Height();
+}
+
+//!
+//! \brief The height of the v16 gate in effect: the hidden -blockv16height
+//! argument where consensus overrides are allowed and it is set, otherwise the
+//! chain's BlockV16Height (std::numeric_limits<int>::max() until a release
+//! sets it). Out of line for the same reason as GetBlockV15Height().
+//!
+int GetBlockV16Height();
+
+inline bool IsV16Enabled(int nHeight)
+{
+    return nHeight >= GetBlockV16Height();
 }
 
 //!

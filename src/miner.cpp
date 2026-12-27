@@ -66,7 +66,7 @@ int32_t ComputeBlockVersion(int height)
     // Block version transition ladder. Handling for versions prior to v13 was
     // removed because no block of an earlier version than v13 can be staked
     // now; below the v13 gate we still stamp 12 for completeness. The final
-    // rung returns CBlock::CURRENT_VERSION rather than a literal 15 so the
+    // rung returns CBlock::CURRENT_VERSION rather than a literal 16 so the
     // miner default tracks any future CURRENT_VERSION bump (see the header and
     // issue #3121). This must stay in lockstep with the AcceptBlock version
     // lower bound in validation.cpp.
@@ -76,6 +76,8 @@ int32_t ComputeBlockVersion(int height)
         return 13;
     } else if (!IsV15Enabled(height)) {
         return 14;
+    } else if (!IsV16Enabled(height)) {
+        return 15;
     }
 
     return CBlock::CURRENT_VERSION;

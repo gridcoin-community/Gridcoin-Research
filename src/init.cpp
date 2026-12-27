@@ -1453,6 +1453,13 @@ void SetupServerArgs()
     // in chainparams.cpp.
     hidden_args.emplace_back("-blockv15height");
 
+    // Regtest override for the v16 gate, the height from which the rules of the
+    // post-quantum transition apply. The chain's value is
+    // std::numeric_limits<int>::max() until a release sets it. Read through
+    // GetBlockV16Height() in chainparams.cpp. It must not be below
+    // -blockv15height: AppInit2 refuses to start otherwise.
+    hidden_args.emplace_back("-blockv16height");
+
     // Regtest override for the message contract disable height.
     // The default chainparams value is std::numeric_limits<int>::max() until
     // pinned by a follow-up release; the arg lets dev runs disable message contracts
@@ -2280,6 +2287,16 @@ bool AppInit2(ThreadHandlerPtr threads)
     LogPrintf("Block version 13 hard fork configured for block %d", Params().GetConsensus().BlockV13Height);
     LogPrintf("Block version 14 hard fork configured for block %d", Params().GetConsensus().BlockV14Height);
     LogPrintf("Block version 15 hard fork configured for block %d", GetBlockV15Height());
+    LogPrintf("Block version 16 hard fork configured for block %d", GetBlockV16Height());
+
+    // A block's version rises with its height, so the v16 gate cannot come
+    // before the v15 gate: between the two no block version would be valid.
+    // Only an override can ask for that. Refused, not clamped, so that the node
+    // that is configured wrongly is the one that says so.
+    if (GetBlockV16Height() < GetBlockV15Height()) {
+        return InitError(strprintf(_("-blockv16height (%d) must not be below -blockv15height (%d)."),
+                                   GetBlockV16Height(), GetBlockV15Height()));
+    }
 
     // Same rationale as the heights above and the retention below: this value is
     // consensus-affecting and carries a hidden regtest override, so a

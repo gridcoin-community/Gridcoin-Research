@@ -1788,6 +1788,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
             || (IsV13Enabled(nHeight) && block.nVersion < 13)
             || (IsV14Enabled(nHeight) && block.nVersion < 14)
             || (IsV15Enabled(nHeight) && block.nVersion < 15)
+            || (IsV16Enabled(nHeight) && block.nVersion < 16)
             ) {
         return state.DoS(20, error("%s: reject too old nVersion = %d", __func__, block.nVersion));
     } else if ((!IsProtocolV2(nHeight) && block.nVersion >= 7)
@@ -1799,6 +1800,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
                || (!IsV13Enabled(nHeight) && block.nVersion >= 13)
                || (!IsV14Enabled(nHeight) && block.nVersion >= 14)
                || (!IsV15Enabled(nHeight) && block.nVersion >= 15)
+               || (!IsV16Enabled(nHeight) && block.nVersion >= 16)
                ) {
         return state.DoS(100, error("%s: reject too new nVersion = %d", __func__, block.nVersion));
     }

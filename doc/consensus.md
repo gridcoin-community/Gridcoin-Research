@@ -57,6 +57,7 @@ in `src/chainparams.h`.
 | `BlockV13Height` | 3,989,800 | 2,870,000 | `IsV13Enabled()` (>= height) |
 | `BlockV14Height` | 3,990,000 | 3,126,500 | `IsV14Enabled()` (>= height) |
 | `BlockV15Height` | _not yet activated_ | 3,355,000 | `IsV15Enabled()` (>= height) |
+| `BlockV16Height` | _not yet activated_ | _not yet activated_ | `IsV16Enabled()` (>= height) |
 | `PollV3Height` | 2,671,700 | 1,944,820 | `IsPollV3Enabled()` (>= height) |
 | `ProjectV2Height` | 2,671,700 | 1,944,820 | `IsProjectV2Enabled()` (>= height) |
 | `ProjectV4Height` | 3,989,800 | 2,870,000 | `IsProjectV4Enabled()` (>= height) |
@@ -70,7 +71,8 @@ in `src/chainparams.h`.
 
 > **Note:** "not yet activated" means that network's chain parameters set the
 > height to `std::numeric_limits<int>::max()`, so the gate never opens there.
-> Every row marked that way is on mainnet. The feature is present in code.
+> Every row marked that way is on mainnet, and `BlockV16Height` is marked
+> that way on testnet as well. The feature is present in code.
 > Where a hidden height override exists, regtest can set the height with it.
 > The overrides are ignored on mainnet and testnet.
 >

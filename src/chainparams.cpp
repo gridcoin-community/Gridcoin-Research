@@ -199,6 +199,7 @@ public:
         consensus.BlockV13Height = 3989800;
         consensus.BlockV14Height = 3990000;
         consensus.BlockV15Height = std::numeric_limits<int>::max();
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // ~30 days at ~90s spacing (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7; // ~6.5 days
         consensus.PollV3Height = 2671700;
@@ -334,6 +335,7 @@ public:
         consensus.BlockV13Height = 2870000;
         consensus.BlockV14Height = 3126500;
         consensus.BlockV15Height = 3355000;
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // identical to mainnet (~30 days at ~90s) (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 14; // About two weeks at testnet's block rate.
         consensus.PollV3Height = 1944820;
@@ -437,6 +439,9 @@ public:
         // isolated regtest run with -blockv15height=N to exercise POOL
         // contracts (issue #1783).
         consensus.BlockV15Height = std::numeric_limits<int>::max();
+        // V16 is inert on regtest by default as well, for the same reason. A run
+        // that crosses the gate sets -blockv16height, at or above -blockv15height.
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // shorten via -pendingpoolretention for POOL regtest runs (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7;
         consensus.PollV3Height = 0;
@@ -522,6 +527,14 @@ int GetBlockV15Height()
     // low height for end-to-end exercise. Defaults to the
     // chainparams value (std::numeric_limits<int>::max() until pinned).
     return GetConsensusOverride("-blockv15height", Params().GetConsensus().BlockV15Height);
+}
+
+int GetBlockV16Height()
+{
+    // The hidden -blockv16height argument lets a regtest run cross the gate at
+    // a low height. Otherwise the chain's own value, which is
+    // std::numeric_limits<int>::max() until a release sets it.
+    return GetConsensusOverride("-blockv16height", Params().GetConsensus().BlockV16Height);
 }
 
 int GetMessageContractDisableHeight()

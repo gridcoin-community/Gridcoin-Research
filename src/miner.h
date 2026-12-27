@@ -40,12 +40,13 @@ extern CScript COINBASE_FLAGS;
 //!
 //! \param height The height of the block being produced, i.e.
 //!               pindexPrev->nHeight + 1.
-//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), and
-//!         CBlock::CURRENT_VERSION at or above V15. The V15 rung must return
-//!         CURRENT_VERSION (not a literal 15) so that a future CURRENT_VERSION
-//!         bump keeps the miner default aligned with the AcceptBlock lower
-//!         bound (issue #3121 / #2955: the miner emitting a stale version its
-//!         own validator rejects self-halts the chain at the gate).
+//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), 15 in
+//!         [V15, V16), and CBlock::CURRENT_VERSION at or above V16. The last
+//!         rung must return CURRENT_VERSION (not a literal 16) so that a
+//!         future CURRENT_VERSION bump keeps the miner default aligned with
+//!         the AcceptBlock lower bound (issue #3121 / #2955: the miner
+//!         emitting a stale version its own validator rejects self-halts the
+//!         chain at the gate).
 int32_t ComputeBlockVersion(int height);
 
 // Regtest-only staking-height ceiling. When > 0, ThreadStakeMiner pauses
