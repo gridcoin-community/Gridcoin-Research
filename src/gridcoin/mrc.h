@@ -15,21 +15,38 @@
 #include "sync.h"
 #include "uint256.h"
 
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+class CBlock;
 class CPubKey;
 class CWallet;
 extern CCriticalSection cs_main;
 
 namespace interfaces {
+//! The seam header (interfaces/mrc.h) owns the definitions of both names
+//! below. This core header names the zone (it aliases it) and MRCSnapshot
+//! (BuildMRCSnapshot is declared with it), but keeps the seam's include
+//! out, so no core header pulls a front-end interface header through this
+//! one. The declarations need only the names: an opaque enum declaration
+//! must state the definition's fixed underlying type (int8_t) to name the
+//! same type, and a function may declare an incomplete return type until
+//! it is defined or called - which happens only in translation units that
+//! include the seam header themselves.
 struct MRCSnapshot;
+enum class MRCSubmitZone : int8_t;
 } // namespace interfaces
 
 namespace GRC {
+//! The submit-zone enumeration lives at the interfaces seam
+//! (interfaces/mrc.h) so the node side and every front end share the values;
+//! aliased here so consensus-adjacent code keeps its GRC:: spelling.
+using interfaces::MRCSubmitZone;
+
 class MRC_error : public std::runtime_error
 {
 public:
@@ -426,6 +443,61 @@ bool MRCEligibleForClaim(const CpidOption& claim_cpid, const MRC& mrc);
 bool MRCPaidAtNewAddress(std::set<CTxDestination>& paid_addresses, const CTxDestination& address);
 
 //!
+//! \brief Find the block's claim that one of its payout outputs pays.
+//!
+//! The match is by payout destination, never by position into a list and
+//! never by amount. The miner emits a block's claim payments iterating a map
+//! keyed by CPID, so the outputs follow CPID order, while the block index
+//! fills m_mrc_researchers walking the block's transactions, so that list
+//! follows transaction order: in a block paying two or more claims the two
+//! orders differ, and a position into either list can name the wrong claim.
+//! Amounts are not unique either. What does identify an output is where the
+//! payout goes: a claim is paid at the address of its CPID's beacon active
+//! at the claim's last block - the same derivation the miner pays by
+//! (CreateMRCRewards) and block validation checks (BlockRewardRules::
+//! CheckMRCRewards) - so the block contract that derives the output's
+//! script is the claim that output pays.
+//!
+//! Two claims of one block may share a payout address only below block
+//! version 15, whose validation refuses it (MRCPaidAtNewAddress). Those rows
+//! resolve through a documented deterministic tie-break: the k-th output on
+//! the address pairs with the k-th matching contract sorted by CPID. The
+//! tie-break gives history a stable answer; it is not an assumption about
+//! the order of the block's transactions, the miner's emission, or the
+//! block-index contexts.
+//!
+//! The registry stores only each CPID's CURRENT beacon, so a payout a
+//! researcher received before renewing to a fresh address derives from
+//! nothing any more: no contract of its block matches it, and matching
+//! alone would leave the historical row unresolved. There alone the
+//! resolution falls back to the miner's rule, replayable from the block
+//! without beacon state: the payments emit iterating a map keyed by
+//! CPID, so tail output k pays the block's k-th contract sorted by CPID.
+//! The fallback applies only when no contract derives the script and
+//! the block's contract count equals the tail's length; the row stays
+//! unresolved rather than guessed when they disagree.
+//!
+//! \param block      The block whose MRC contracts are the candidates.
+//! \param payout_tx  The transaction carrying the payout output (a block's
+//!                   claims pay from its staking transaction).
+//! \param vout       The output index to identify.
+//! \param tail_begin The first output index of the block's payout tail: the
+//!                   caller's test for "is this an MRC payment output at
+//!                   all", the block-index context count's worth of trailing
+//!                   outputs, as the wallet's classification counts them.
+//!
+//! \return The contract the output pays, or none when the output lies
+//! outside the tail, when neither the payout-script match nor the
+//! fallback names a contract, or when the tie-break ordinal has no
+//! contract left.
+//!
+std::optional<MRC> MRCClaimPaidByOutput(const CBlock& block,
+                                        const CTransaction& payout_tx,
+                                        unsigned int vout,
+                                        size_t tail_begin)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+//!
 //! \brief Determine whether a block may pay MRCs.
 //!
 //! A block that carries a superblock pays no MRC. The rule lives here alone: the miner, which decides whether its
@@ -528,6 +600,79 @@ MRCQueuePosition MeasureMRCQueue(const std::vector<std::pair<CAmount, Cpid>>& qu
 interfaces::MRCSnapshot BuildMRCSnapshot(CWallet* wallet, CAmount fee_boost, bool no_sign, bool researcher_eligible)
     EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+//!
+//! \brief Seconds until a new claim pays a positive amount, or -1 when no
+//! estimate is possible.
+//!
+//! For \c MRCZeroPaymentInterval after the researcher's last reward,
+//! ComputeMRCFee fees the whole accrual and the payout is zero (the zero-payout
+//! interval); the payout starts when that interval passes. With a constant
+//! magnitude the net payout then grows linearly in the elapsed time. Reaching
+//! zero does not mean fee-free: a claim submitted exactly then pays the
+//! post-interval fraction of the accrual as its fee (ComputeMRCFee).
+//!
+//! The elapsed time is the one GRC::MRCPaymentInterval answers - the same
+//! figure ComputeMRCFee uses, beacon age included - so the display and the
+//! fee rule cannot drift apart.
+//!
+//! \param cpid: The researcher's CPID, empty for a non-cruncher; used only
+//! for the beacon-age fallback when \p last_reward_time is 0.
+//! \param last_reward_time: Time of the researcher's last paid reward, stake
+//! or MRC; 0 (no reward in the accrual account) falls back to the active
+//! beacon's age, as ComputeMRCFee does. No reward time and no beacon gives no
+//! estimate.
+//! \param reference_time: Time to measure the interval against (the snapshot's
+//! tip time). A reference before the last reward (block-time skew) counts as no
+//! interval elapsed.
+//! \param zero_payment_interval: The consensus \c MRCZeroPaymentInterval.
+//!
+int64_t MRCSecondsUntilPayable(const GRC::CpidOption& cpid,
+                               int64_t last_reward_time,
+                               int64_t reference_time,
+                               int64_t zero_payment_interval)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+//!
+//! \brief The payment interval the MRC fee rules measure, in seconds: the one
+//! figure ComputeMRCFee evaluates against \c MRCZeroPaymentInterval, answered
+//! in one place so the consensus rule and the display helpers can never drift
+//! apart (the whole rule, not a restatement of it).
+//!
+//! \p reference_time minus \p last_reward_time when there is a last reward;
+//! otherwise the age of the researcher's active beacon at \p reference_time,
+//! exactly as ComputeMRCFee does for a researcher with no paid reward. When
+//! neither exists (no reward time and no beacon), no interval is derivable.
+//!
+//! \param cpid: The researcher's CPID; empty for a non-cruncher, which leaves
+//! only the reward-time term.
+//! \param last_reward_time, reference_time: as in MRCSecondsUntilPayable.
+//!
+std::optional<int64_t> MRCPaymentInterval(const GRC::CpidOption& cpid,
+                                          int64_t last_reward_time,
+                                          int64_t reference_time)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+//!
+//! \brief What a claim submitted at the reference time would do, consensus-wise.
+//!
+//! Three zones, from the two separate consensus rules: mempool acceptance
+//! rejects a claim whose payment interval is under half the zero-payout
+//! interval; inside the full interval, ComputeMRCFee takes the whole accrual
+//! as the fee, so an accepted claim nets nothing. Only past the full interval
+//! does a claim pay a positive amount.
+//!
+//! The zone enumerates interfaces::MRCSubmitZone (aliased here) so the node
+//! side and the front ends share one set of values across the seam.
+//!
+//! \param cpid, last_reward_time, reference_time, zero_payment_interval: as in
+//! MRCSecondsUntilPayable. A reference before the last reward (block-time
+//! skew) is an interval of 0: rejected.
+//!
+MRCSubmitZone MRCGetSubmitZone(const GRC::CpidOption& cpid,
+                               int64_t last_reward_time,
+                               int64_t reference_time,
+                               int64_t zero_payment_interval)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 } // namespace GRC
 

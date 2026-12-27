@@ -200,6 +200,74 @@
           </property>
          </widget>
         </item>
+        <item row="9" column="0">
+         <widget class="QLabel" name="mrcSubmitZoneLabel">
+          <property name="text">
+           <string>Claim cooldown status</string>
+          </property>
+         </widget>
+        </item>
+        <item row="9" column="1">
+         <widget class="QLabel" name="mrcSubmitZone">
+          <property name="toolTip">
+           <string>Where a claim submitted now falls in the 14-day cooldown: under half the interval the network rejects it; inside the interval the fee takes the whole accrual; past it a claim pays.</string>
+          </property>
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
+        <item row="10" column="0">
+         <widget class="QLabel" name="mrcPayableInLabel">
+          <property name="text">
+           <string>Time until a claim pays a positive amount</string>
+          </property>
+         </widget>
+        </item>
+        <item row="10" column="1">
+         <widget class="QLabel" name="mrcPayableIn">
+          <property name="toolTip">
+           <string>Time until the accrual leaves the zero-payout interval, measured at the chain tip. The fee shrinks continuously as the interval is exceeded.</string>
+          </property>
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
+        <item row="11" column="0">
+         <widget class="QLabel" name="mrcPayWindowLabel">
+          <property name="text">
+           <string>Fee fits next block's pay slots</string>
+          </property>
+         </widget>
+        </item>
+        <item row="11" column="1">
+         <widget class="QLabel" name="mrcPayWindow">
+          <property name="toolTip">
+           <string>An MRC pays only in the block after its anchor. Yes when the queue is under the limit, or this request's fee reaches the lowest fee being paid. Approximate: stakers select by fee rate, not raw fee.</string>
+          </property>
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
+        <item row="12" column="0">
+         <widget class="QLabel" name="mrcStakeEtaLabel">
+          <property name="text">
+           <string>Estimated time to stake (63% chance)</string>
+          </property>
+         </widget>
+        </item>
+        <item row="12" column="1">
+         <widget class="QLabel" name="mrcStakeEta">
+          <property name="toolTip">
+           <string>The wallet's own estimate from its stake weight against the network weight, for comparison with the claim countdown above.</string>
+          </property>
+          <property name="text">
+           <string/>
+          </property>
+         </widget>
+        </item>
         <item row="4" column="1">
          <widget class="QLabel" name="mrcQueueTailFee">
           <property name="toolTip">

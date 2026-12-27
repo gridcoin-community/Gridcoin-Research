@@ -19,6 +19,7 @@ add_executable(test_gridcoin-qt
     bitcoinguitests.cpp
     clientmodeltests.cpp
     mrcmodeltests.cpp
+    mrchistoryrowstests.cpp
     pushedstatetests.cpp
     overviewtxmodeltests.cpp
     sendcoinsdialogtests.cpp
