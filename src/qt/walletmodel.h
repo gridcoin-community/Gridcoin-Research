@@ -2,6 +2,7 @@
 #define BITCOIN_QT_WALLETMODEL_H
 
 #include <QObject>
+#include <exception>
 #include <future>
 #include <map>
 #include <memory>
@@ -249,6 +250,13 @@ public:
     //! txSource(): created node-side (interfaces::Init::makeWalletCoinSource)
     //! and outlives this model.
     interfaces::WalletCoinSource& coinSource() { return m_coin_source; }
+
+    //! True when \p e is the exception of a call across the process boundary
+    //! whose node connection is gone: it was lost before the call or during it.
+    //! libmultiprocess has no type for it, so its text decides. The disconnect
+    //! hook (bitcoin.cpp) drives the quit; a model that meets this exception
+    //! gives up its call and nothing more.
+    static bool isNodeDisconnect(const std::exception& e);
 
     //! Drain the coin-channel event queue and fan the batch out via
     //! coinEventsDrained. THE single drain point for the coin channel:

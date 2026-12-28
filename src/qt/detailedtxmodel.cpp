@@ -13,6 +13,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <exception>
 #include <type_traits>
 #include <variant>
 
@@ -202,11 +203,11 @@ bool DetailedTxModel::keyAt(int row, uint256& hash, int& idx) const
     return true;
 }
 
-void DetailedTxModel::ensureRowCached(int row)
+bool DetailedTxModel::ensureRowCached(int row)
 {
     const int total = m_cache.total();
     if (row < 0 || row >= total || m_cache.has(row)) {
-        return;
+        return true;
     }
     // Cover BOTH the current viewport AND `row` when they are within reach, so an
     // in/near-viewport ensure never evicts the visible slice (fillContent REPLACES
@@ -226,7 +227,7 @@ void DetailedTxModel::ensureRowCached(int row)
         first = std::max(0, row - kMaxFetch / 2);
         last = std::min(total - 1, first + kMaxFetch - 1);
     }
-    fetchWindow(first, last - first + 1);
+    return fetchWindow(first, last - first + 1);
 }
 
 void DetailedTxModel::onViewportChanged(int firstVisible, int lastVisible)
@@ -284,10 +285,10 @@ void DetailedTxModel::onFetchTimeout()
     fetchWindow(first, count);
 }
 
-void DetailedTxModel::fetchWindow(int first, int count)
+bool DetailedTxModel::fetchWindow(int first, int count)
 {
     if (count <= 0 || first < 0 || m_fetch_in_progress) {
-        return;
+        return true;
     }
     m_fetch_in_progress = true;
     // RAII reset so a throw from drainEventQueue / getRows / fillContent cannot wedge
@@ -304,15 +305,23 @@ void DetailedTxModel::fetchWindow(int first, int count)
     // reads real data rather than a placeholder (PR5-B review GAP #3/#8). Each
     // drainEventQueue is sequential, not nested (the reentrancy guard in WalletModel
     // no-ops only a re-entry from WITHIN an apply).
-    for (int attempt = 0; attempt < kMaxFetchRetries && !adopted; ++attempt) {
-        m_walletModel->drainEventQueue();
-        GRC::RowsResult r = store.getRows(GRC::VIEW_DETAILED, first, count);
-        adopted = m_cache.fillContent(m_coalesce, first, std::move(r.records),
-                                      r.epoch, r.high_water);
+    try {
+        for (int attempt = 0; attempt < kMaxFetchRetries && !adopted; ++attempt) {
+            m_walletModel->drainEventQueue();
+            GRC::RowsResult r = store.getRows(GRC::VIEW_DETAILED, first, count);
+            adopted = m_cache.fillContent(m_coalesce, first, std::move(r.records),
+                                          r.epoch, r.high_water);
+        }
+    } catch (const std::exception& e) {
+        // The read is outside drainEventQueue's own catch. The disconnect hook
+        // drives the quit; arm no further read.
+        if (!WalletModel::isNodeDisconnect(e)) throw;
+        GUILogPrintf("DetailedTxModel: node connection lost in a window read: %s", e.what());
+        return false;
     }
     if (adopted) {
         m_fetch_retries = 0;
-        return;
+        return true;
     }
     // Sustained churn (reorg/IBD storm pushing faster than we drain): defer to a
     // debounced retry; the next viewport report resets the budget. Bounded so it
@@ -323,6 +332,7 @@ void DetailedTxModel::fetchWindow(int first, int count)
             m_fetchTimer->start(kDebounceMs);
         }
     }
+    return true;
 }
 
 void DetailedTxModel::sinkDataChanged(int first, int count)

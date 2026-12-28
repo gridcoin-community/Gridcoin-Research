@@ -62,8 +62,9 @@ private:
     void applyFilter();
 
     //! Ensure the currently selected row is cached before a copy / Show details so
-    //! it is never a placeholder under the windowed model (PR5-B GAP #3).
-    void ensureSelectedRowCached();
+    //! it is never a placeholder under the windowed model (PR5-B GAP #3). False
+    //! when the node connection was lost in the read: drop the action.
+    bool ensureSelectedRowCached();
 
     //! The resort anchor: the EXACT (hash, idx) of the (current, else
     //! topmost-visible) row captured before a sort/filter Reset, re-found +
