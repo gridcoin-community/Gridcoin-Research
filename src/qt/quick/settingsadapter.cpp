@@ -10,9 +10,9 @@
 #include <netbase.h>
 #include <qt/bitcoinunits.h>
 #include <qt/clientmodel.h>
-#include <qt/guiutil.h>
 #include <qt/notificationlifetime.h>
 #include <qt/optionsmodel.h>
+#include <qt/quick/corefile.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/shelladapter.h>
@@ -21,16 +21,12 @@
 #include <util.h> /* for LogPrintf */
 
 #include <QCoreApplication>
-#include <QDesktopServices>
 #include <QDir>
 #include <QJSEngine>
 #include <QLocale>
 #include <QMap>
 #include <QMetaObject>
-#include <QProcess>
-#include <QStringList>
 #include <QSystemTrayIcon>
-#include <QUrl>
 #include <QVariantMap>
 
 #include <exception>
@@ -504,46 +500,9 @@ void SettingsAdapter::reload()
 bool SettingsAdapter::openConfigFile()
 {
     if (!m_options || !m_runner || !configFileAvailable()) return false;
-    // GUIUtil::openCoreFile, with its message boxes replaced by the root's
-    // message window, which shows plain text as they do. Not modal, so the
-    // root writes the message to the GUI log.
     const GuiIpcInfo& info = m_shell.ipcInfo();
-    const QString path = QString::fromStdString(info.core_paths.config_file);
-    const QString what = QCoreApplication::translate("BitcoinGUI", "config file");
-    const QString caption = QCoreApplication::translate("QObject", "Core %1").arg(what);
-    switch (GUIUtil::DecideCoreFileOpen(info.core_other_account, fs::path(info.core_paths.config_file))) {
-    case GUIUtil::OpenAction::ShowAdminMessage:
-        m_shell.notifyCoreMessage(caption, GUIUtil::AdminReadMessage(what, path), false);
-        return false;
-    case GUIUtil::OpenAction::Missing:
-        m_shell.notifyCoreMessage(
-            caption, QCoreApplication::translate("QObject", "The file %1 does not exist yet.").arg(path), false);
-        return false;
-    case GUIUtil::OpenAction::OpenFile:
-        break;
-    }
-    // Each handler is tried only when the one before it failed.
-    bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-#ifdef Q_OS_WIN
-    if (!opened) {
-        opened = QProcess::startDetached(QStringLiteral("C:\\Windows\\system32\\notepad.exe"), QStringList{path});
-    }
-#endif
-#ifdef Q_OS_MACOS
-    if (!opened) {
-        opened = QProcess::startDetached(QStringLiteral("/usr/bin/open"), QStringList{QStringLiteral("-t"), path});
-    }
-#endif
-    if (!opened) {
-        m_shell.notifyCoreMessage(
-            QCoreApplication::translate("QObject", "File Association Error"),
-            QCoreApplication::translate("QObject", "Unable to open the %1. Please check your operating system file "
-                                                   "associations.")
-                .arg(what),
-            false);
-        return false;
-    }
-    return true;
+    return OpenCoreFile(m_shell, info.core_paths.config_file, info.core_other_account,
+                        QCoreApplication::translate("BitcoinGUI", "config file"));
 }
 
 bool SettingsAdapter::startAtStartup() const { return staged(OptionsModel::StartAtStartup).toBool(); }
