@@ -116,8 +116,9 @@ public:
     //! Holds the quit while SecurityAdapter has an ending of an encryption or a
     //! passphrase change that the user must still read, and then makes it once.
     //! After an encryption that threw, the runner's policy ends the process
-    //! instead. While the quit is held, the client model's poll of the core is
-    //! stopped. In the single-process build nothing holds it.
+    //! instead. While the quit is held, the client model's poll of the core and
+    //! Network's timers are stopped. In the single-process build nothing holds
+    //! it.
     void requestQuitForCoreStop() override;
     //! The quit the user asks for inside the application: the tray, the main
     //! window's close, Qt.quit() and "Quit Gridcoin". True when the quit was

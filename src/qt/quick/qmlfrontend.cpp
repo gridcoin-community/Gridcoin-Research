@@ -9,6 +9,8 @@
 #include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/debuginfo.h>
+#include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
@@ -211,6 +213,8 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
         m_provider->sendAdapter().claimPendingUri();
     }
     m_provider->settings().attach(models.client, models.client.getOptionsModel(), *m_runner);
+    m_provider->network().attach(models.client, *m_runner);
+    m_provider->debugInfo().attach(models.client, *m_runner);
 }
 
 void QmlFrontEnd::showMain(bool minimized)
@@ -252,6 +256,7 @@ void QmlFrontEnd::requestQuitForCoreStop()
     }
     // The core has gone while the event loop still runs.
     if (m_client) m_client->stopPolling();
+    m_provider->network().stopPolling();
 }
 
 bool QmlFrontEnd::requestUserQuit()
@@ -306,6 +311,8 @@ void QmlFrontEnd::detachClient()
     m_provider->settings().detach();
     m_provider->clientStatus().detach();
     m_provider->aboutInfo().detach();
+    m_provider->network().detach();
+    m_provider->debugInfo().detach();
 }
 
 void QmlFrontEnd::detachWallet()
