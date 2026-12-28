@@ -7409,21 +7409,31 @@ void CWallet::StoreLastBackupTime(const int64_t backup_time)
     CWalletDB(strWalletFile).WriteBackupTime(backup_time);
 }
 
-GRC::MinedType GetGeneratedType(const CWallet *wallet, const uint256& tx, unsigned int vout) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+GRC::MinedType GetGeneratedType(const CWallet *wallet, const CWalletTx& wtx, unsigned int vout) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
-    CWalletTx wallettx;
-    uint256 hashblock;
+    const auto* conf = wtx.state<TxStateConfirmed>();
 
-    if (!GetTransaction(tx, wallettx, hashblock))
+    if (!conf) {
         return GRC::MinedType::ORPHANED;
-
-    BlockMap::iterator mi = mapBlockIndex.find(hashblock);
-
-    if (mi == mapBlockIndex.end()) {
-        return GRC::MinedType::UNKNOWN;
     }
 
-    CBlockIndex* blkindex = mi->second;
+    const auto mi = mapBlockIndex.find(conf->m_confirmed_block_hash);
+
+    if (mi == mapBlockIndex.end()) {
+        return GRC::MinedType::ORPHANED;
+    }
+
+    const CBlockIndex* const blkindex = mi->second;
+
+    // The wallet is told of a block's transactions while the block is being
+    // connected. The block is then the next one on the tip, not yet in the main
+    // chain, and the transaction index does not have its transactions until the
+    // connection is committed. So the type comes from the wallet's own record of
+    // the transaction and from the block index, which has the claim's data by
+    // then, and the block being connected counts as in the chain.
+    if (!blkindex->IsInMainChain() && blkindex->pprev != pindexBest) {
+        return GRC::MinedType::ORPHANED;
+    }
 
     // If we are calling GetGeneratedType, this is a transaction
     // that corresponds (is integral to) the block. We check whether
@@ -7435,7 +7445,7 @@ GRC::MinedType GetGeneratedType(const CWallet *wallet, const uint256& tx, unsign
     }
 
     // Basic CoinStake Support
-    if (wallettx.vout.size() == 2)
+    if (wtx.vout.size() == 2)
     {
         if (blkindex->ResearchSubsidy() == 0)
             return GRC::MinedType::POS;
@@ -7445,19 +7455,19 @@ GRC::MinedType GetGeneratedType(const CWallet *wallet, const uint256& tx, unsign
     }
 
     // Side/Split Stake Support
-    else if (wallettx.vout.size() >= 3)
+    else if (wtx.vout.size() >= 3)
     {
         // The first output of the coinstake has the same owner as the input.
-        bool fIsCoinStakeMine = (wallet->IsMine(wallettx.vout[1]) != ISMINE_NO) ? true : false;
-        bool fIsOutputMine = (wallet->IsMine(wallettx.vout[vout]) != ISMINE_NO) ? true : false;
+        bool fIsCoinStakeMine = (wallet->IsMine(wtx.vout[1]) != ISMINE_NO) ? true : false;
+        bool fIsOutputMine = (wallet->IsMine(wtx.vout[vout]) != ISMINE_NO) ? true : false;
 
         // This will be at an index value one unit beyond the end of the vector is m_mrc_researchers.size()
         // in the claim is zero.
-        unsigned int mrc_index_start = wallettx.vout.size() - blkindex->m_mrc_researchers.size();
+        unsigned int mrc_index_start = wtx.vout.size() - blkindex->m_mrc_researchers.size();
 
         // If output 1 is mine and the pubkey (address) for the output is the same as
         // output 1, it is a split stake return from my stake.
-        if (fIsCoinStakeMine && wallettx.vout[vout].scriptPubKey == wallettx.vout[1].scriptPubKey)
+        if (fIsCoinStakeMine && wtx.vout[vout].scriptPubKey == wtx.vout[1].scriptPubKey)
         {
             if (blkindex->ResearchSubsidy() == 0)
                 return GRC::MinedType::POS;

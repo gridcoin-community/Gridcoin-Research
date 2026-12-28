@@ -2646,7 +2646,7 @@ UniValue listreceivedbylabel(const UniValue& params)
                 else
                     entry.pushKV("category", "generate");
 
-                GRC::MinedType gentype = GetGeneratedType(pwalletMain, wtx.GetHash(), s.vout);
+                GRC::MinedType gentype = GetGeneratedType(pwalletMain, wtx, s.vout);
 
                 switch (gentype)
                 {
@@ -2706,7 +2706,7 @@ UniValue listreceivedbylabel(const UniValue& params)
                     else
                         entry.pushKV("category", "generate");
 
-                    GRC::MinedType gentype = GetGeneratedType(pwalletMain, wtx.GetHash(), r.vout);
+                    GRC::MinedType gentype = GetGeneratedType(pwalletMain, wtx, r.vout);
 
                     switch (gentype)
                     {

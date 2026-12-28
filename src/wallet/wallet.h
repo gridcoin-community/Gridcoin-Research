@@ -63,7 +63,15 @@ struct StakeCandidate
     unsigned int block_time{0};   //!< Time of the block that confirmed tx, which the kernel hash commits to.
 };
 
-GRC::MinedType GetGeneratedType(const CWallet *wallet, const uint256& tx, unsigned int vout) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+//!
+//! \brief The kind of stake output \p vout of \p wtx is, from the wallet's record
+//! of the transaction and the index entry of the block that holds it.
+//!
+//! Gives the final answer while that block is still being connected, which is
+//! when the wallet first hears of a stake. ORPHANED when the block is not in the
+//! main chain and is not being connected to it.
+//!
+GRC::MinedType GetGeneratedType(const CWallet *wallet, const CWalletTx& wtx, unsigned int vout) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 //!
 //! \brief The amounts \p vecSend pays once \p deduction is taken out of the
@@ -2123,7 +2131,7 @@ public:
 
     GRC::MinedType GetGeneratedType(uint32_t vout_offset) const EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {
-        return ::GetGeneratedType(pwallet, GetHash(), vout_offset);
+        return ::GetGeneratedType(pwallet, *this, vout_offset);
     }
 };
 

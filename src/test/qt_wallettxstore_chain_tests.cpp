@@ -28,6 +28,7 @@
 // short-circuits to 0 on a mockable chain (wallet.cpp), so a regtest stake is
 // stamped Confirmed on arrival and never enters the NotAccepted window.
 
+#include "gridcoin/cpid.h"
 #include "key.h"
 #include "key_io.h"
 #include "primitives/transaction.h"
@@ -36,6 +37,7 @@
 #include "test/test_gridcoin.h"
 #include "tinyformat.h"
 #include "validation.h"
+#include "wallet/generated_type.h"
 #include "wallet/transactionrecord.h"
 #include "wallet/wallet.h"
 
@@ -542,6 +544,109 @@ BOOST_AUTO_TEST_CASE(coinstakeFlipsIntoBothViewsOnRealChainTipRefresh)
     EraseWalletTx(cs_hash);
 }
 
+//! The type a new stake is given while its block is being connected. The block
+//! is in the index with its claim's data, but it is not the tip yet and the
+//! transaction index does not have the stake. The GUI's notification shows this
+//! first record, so it must already carry the type the record keeps.
+BOOST_AUTO_TEST_CASE(aStakeHasItsTypeWhileItsBlockIsBeingConnected)
+{
+    PendingTipChain chain;
+    OwnedKey mine;
+    OwnedKey foreign_dest;
+    const GRC::MiningId cpid = GRC::MiningId::Parse("00010203040506070809101112131415");
+    const GRC::MiningId mrc_cpid = GRC::MiningId::Parse("15141312111009080706050403020100");
+
+    const CTransaction own = MakeCoinstake(mine.dest, 50 * COIN, foreign_dest.dest, 1 * COIN);
+    const uint256 own_hash = own.GetHash();
+    InjectConfirmedTx(own, chain.hash_fresh);
+
+    // `foreign_dest` is a wallet key as well, so side stakes to and from others
+    // need a destination the wallet does not have.
+    CKey other_key;
+    other_key.MakeNewKey(false);
+    const CTxDestination other = CTxDestination(other_key.GetPubKey().GetID());
+
+    const CTransaction sent = MakeCoinstake(mine.dest, 50 * COIN, other, 1 * COIN);
+    const uint256 sent_hash = sent.GetHash();
+    InjectConfirmedTx(sent, chain.hash_fresh);
+
+    const CTransaction received = MakeCoinstake(other, 50 * COIN, mine.dest, 1 * COIN);
+    const uint256 received_hash = received.GetHash();
+    InjectConfirmedTx(received, chain.hash_fresh);
+
+    const auto type = [](const uint256& hash, unsigned int vout) {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        return pwalletMain->mapWallet.at(hash).GetGeneratedType(vout);
+    };
+
+    const auto check_all = [&](const std::string& where) {
+        BOOST_TEST_CONTEXT(where) {
+            BOOST_CHECK_EQUAL(type(own_hash, 1), GRC::MinedType::POR);
+            BOOST_CHECK_EQUAL(type(own_hash, 2), GRC::MinedType::POR_SIDE_STAKE_RCV);
+            BOOST_CHECK_EQUAL(type(sent_hash, 2), GRC::MinedType::POR_SIDE_STAKE_SEND);
+            BOOST_CHECK_EQUAL(type(received_hash, 2), GRC::MinedType::POR_SIDE_STAKE_RCV);
+        }
+    };
+
+    // Without a research reward.
+    BOOST_CHECK_EQUAL(type(own_hash, 1), GRC::MinedType::POS);
+    BOOST_CHECK_EQUAL(type(own_hash, 2), GRC::MinedType::POS_SIDE_STAKE_RCV);
+    BOOST_CHECK_EQUAL(type(sent_hash, 2), GRC::MinedType::POS_SIDE_STAKE_SEND);
+    BOOST_CHECK_EQUAL(type(received_hash, 2), GRC::MinedType::POS_SIDE_STAKE_RCV);
+
+    // With one: the same answer before and after the block becomes the tip, and
+    // in the record the producer builds.
+    WITH_LOCK(cs_main, chain.fresh->SetResearcherContext(cpid, 10 * COIN, 1.0));
+    check_all("being connected");
+    BOOST_CHECK_EQUAL(producerRecordsFor(own_hash).front().status.generated_type, GRC::MinedType::POR);
+
+    chain.connect();
+    check_all("connected");
+
+    // The last output of a block with one MRC is the MRC payment.
+    WITH_LOCK(cs_main, chain.fresh->AddMRCResearcherContext(mrc_cpid, 1 * COIN, 1.0));
+    BOOST_CHECK_EQUAL(type(sent_hash, 2), GRC::MinedType::MRC_SEND);
+    BOOST_CHECK_EQUAL(type(received_hash, 2), GRC::MinedType::MRC_RCV);
+
+    // A superblock names the stake return.
+    WITH_LOCK(cs_main, chain.fresh->MarkAsSuperblock());
+    BOOST_CHECK_EQUAL(type(own_hash, 1), GRC::MinedType::SUPERBLOCK);
+
+    EraseWalletTx(own_hash);
+    EraseWalletTx(sent_hash);
+    EraseWalletTx(received_hash);
+}
+
+//! A stake is orphaned when the block recorded for it is off the main chain and
+//! is not the one being connected, when that block is unknown, and when the
+//! wallet has marked it inactive.
+BOOST_AUTO_TEST_CASE(aStakeOffTheChainIsOrphaned)
+{
+    PendingTipChain chain;
+    OwnedKey mine;
+
+    const auto type = [&](const TxState& state) {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        CWalletTx wtx(pwalletMain, MakeCoinstake(mine.dest, 50 * COIN, mine.dest, 1 * COIN));
+        wtx.SetTxState(state);
+        return wtx.GetGeneratedType(1);
+    };
+
+    const uint256 hash_stale = InsecureRand256();
+    CBlockIndex* const stale = WITH_LOCK(cs_main, return GRC::MockBlockIndex::InsertBlockIndex(hash_stale));
+
+    // A competing block at the height of the tip, off the main chain.
+    stale->nHeight = chain.prev->nHeight;
+    BOOST_REQUIRE(stale->pprev != chain.prev);
+
+    BOOST_CHECK_EQUAL(type(TxStateConfirmed{chain.hash_fresh, 1}), GRC::MinedType::POS);
+    BOOST_CHECK_EQUAL(type(TxStateConfirmed{hash_stale, 1}), GRC::MinedType::ORPHANED);
+    BOOST_CHECK_EQUAL(type(TxStateConfirmed{InsecureRand256(), 1}), GRC::MinedType::ORPHANED);
+    BOOST_CHECK_EQUAL(type(TxStateInactive{false}), GRC::MinedType::ORPHANED);
+
+    WITH_LOCK(cs_main, mapBlockIndex.erase(hash_stale));
+}
+
 //! prime() against a real wallet: the rebuild must pick the coinstake up and, once
 //! the block is connected, present it in both views. This is the path that has been
 //! masking the bug in the field — every stake a user sees may have arrived via a
@@ -680,8 +785,7 @@ BOOST_AUTO_TEST_CASE(oneUnrefreshableTxDoesNotFreezeTheRestOfTheWallet)
 //! rebuilding the store from mapWallet, and the worker's wait predicate is that
 //! flag. The rescan in between is not safe: decomposeTransaction calls GetCredit
 //! and GetDebit, which throw std::runtime_error outside MoneyRange, and
-//! updateStatus reaches GetGeneratedType, which hits the tx index and reads a
-//! block from disk.
+//! updateStatus reaches GetDebit through IsTrusted.
 //!
 //! If the flag is cleared by falling off the end of the function, a throw leaves
 //! the worker parked FOREVER. Producers keep enqueuing successfully and m_intake
@@ -861,11 +965,11 @@ BOOST_AUTO_TEST_CASE(aTipThatMovesBackIsAlwaysSent)
     EraseWalletTx(cs.GetHash());
 }
 
-//! A refresh that throws must not let the gate strand a view. updateStatus writes in place
-//! and reads the disk last, so a throw can leave a status in the store that was never sent;
-//! a throw after it (cache recompute, or between two views' emissions) leaves the views
-//! disagreeing. Either way the next tip must re-send the fresh status to EVERY view -- the
-//! per-hash force marker -- and the tip after that must be quiet again.
+//! A refresh that throws must not let the gate strand a view. updateStatus writes in
+//! place, so a throw can leave a status in the store that was never sent; a throw after
+//! it (cache recompute, or between two views' emissions) leaves the views disagreeing.
+//! Either way the next tip must re-send the fresh status to EVERY view -- the per-hash
+//! force marker -- and the tip after that must be quiet again.
 BOOST_AUTO_TEST_CASE(aRefreshThatThrowsIsResentToEveryViewOnTheNextTip)
 {
     using Stage = WalletTxStore::RefreshStage;
