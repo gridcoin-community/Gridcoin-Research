@@ -298,8 +298,13 @@ static void UpdateMessageBox(const std::string& version, const int& update_versi
     }
 }
 
+//! RequestGuiQuit() was called. A quit does nothing before the event loop runs,
+//! so the start-up code looks at this. GUI thread only.
+static bool g_quit_requested = false;
+
 void RequestGuiQuit()
 {
+    g_quit_requested = true;
     if (g_frontend) {
         g_frontend->requestQuit();
     } else {
@@ -576,8 +581,9 @@ static CoreConnectAttempt AttemptCoreConnect(const fs::path& ipc_dir)
 //! thread's event loop running (qt/coreconnectwait.h). ConnectRetry decides
 //! which failures are retried (no cookie yet, or nothing listening, for up to
 //! IPC_CONNECT_WAIT_MAX; a cookie that is denied, for IPC_COOKIE_DENIED_WAIT from
-//! its first denial), every IPC_CONNECT_RETRY_INTERVAL. On failure,
-//! including a canceled wait, \p failure says why.
+//! its first denial), every IPC_CONNECT_RETRY_INTERVAL. A quit asked for
+//! meanwhile (RequestGuiQuit()) cancels the wait. On failure, including a
+//! canceled wait, \p failure says why.
 static std::optional<ipc::GuiConnection> ConnectToCore(const fs::path& ipc_dir, ipc::ConnectFailure& failure)
 {
     CoreWaitTimings timings;
@@ -594,7 +600,7 @@ static std::optional<ipc::GuiConnection> ConnectToCore(const fs::path& ipc_dir, 
             }
             return true;
         },
-        timings, PACKAGE_NAME);
+        timings, PACKAGE_NAME, /*quit_requested=*/[] { return g_quit_requested; });
 
     if (!outcome.error.empty()) {
         GUIError("IPC: a connect attempt failed unexpectedly: %s", outcome.error);
@@ -1481,6 +1487,13 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
         // in the GUI log file.
         ipc::ConnectFailure connect_failure;
         node_connection = ConnectToCore(ipc::GetIpcDir(), connect_failure);
+        // Connected or not: a quit handled just after the wait's last look at
+        // the flag leaves a connection, and must not open the wallet window.
+        if (g_quit_requested)
+        {
+            GUILogPrintf("A quit was requested while waiting for the Gridcoin core; closing the GUI.");
+            return EXIT_SUCCESS;
+        }
         if (!node_connection)
         {
             GUIError("IPC: could not connect to the Gridcoin daemon: %s", connect_failure.message);
@@ -1496,6 +1509,13 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
         if (!ResolveNodeIdentity(node_connection->handshake))
         {
             return EXIT_FAILURE;
+        }
+        // Its question can stay open for long, and a quit asked for meanwhile
+        // must not open the wallet window either.
+        if (g_quit_requested)
+        {
+            GUILogPrintf("A quit was requested while the Gridcoin core's identity was checked; closing the GUI.");
+            return EXIT_SUCCESS;
         }
         // Gather the IPC connection facts for the About dialog (and the mixed-build
         // banner). This is the -multiprocess split build, so the section is active.

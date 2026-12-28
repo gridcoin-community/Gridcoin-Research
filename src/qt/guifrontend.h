@@ -217,7 +217,8 @@ using GuiFrontEndFactory = std::unique_ptr<GuiFrontEnd> (*)();
 //! make_frontend builds the front end the session presents through.
 int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend);
 
-//! Routes an explicit quit to the live front end's requestQuit().
+//! Routes an explicit quit to the live front end's requestQuit(). A call during
+//! the start is remembered: the start-up code then ends the GUI. GUI thread only.
 void RequestGuiQuit();
 
 //! Routes the quit the core's going asks for to the live front end's
