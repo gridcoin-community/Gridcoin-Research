@@ -22,6 +22,8 @@ private Q_SLOTS:
     void menuButtonOpensTheMenu();
     void everyEntryHasItsEffect();
     void entriesFollowTheWallet();
+    void resetEntryInASplitBuild();
+    void resetEntryWaitsForWhatIsOpen();
     void oneDebugWindow();
     void altDigitsOpenPages();
     void altTwoAsksWhenOutOfSync();

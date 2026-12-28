@@ -22,7 +22,9 @@ Menu {
     palette.highlight: MMPTheme.ternaryBodyColor
 
     background: Rectangle {
-        implicitWidth: 250
+        // The menu does not widen for its entries, and this one's text carries
+        // the reason when it is disabled.
+        implicitWidth: Math.max(250, resetBlockchainItem.implicitWidth + appMenu.leftPadding + appMenu.rightPadding)
         color: MMPTheme.headerColor
         border.color: MMPTheme.borderColor
     }
@@ -46,6 +48,11 @@ Menu {
     }
 
     Entry { action: appMenu.shellActions ? appMenu.shellActions.backup : null }
+    MenuSeparator {}
+    Entry {
+        id: resetBlockchainItem
+        action: appMenu.shellActions ? appMenu.shellActions.resetBlockchain : null
+    }
     MenuSeparator {}
     SubMenu {
         id: settingsMenu

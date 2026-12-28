@@ -203,6 +203,11 @@ Item {
         onDebugWindowRequested: {
             if (bringMainWindowBack()) mainWindow.openDebugWindow("information")
         }
+        // An open modal window is raised instead: what it waits for comes first.
+        // A send that waits for its confirmation is a prompt in the main window.
+        onBlockchainResetRequested: {
+            if (bringMainWindowBack() && !Shell.raiseModalWindow()) Shell.requestBlockchainReset()
+        }
         onAboutRequested: showAboutWindow()
     }
 
@@ -235,6 +240,8 @@ Item {
                     objectName: "backupMenuItem"
                     entry: shellActions.backup
                 }
+                MenuSeparator {}
+                NativeMenuItem { entry: shellActions.resetBlockchain }
                 MenuSeparator {}
                 NativeMenuItem {
                     entry: shellActions.exit

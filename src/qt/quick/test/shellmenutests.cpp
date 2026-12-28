@@ -18,6 +18,7 @@
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/securityadapter.h>
+#include <qt/quick/sendadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/walletbackup.h>
 #include <qt/quick/walletsummary.h>
@@ -394,6 +395,7 @@ void QmlShellMenuTests::nativeBarHasEveryEntry()
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QCOMPARE(entries, (QStringList{
         QStringLiteral("&File/&Back Up Wallet and Settings... none"),
+        QStringLiteral("&File/&Reset blockchain data none"),
         QStringLiteral("&File/E&xit quit"),
         QStringLiteral("&Settings/&Encrypt Wallet... none"),
         QStringLiteral("&Settings/&Change Passphrase... none"),
@@ -559,6 +561,11 @@ void QmlShellMenuTests::everyEntryHasItsEffect()
         return PumpUntil([&] { return form.count() == 1; }, WAIT_BOUND) && backup.cancel(form.at(0).at(0).toULongLong()) &&
                PumpUntil([] { return !VisibleWindow("backupWindow"); }, WAIT_BOUND);
     };
+    // ConfirmResetWindow's answers are QmlResetTests'.
+    const auto asks_reset = [&] {
+        return Click(Child(VisibleWindow("confirmResetWindow"), "confirmResetNo")) && b.fe.quits == 0 &&
+               PumpUntil([] { return !VisibleWindow("confirmResetWindow"); }, WAIT_BOUND);
+    };
     const auto locks = [&] { return PumpUntil([&] { return b.wallet().lockCalls() == 1; }, WAIT_BOUND); };
     const auto shows_options = [&] { return b.page() == QLatin1String("SettingsView.qml"); };
     const auto opens_config = [&] { return local.recorder.m_opened == QList<QUrl>{QUrl::fromLocalFile(config)}; };
@@ -583,6 +590,7 @@ void QmlShellMenuTests::everyEntryHasItsEffect()
         std::function<bool()> effect;
     } table[] = {
         {"&Back Up Wallet and Settings...", {}, WalletModel::Locked, backs_up},
+        {"&Reset blockchain data", {}, WalletModel::Locked, asks_reset},
         {"&Settings/&Encrypt Wallet...", {}, WalletModel::Unencrypted, prompts(SecurityAdapter::Encrypt)},
         {"&Settings/&Change Passphrase...", {}, WalletModel::Locked, prompts(SecurityAdapter::ChangePassphrase)},
         {"&Settings/&Unlock Wallet...", {WalletModel::Locked}, WalletModel::Locked, prompts(SecurityAdapter::UnlockStaking)},
@@ -678,6 +686,126 @@ void QmlShellMenuTests::entriesFollowTheWallet()
         QVERIFY2(PumpUntil([&] { return offered() == expected; }, WAIT_BOUND), qPrintable(offered()));
         QCOMPARE(wronglyShown(), QString());
     }
+}
+
+// The entry of the blockchain reset is off until the main window has been shown,
+// and for good in a split build, where its text says why: whole in both menus.
+void QmlShellMenuTests::resetEntryInASplitBuild()
+{
+    const QString plain = QStringLiteral("&Reset blockchain data");
+    const QString split = QStringLiteral("&Reset blockchain data (not available in multiprocess mode)");
+    for (const bool native : {false, true}) {
+        Bench b;
+        QVERIFY2(b.start(native), "the root did not load");
+        QObject* const menu = Child(b.main(), "appMenu");
+        QVERIFY(menu);
+        // The entry's text, with a mark when a user can choose it.
+        const auto entry = [&] {
+            if (native) {
+                QString error;
+                const QString found = EvaluateIn(b.fe.rootObject(), QStringLiteral(
+                    "(function() {"
+                    "    const items = nativeMenuBarLoader.item.menus[0].items;"
+                    "    for (let i = 0; i < items.length; ++i) {"
+                    "        if (items[i].text.startsWith('&Reset')) return items[i].text + (items[i].enabled ? ' on' : '');"
+                    "    }"
+                    "    return '';"
+                    "})()"), error).toString();
+                return error.isEmpty() ? found : error;
+            }
+            for (const Entry& found : Entries(menu)) {
+                if (found.path.startsWith(QLatin1String("&Reset"))) {
+                    return found.path + (Enabled(found.item) ? QStringLiteral(" on") : QString());
+                }
+            }
+            return QString();
+        };
+        QCOMPARE(entry(), plain + QStringLiteral(" on"));
+        b.shell().setShown(false);
+        QCOMPARE(entry(), plain);
+        b.shell().setShown(true);
+
+        GuiIpcInfo info;
+        info.active = true;
+        b.fe.setIpcConnectionInfo(info);
+        QCOMPARE(entry(), split);
+        if (native) continue;
+
+        // The offscreen platform makes the window one pixel wide.
+        b.main()->resize(b.main()->minimumSize());
+        QVERIFY(PumpUntil([&] { return b.main()->contentItem()->width() == b.main()->minimumWidth(); }, WAIT_BOUND));
+        QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+        QVERIFY(PumpUntil([menu] { return menu->property("opened").toBool(); }, WAIT_BOUND));
+        QObject* const item = EntryAt(menu, qPrintable(split));
+        QVERIFY(item);
+        const auto fits = [item] { return item->property("width").toReal() >= item->property("implicitWidth").toReal(); };
+        QVERIFY(item->property("implicitWidth").toReal() > 0);
+        QVERIFY2(PumpUntil(fits, WAIT_BOUND), "the menu cuts the reason off");
+    }
+}
+
+// The question about a blockchain reset waits for what is open: a prompt inside
+// the main window, such as a send's confirmation, and a modal window. Neither is
+// closed or answered by the entry.
+void QmlShellMenuTests::resetEntryWaitsForWhatIsOpen()
+{
+    qml_test::Watchdog watchdog("resetEntryWaitsForWhatIsOpen");
+    Bench b;
+    QVERIFY2(b.start(/*native=*/true), "the root did not load");
+    QSignalSpy asked(&b.shell(), &ShellAdapter::resetConfirmationRequested);
+    const auto choose = [&b] {
+        QString error;
+        EvaluateIn(b.fe.rootObject(), QStringLiteral("shellActions.resetBlockchain.trigger()"), error);
+        return error.isEmpty();
+    };
+
+    const struct {
+        const char* prompt;
+        std::function<void()> open;
+    } prompts[] = {
+        {"sendConfirmPrompt", [&b] {
+            emit b.fe.provider().sendAdapter().sendConfirmationRequested(1, QStringLiteral("title"), QStringLiteral("text"));
+        }},
+        {"outOfSyncPrompt", [&b] {
+            QString error;
+            EvaluateIn(b.fe.rootObject(), QStringLiteral("mainWindow.navigate('SendView.qml')"), error);
+        }},
+    };
+    for (const auto& [name, open] : prompts) {
+        QObject* const prompt = Child(b.main(), name);
+        QVERIFY2(prompt, name);
+        open();
+        QVERIFY2(PumpUntil([&] { return Visible(prompt); }, WAIT_BOUND), name);
+        // The window comes back, with the prompt that has to be answered.
+        b.main()->hide();
+        QVERIFY(choose());
+        QVERIFY2(b.main()->isVisible(), name);
+        QVERIFY2(Visible(prompt), name);
+        QCOMPARE(asked.count(), 0);
+        QVERIFY(Click(Child(prompt, "promptNo")));
+        QVERIFY2(PumpUntil([&] { return !Visible(prompt); }, WAIT_BOUND), name);
+    }
+
+    b.shell().notifyCoreMessage(QStringLiteral("caption"), QStringLiteral("message"), /*modal=*/true);
+    QVERIFY(PumpUntil([] { return QGuiApplication::modalWindow() != nullptr; }, WAIT_BOUND));
+    const QPointer<QWindow> modal = QGuiApplication::modalWindow();
+    QVERIFY(choose());
+    QCOMPARE(asked.count(), 0);
+    QVERIFY(modal && modal->isVisible());
+    QVERIFY(modal->close());
+    QVERIFY(PumpUntil([] { return !QGuiApplication::modalWindow(); }, WAIT_BOUND));
+
+    // The control: with nothing open it asks, once, above the window it brings
+    // back.
+    b.main()->hide();
+    QVERIFY(choose());
+    QVERIFY(b.main()->isVisible());
+    const QPointer<QQuickWindow> question = VisibleWindow("confirmResetWindow");
+    QVERIFY(question);
+    QVERIFY(choose());
+    QCOMPARE(asked.count(), 1);
+    QCOMPARE(VisibleWindow("confirmResetWindow"), question.data());
+    QCOMPARE(b.fe.quits, 0);
 }
 
 // Whatever asks for the debug window gets the one that is open, on the tab it

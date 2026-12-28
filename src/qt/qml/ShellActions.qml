@@ -19,6 +19,7 @@ QtObject {
     signal pageRequested(string path)
     signal toggleWindowRequested()
     signal debugWindowRequested()
+    signal blockchainResetRequested()
     signal aboutRequested()
 
     readonly property bool mainWindowReady: Shell.shown && !Shell.quitRequested
@@ -32,6 +33,15 @@ QtObject {
         text: qsTranslate("BitcoinGUI", "&Back Up Wallet and Settings...")
         enabled: WalletSummary.encryptionStatusKnown
         onTriggered: WalletBackup.start()
+    }
+    // Disabled where the core is a program of its own: the blockchain data is
+    // the core's there, and the text says so.
+    readonly property Action resetBlockchain: Action {
+        text: Shell.ipcActive
+              ? qsTranslate("BitcoinGUI", "&Reset blockchain data (not available in multiprocess mode)")
+              : qsTranslate("BitcoinGUI", "&Reset blockchain data")
+        enabled: shellActions.mainWindowReady && !Shell.ipcActive
+        onTriggered: shellActions.blockchainResetRequested()
     }
     // Always enabled: on macOS it stands for the application menu's Quit, which
     // also ends a wallet that is still starting.
