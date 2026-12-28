@@ -714,17 +714,18 @@ void QmlRootWiringTests::hideMainHidesAViewsWindow()
     std::atomic<int> disconnects{0};
     qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
     QVERIFY2(Start(fe), "the root did not load");
-    // As SettingsView opens its debug console: createObject(window), so the
+    // As SettingsView opens its debug console: through the main window, so the
     // root keeps no reference and the main window is its transient parent.
     QString error;
     QObject* const opened = Evaluate(fe,
-                                     QStringLiteral("(function() { var w = Qt.createComponent('DebugConsoleWindow.qml')"
-                                                    ".createObject(mainWindow); w.show(); return w; })()"),
+                                     QStringLiteral("mainWindow.openWindow('DebugConsoleWindow.qml', {})"),
                                      error)
                                 .value<QObject*>();
     QVERIFY2(error.isEmpty(), qPrintable(error));
     const QPointer<QQuickWindow> console = qobject_cast<QQuickWindow*>(opened);
     QVERIFY2(console, "the debug console was not created");
+    QVERIFY2(console->transientParent() && console->transientParent() == RootWindow(fe, "mainWindow"),
+             "the main window is not the debug console's transient parent");
     QVERIFY2(qml_test::PumpUntil([&] { return console->isVisible(); }, 2s), "the debug console was not shown");
 
     fe.detachModels();

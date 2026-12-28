@@ -6,8 +6,11 @@
 #include "bridgetests.h"
 #include "callrunnertests.h"
 #include "carriedqmltests.h"
+#include "debuginfotests.h"
+#include "debugwindowwiringtests.h"
 #include "fonttests.h"
 #include "moduletests.h"
+#include "networkadaptertests.h"
 #include "overviewwiringtests.h"
 #include "pumptests.h"
 #include "qmltestutil.h"
@@ -121,6 +124,15 @@ int main(int argc, char* argv[])
 
     QmlBackupTests test17;
     if (QTest::qExec(&test17) != 0) fInvalid = true;
+
+    QmlNetworkAdapterTests test18;
+    if (QTest::qExec(&test18) != 0) fInvalid = true;
+
+    QmlDebugInfoTests test19;
+    if (QTest::qExec(&test19) != 0) fInvalid = true;
+
+    QmlDebugWindowWiringTests test20;
+    if (QTest::qExec(&test20) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

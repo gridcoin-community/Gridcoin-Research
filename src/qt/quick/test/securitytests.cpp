@@ -13,6 +13,8 @@
 #include <interfaces/wallet.h>
 #include <qt/guiipcinfo.h>
 #include <qt/guiipcworker.h>
+#include <qt/peertablemodel.h>
+#include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/qmlfrontend.h>
@@ -3075,6 +3077,84 @@ void QmlSecurityTests::coreStopStopsThePoll()
     QVERIFY(qml_test::PumpUntil([&] { return fe.quits > 0; }, WAIT_BOUND));
     qml_test::PumpFor(100ms);
     QCOMPARE(fe.quits, 1);
+}
+
+// The same stop ends the debug window's two timers, the peer table's refresh
+// and the traffic sampler: neither starts again, and an unban that was on its
+// way does not read the ban table.
+void QmlSecurityTests::coreStopEndsPolling()
+{
+    qml_test::Watchdog watchdog("coreStopEndsPolling");
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness(std::make_unique<qml_test::SecurityFakeWallet>());
+    qml_test::ScopeExit reap(ReapPool);
+    GuiIpcWorker worker(GuiIpcWorker::Role::Modal);
+    std::atomic<int> disconnects{0};
+    qml_test::Latch lane;
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe, &lane] {
+        lane.open = true;
+        fe.detachModels();
+    });
+    QmlProvider::install(&fe.provider());
+    GuiIpcInfo info;
+    info.active = true;
+    fe.setIpcConnectionInfo(info);
+    fe.attachModels(harness.bundle());
+    SecurityAdapter& security = fe.provider().security();
+    NetworkAdapter& network = fe.provider().network();
+    Spies spies(security);
+    Host host(fe);
+    QVERIFY(host.object);
+
+    QVERIFY(Encrypt(security, spies) != 0);
+    QWindow* notice = WaitNotice();
+    QVERIFY(notice);
+    network.setWindowVisible(true);
+    QTimer* const peers = harness.client.getPeerTableModel()->findChild<QTimer*>();
+    QTimer* const sampler = network.findChild<QTimer*>(QStringLiteral("trafficSampler"));
+    QVERIFY(peers);
+    QVERIFY(sampler);
+    QVERIFY(peers->isActive());
+    QVERIFY(sampler->isActive());
+
+    harness.node.m_unban_result = true;
+    QVERIFY(fe.callRunner().postSerial([&lane] { lane.wait(); }, [] {}));
+    QVERIFY(network.unban(QStringLiteral("10.0.0.7/32")));
+    const int ban_reads = harness.node.m_get_banned_calls;
+    fe.requestQuitForCoreStop();
+    QCOMPARE(fe.quits, 0);
+    QVERIFY2(!peers->isActive(), "the core's stop left the peer table's refresh running");
+    QVERIFY2(!sampler->isActive(), "the core's stop left the traffic sampler running");
+
+    const auto settle = [&fe] {
+        auto delivered = std::make_shared<bool>(false);
+        return fe.callRunner().postSerial([] {}, [delivered] { *delivered = true; }) &&
+               qml_test::PumpUntil([delivered] { return *delivered; }, qml_test::WAIT_BOUND);
+    };
+    lane.open = true;
+    QVERIFY(settle());
+    QCOMPARE(harness.node.peerCalls().size(), size_t(1));
+    QCOMPARE(harness.node.m_get_banned_calls.load(), ban_reads);
+
+    const int peer_reads = harness.node.m_get_peers_calls;
+    const int samples = harness.node.m_sampler_reads;
+    network.setWindowVisible(false);
+    network.setWindowVisible(true);
+    QVERIFY2(!peers->isActive(), "a window shown after the core's stop started the refresh");
+    network.setRangeSteps(12);
+    QVERIFY(!sampler->isActive());
+    network.clearTraffic();
+    QVERIFY(!sampler->isActive());
+    QVERIFY(QMetaObject::invokeMethod(sampler, "timeout"));
+    QVERIFY(settle());
+    QCOMPARE(harness.node.m_sampler_reads.load(), samples);
+    QCOMPARE(harness.node.m_get_peers_calls.load(), peer_reads);
+    QCOMPARE(fe.quits, 0);
+    QVERIFY(Dismiss(notice));
+    qml_test::PumpFor(100ms);
+    QCOMPARE(fe.quits, 1);
+    QVERIFY(qml_test::g_rethrown.empty());
 }
 
 // A change that ends with no quit asked for leaves the application as it was:

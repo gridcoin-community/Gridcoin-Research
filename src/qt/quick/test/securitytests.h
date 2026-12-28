@@ -73,6 +73,7 @@ private Q_SLOTS:
     void quitHeldBeforeEncryptionNotice_data();
     void quitHeldBeforeEncryptionNotice();
     void coreStopStopsThePoll();
+    void coreStopEndsPolling();
     void changeWithoutQuitKeepsRunning();
     void singleProcessHoldsNoCoreStop();
     void coreStopWaitsForChange_data();

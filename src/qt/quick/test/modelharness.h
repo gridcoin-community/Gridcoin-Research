@@ -137,13 +137,16 @@ private:
 //! Fake interfaces::Node for the status adapters: settable values for every
 //! node read they make. getWarnings, getScraperConvergenceSnapshot and
 //! checkForLatestUpdate can each be held at their start on a Latch, and record
-//! their calling thread and count their calls; getCorePaths can be held too;
-//! getSettingBool counts its "disableupdatecheck" reads, and getTotalBytesRecv
-//! its calls, and can throw as a call does whose connection was lost. The
-//! settings reads and writes take the lock, because the settings adapter reads
-//! them on the serial lane; a test reads the recorded batches through
-//! changeCalls(). handleRwSettingsUpdated keeps its callback, which
-//! fireRwSettingsUpdated() calls. With
+//! their calling thread and count their calls; getCorePaths can be held too,
+//! and records its thread. getSettingBool counts its "disableupdatecheck"
+//! reads. getTotalBytesRecv counts the GUI thread's calls, which are the client
+//! model's poll, and can throw there as a call does whose connection was lost;
+//! it counts every other thread's, which are the traffic sampler's, apart from
+//! them. The peers, the bans and the core's paths are scripted, and the peer and
+//! ban commands recorded with their thread. The settings reads and writes take
+//! the lock, because the settings adapter reads them on the serial lane; a test
+//! reads the recorded batches through changeCalls(). handleRwSettingsUpdated
+//! keeps its callback, which fireRwSettingsUpdated() calls. With
 //! m_elevation_wallet set, changeSettings reads m_elevated from that wallet.
 //! m_before_change, when set, is called at the start of changeSettings; a test
 //! throws from it, as a call to a node that fails does. m_before_setting_bool
@@ -173,8 +176,26 @@ public:
     std::atomic<int> m_disable_update_check_reads{0};
     std::atomic<int> m_traffic_reads{0};
 
-    //! When true, getTotalBytesRecv throws.
+    //! When true, getTotalBytesRecv throws on the GUI thread.
     std::atomic<bool> m_traffic_throws{false};
+    //! getTotalBytesRecv calls on any other thread.
+    std::atomic<int> m_sampler_reads{0};
+    std::atomic<uint64_t> m_total_recv{0};
+    std::atomic<uint64_t> m_total_sent{0};
+
+    //! One banNode, unban or disconnectNode call.
+    struct PeerCall {
+        std::string name;
+        int64_t node_id{0};
+        int64_t seconds{0};
+        std::string subnet;
+        std::thread::id thread{};
+    };
+    std::atomic<int> m_get_peers_calls{0};
+    std::atomic<int> m_get_banned_calls{0};
+    std::atomic<bool> m_unban_result{false};
+    std::atomic<bool> m_disconnect_result{false};
+    std::atomic<std::thread::id> m_core_paths_thread{};
 
     void setWarnings(std::string warnings)
     {
@@ -215,12 +236,60 @@ public:
         return m_update_check_thread;
     }
 
+    void setPeers(std::vector<interfaces::PeerInfo> peers)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peers = std::move(peers);
+    }
+    void setBanned(std::vector<interfaces::BannedNode> banned)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_banned = std::move(banned);
+    }
+    //! A copy of the recorded peer and ban commands.
+    std::vector<PeerCall> peerCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_peer_calls;
+    }
+
     int getNodeCount() override { return m_node_count; }
     uint64_t getTotalBytesRecv() override
     {
+        if (std::this_thread::get_id() != m_gui_thread) {
+            ++m_sampler_reads;
+            return m_total_recv;
+        }
         ++m_traffic_reads;
         if (m_traffic_throws) throw std::runtime_error("IPC client method called after disconnect.");
-        return 0;
+        return m_total_recv;
+    }
+    uint64_t getTotalBytesSent() override { return m_total_sent; }
+    std::vector<interfaces::PeerInfo> getPeers() override
+    {
+        ++m_get_peers_calls;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_peers;
+    }
+    std::vector<interfaces::BannedNode> getBanned() override
+    {
+        ++m_get_banned_calls;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_banned;
+    }
+    void banNode(int64_t node_id, int64_t ban_time_seconds) override
+    {
+        record({"banNode", node_id, ban_time_seconds, {}, std::this_thread::get_id()});
+    }
+    bool unban(const std::string& subnet) override
+    {
+        record({"unban", 0, 0, subnet, std::this_thread::get_id()});
+        return m_unban_result;
+    }
+    bool disconnectNode(int64_t node_id) override
+    {
+        record({"disconnectNode", node_id, 0, {}, std::this_thread::get_id()});
+        return m_disconnect_result;
     }
     bool isTestNet() override { return m_testnet; }
     bool isMainNet() override { return m_mainnet; }
@@ -281,6 +350,7 @@ public:
     }
     interfaces::CorePaths getCorePaths() override
     {
+        m_core_paths_thread = std::this_thread::get_id();
         if (m_core_paths_latch) m_core_paths_latch->wait();
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_core_paths_throw) throw std::runtime_error(*m_core_paths_throw);
@@ -312,7 +382,18 @@ public:
     }
 
 private:
+    void record(PeerCall call)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peer_calls.push_back(std::move(call));
+    }
+
+    //! The thread that builds the fake, which in a test is the GUI thread.
+    const std::thread::id m_gui_thread{std::this_thread::get_id()};
     mutable std::mutex m_mutex;
+    std::vector<interfaces::PeerInfo> m_peers;
+    std::vector<interfaces::BannedNode> m_banned;
+    std::vector<PeerCall> m_peer_calls;
     std::string m_warnings;
     std::string m_client_version;
     interfaces::ScraperConvergenceSnapshot m_scraper_snapshot;

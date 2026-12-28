@@ -2161,6 +2161,7 @@ void QmlSettingsAdapterTests::configFileFromCore()
     QVERIFY(!settings.openConfigFile());
     QCOMPARE(recorder.m_opened.size(), 0);
     QCOMPARE(messages.count(), 1);
+    QCOMPARE(messages.at(0).at(0).toString(), QStringLiteral("Core config file"));
     QVERIFY(messages.at(0).at(1).toString().contains(path));
 
     // It exists, and the core runs under another account.
@@ -2172,6 +2173,7 @@ void QmlSettingsAdapterTests::configFileFromCore()
     QVERIFY(!settings.openConfigFile());
     QCOMPARE(recorder.m_opened.size(), 0);
     QCOMPARE(messages.count(), 2);
+    QCOMPARE(messages.at(1).at(0).toString(), QStringLiteral("Core config file"));
     QVERIFY(messages.at(1).at(1).toString().contains(path));
     QVERIFY(messages.at(1).at(1).toString() != messages.at(0).at(1).toString());
     // The root logs only messages that are not modal.
@@ -2192,6 +2194,8 @@ void QmlSettingsAdapterTests::configFileFromCore()
     QVERIFY(!settings.openConfigFile());
     QCOMPARE(recorder.m_opened.size(), 1);
     QCOMPARE(messages.count(), 3);
+    QCOMPARE(messages.at(2).at(0).toString(), QStringLiteral("File Association Error"));
+    QVERIFY(messages.at(2).at(1).toString().contains(QStringLiteral("config file")));
     QVERIFY(!messages.at(2).at(2).toBool());
 #endif
     QCOMPARE(settings.lastError(), QString());
