@@ -46,7 +46,9 @@ integer literal.
 
 The status singletons below are owned by the provider, as `Shell` and `Splash` are, and are
 attached to the models by `QmlFrontEnd::attachModels` and detached by the matching detach
-hooks. Unattached, every invokable is safe and does nothing, or returns 0 or false. The
+hooks. Unattached, every invokable is safe and does nothing, or returns 0 or false, except that
+`DebugInfo.openDebugLog()` opens the log when a connection has told its path, and `Network`
+keeps the range and the count of visible windows. The
 "Lane" of a name is where the read behind it runs (section 6): serial, pooled, or none (a
 model signal's argument, the model's cached state or the state the core pushes, read on the
 GUI thread). The state the core pushes (`GuiStateCache`, GUI thread only) is read on the GUI
@@ -157,6 +159,37 @@ check.
 | `refreshUpdateCheck()` | invokable | Re-reads this process's flag at once and the node's setting. Lane: serial. |
 | `updateCheckFinished(id, version, details, upgradeType)` | signal | A check finished; `upgradeType` is an `UpgradeType` value (`Unknown`, `Leisure`, `Mandatory`, `Unsupported`). An empty result reads as the configuration reason when the node's setting is set, else as no response. |
 | `fullVersionChanged`, `updateCheckAvailableChanged`, `updateCheckRunningChanged` | signals | The matching properties changed. |
+
+`Network` (singleton): the debug window's peers, bans and network traffic. The C++ class is
+`NetworkAdapter`, because `Network` is an enum of the node.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `peers` | property, constant, list model | `PeerTableModel`'s rows, with the roles `nodeId`, `address`, `ping`, `sent`, `received` and `userAgent`. A refresh of the table changes the rows in place, so a view stays where it was scrolled to. Lane: none (section 4). |
+| `bans`, `bansVisible` | properties, list model and bool | `BanTableModel`'s rows, with the roles `subnet` and `bannedUntil`, and whether there are any. Lane: none (section 4). |
+| `selectedPeerId`, `peerDetail` | properties, qint64 and map | The selected peer, -1 for none, and the strings of the Widgets peer detail, each plain text. They follow each refresh, and are emptied when the peer has gone. |
+| `selectPeer(id)`, `clearSelection()` | invokables | Lane: none. |
+| `disconnectPeer(id)`, `banPeer(id, seconds)`, `unban(subnet)` | invokables | Each returns whether the call was posted. A disconnect that worked, or a ban, clears the selection if the peer is still the selected one; a ban, or an unban that worked, reads the bans again. Lane: serial. |
+| `setWindowVisible(visible)` | invokable | A debug window was shown or hidden. The peer table is read every 4 s while at least one is visible. Neither this refresh nor the traffic sampler runs once the core has stopped. |
+| `samplesIn`, `samplesOut`, `maxRate` | properties, lists and double | Up to 800 samples of the traffic received and sent, in kB/s, the newest first, and the largest of them. Unless `trafficSuppressed`, the sampler runs from the attach, whether or not a window is open. Lane: serial. |
+| `rangeSteps`, `rangeText`, `setRangeSteps(steps)` | properties, int and string, and invokable | The time the 800 samples cover, in steps of 5 minutes from 1 to 288; 6 at first. A change empties the graph. |
+| `clearTraffic()` | invokable | Empties the graph and starts it again. |
+| `trafficSuppressed` | property, bool | `-suppressnetworkgraph` turned the sampler off. |
+| `bytesInText`, `bytesOutText` | properties, string | The totals that `ClientModel`'s poll reads. |
+| `bansVisibleChanged`, `selectedPeerIdChanged`, `peerDetailChanged`, `samplesChanged`, `rangeChanged`, `trafficSuppressedChanged`, `bytesChanged` | signals | The matching properties were set; `samplesChanged`, `trafficSuppressedChanged` and `bytesChanged` also come when the value is the same. |
+
+`DebugInfo` (singleton): the facts of the debug window's Information tab and the scraper log.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `clientName`, `openSslVersion`, `qtVersion`, `boostVersion`, `startupTime` | properties, string | Of this process, as in `RPCConsole`; empty before the attach. Lane: none. |
+| `clientVersion` | property, string | The node's client version, as `RPCConsole` shows it. Lane: serial (the read at attach). |
+| `lastBlockTimeText` | property, string | The last block's time, from the pushed state; the genesis block's before the first push. Lane: none. |
+| `scraperLog` | property, constant, list model | The scraper's log since the attach, one role `line`, the last 10000 messages. |
+| `openDebugLog()` | invokable | Opens the core's debug log in the system's handler, as `GUIUtil::openDebugLogfile` does, at the path the core reports. False when it was not opened, which is told as for `Settings.openConfigFile()`; false with no message while the path is not known. Lane: none; without a connection to the core the path is from the serial read at attach. |
+| `factsChanged`, `lastBlockTimeTextChanged` | signals | `factsChanged`: the first six texts were set, whether or not they differ. |
 
 `Clipboard` (singleton): the system clipboard for QML. Lane: none; it has no attach.
 
@@ -290,9 +323,9 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `ipcNetwork` | property | The node's chain network ("main", "test", ...). |
 | `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the message about how that ended is closed, or, while a change runs, when the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
-| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host and the backup host after showing one of their windows; and the About window after opening its version window. |
+| `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; and the About window after opening its version window. |
 | `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
-| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` also emits it, non-modal, on the GUI thread, for a config file it cannot open. |
+| `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
 | `showMainRequested(minimized)` | signal | The root should show its main window. |
@@ -472,6 +505,10 @@ These are not made asynchronous by the module. Inherited from the models:
   `GuiState::requestMRCQuote`, which is answered later.
 - `VotingModel::applyPushedState` calls `VotingManager::latestActivePollTime()` once, when
   polls first become available.
+- `PeerTableModel` and `BanTableModel` call `getPeers` and `getBanned` in their constructors.
+  `Network` makes the first read the peers again every 4 s while a debug window is visible;
+  the second reads the bans again when the ban list changes, and `Network` makes it do so
+  after a ban, or an unban that worked, unless the core has stopped.
 
 Added by `RecentTransactions` (through `OverviewTxModel`):
 
@@ -600,7 +637,9 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver; the `Settings` seed's is also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
+
+Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
@@ -620,7 +659,7 @@ The prompts' phases. A `Security` prompt is `Reading` while its lock-state read 
 
 Quits that wait. Some endings must be read before the application goes: which passphrase opens the wallet, and which old backups still hold unencrypted keys. `SecurityAdapter` knows whether one of them holds a quit, and `QmlFrontEnd` remembers the quit. When the notice of a passphrase change is closed and nothing else holds the quit, `QmlFrontEnd` makes it, once. Closing the notice of an encryption that succeeded, or of a change that lost the connection, quits whether or not a quit was remembered; after an encryption that threw, the remembered quit is dropped, and the runner's policy, which gets the error then, ends the application.
 
-- The core's stop (`requestQuitForCoreStop`) waits only under `-multiprocess`: while a change runs, from an encryption that succeeded or threw until its notice is closed, and while a change's notice is open. A change that was refused, and whose window waits for another answer, finishes as `NotChanged` then. While the quit waits, `ClientModel::stopPolling()` has stopped the poll of the core. In one process the core's stop is the application's, and is never held.
+- The core's stop (`requestQuitForCoreStop`) waits only under `-multiprocess`: while a change runs, from an encryption that succeeded or threw until its notice is closed, and while a change's notice is open. A change that was refused, and whose window waits for another answer, finishes as `NotChanged` then. While the quit waits, `ClientModel::stopPolling()` has stopped the poll of the core, and `NetworkAdapter::stopPolling()` the peer table's refresh and the traffic sampler. In one process the core's stop is the application's, and is never held.
 - The user's quit (`Shell.requestQuit()`, `Shell.requestClose()`, `Qt.quit()`) waits in both builds: while a change runs, which it also cancels, and between an encryption and its notice. While it waits for a change, the passphrase window says so, and "Close now" (`quitNow()`) quits. A user's quit while a notice is open is made at once, since the user has the message in front of them.
 - `QmlFrontEnd::requestQuit()`, unlike `Shell.requestQuit()`, is never held: a termination signal, a session end and, on macOS, the quits that Qt cannot tell from a logout (Cmd+Q, the application menu's and the Dock's Quit) go there or straight to the application.
 - A notice that cannot be shown is acknowledged at once, so nothing is held for a window that never opened.
@@ -631,8 +670,8 @@ Passphrases. A passphrase crosses from QML only as an answer's argument: the pas
 
 A core message raised in the GUI process while the main window exists reaches
 `Shell.coreMessage` queued, from whatever thread raised it, and that thread never waits for
-the QML front end. `Settings.openConfigFile()` emits the signal itself, non-modal, on the GUI
-thread. Under `-multiprocess`, messages raised in the daemon stay in the
+the QML front end. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` emit the signal
+themselves, non-modal, on the GUI thread. Under `-multiprocess`, messages raised in the daemon stay in the
 daemon's log and stderr. A message raised while no main window exists (before it is
 constructed, or once teardown has cleared it after the event loop) is not shown, and is
 written to the GUI log and stderr, modal or not, as under Widgets. One raised after the
@@ -690,8 +729,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`UnlockDialog.qml`) and the new
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
-  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`) and the backup's
-  (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) bind
+  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
+  (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) and the debug window
+  (`DebugConsoleWindow.qml`) bind
   `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
   properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
@@ -706,16 +746,23 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   as in `mainWindow.visible = true`; it does not see a declared `visible: true` or an initial
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
-- Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and
-  an accepted URI too. It then raises an open core message, the wallet's notices and, last,
-  the application's modal window, and requests activation only for the window it raised last:
-  X11 carries out the activation of a window that is being shown once it has appeared, after
-  the raises. A core message, a wallet notice, the About window and its version window end
-  the same way when they open: one that is not modal stays below an open modal window. When
-  the last core message is closed, the modal window it covered is raised again. A minimized
-  core message or modal window is restored. The window manager has the last word on the
-  order, under Wayland above all. A new application-modal window needs no line of its own in
-  any of these places.
+- Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
+  accepted URI too. It then raises an open core message, the wallet's notices and, last, the
+  application's modal window, and requests activation only for the window it raised last: X11
+  carries out the activation of a window that is being shown once it has appeared, after the
+  raises. A core message, a wallet notice, the About window, its version window and a window
+  opened through `openWindow()` end the same way when they open: one that is not modal stays
+  below an open modal window. When the last core message is closed, the modal window it covered
+  is raised again. A minimized core message or modal window is restored. The window manager has
+  the last word on the order, under Wayland above all. A new application-modal window needs no
+  line of its own in any of these places.
+- The debug window is created by the main window's `openWindow(file, properties)`, not in the
+  view whose button opens it: a window's bindings and handlers end with the context that
+  created it, and a view's goes when another view is shown. The function returns the window, or
+  null, with a warning in the GUI log, when the file cannot be opened. Once the user has closed
+  the window it is destroyed; one that is only hidden is kept. A new window that a view opens
+  goes the same way; `ReceiveView.qml`, `FavoritesView.qml` and `PollView.qml` still create
+  theirs themselves.
 - A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
   URIs only once the main window exists.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
