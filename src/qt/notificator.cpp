@@ -100,10 +100,10 @@ public:
     static QVariant toVariant(const QImage &img);
     
 private:
-    int width, height, stride;
-    bool hasAlpha;
-    int channels;
-    int bitsPerSample;
+    int width{0}, height{0}, stride{0};
+    bool hasAlpha{false};
+    int channels{0};
+    int bitsPerSample{0};
     QByteArray image;
     
     friend QDBusArgument &operator<<(QDBusArgument &a, const FreedesktopImage &i);
@@ -134,10 +134,10 @@ bitsPerSample(BITS_PER_SAMPLE)
     
     for(unsigned int ptr = 0; ptr < num_pixels; ++ptr)
     {
-        image[ptr*BYTES_PER_PIXEL+0] = data[ptr] >> 16; // R
-        image[ptr*BYTES_PER_PIXEL+1] = data[ptr] >> 8;  // G
-        image[ptr*BYTES_PER_PIXEL+2] = data[ptr];       // B
-        image[ptr*BYTES_PER_PIXEL+3] = data[ptr] >> 24; // A
+        image[ptr*BYTES_PER_PIXEL+0] = static_cast<char>(data[ptr] >> 16); // R
+        image[ptr*BYTES_PER_PIXEL+1] = static_cast<char>(data[ptr] >> 8);  // G
+        image[ptr*BYTES_PER_PIXEL+2] = static_cast<char>(data[ptr]);       // B
+        image[ptr*BYTES_PER_PIXEL+3] = static_cast<char>(data[ptr] >> 24); // A
     }
 }
 
