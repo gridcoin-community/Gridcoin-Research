@@ -61,6 +61,30 @@ ApplicationWindow {
         loader.source = path
     }
 
+    // Opens a new window from `file`, with `properties` as its initial values,
+    // and returns it, or null when it cannot be created. It is created here
+    // and not in the view whose button asks for it: a window's bindings and
+    // handlers end with the context that created it, and a view's goes when
+    // another view is shown. An open modal window stays above it.
+    function openWindow(file, properties) {
+        const component = Qt.createComponent(file)
+        const opened = component.status === Component.Ready ? component.createObject(window, properties) : null
+        if (opened === null) {
+            console.warn("MainWindow: \"" + file + "\" could not be opened: " + component.errorString())
+            return null
+        }
+        // Closed by the user, it is destroyed once its closing has finished.
+        // Hiding it sends no closing signal, so a hidden window is kept. The
+        // comparison is false too for a window that has already gone.
+        opened.closing.connect(function() {
+            Qt.callLater(function() { if (opened.visible === false) opened.destroy() })
+        })
+        opened.show()
+        opened.raise()
+        if (!Shell.raiseModalWindow()) opened.requestActivate()
+        return opened
+    }
+
     // Shell.ipcGitCommitMismatch is set before this window is created, so the
     // banner reads the property, not the signal.
     BuildMismatchBanner {

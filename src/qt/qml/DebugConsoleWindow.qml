@@ -6,6 +6,7 @@ import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Window {
     id: window
@@ -15,6 +16,86 @@ Window {
     minimumWidth: 500
     minimumHeight: 450
     flags: Qt.Dialog
+
+    // The tab shown first: a debugTabRow.currentTab value.
+    property string initialTab: "information"
+
+    // Network refreshes the peer table while a window is visible, and counts
+    // the visible windows. Qt can tell of a change after the next one has been
+    // made, so each window remembers whether it is counted.
+    property bool counted: false
+    function countVisible(shown) {
+        if (shown === counted) return
+        counted = shown
+        Network.setWindowVisible(shown)
+    }
+    onVisibleChanged: countVisible(visible)
+    Component.onDestruction: countVisible(false)
+
+    function openPeerMenu(id) {
+        peerMenu.nodeId = id
+        peerMenu.popup()
+    }
+
+    // Children of the window, not of a row: a refresh drops the last row when
+    // a peer has gone, and an open menu has to outlive that.
+    PopupMenu {
+        id: peerMenu
+        objectName: "peerMenu"
+        // The peer the menu was opened for.
+        property var nodeId: -1
+        MenuItem {
+            objectName: "peerMenuDisconnect"
+            text: qsTranslate("RPCConsole", "&Disconnect")
+            onTriggered: Network.disconnectPeer(peerMenu.nodeId)
+        }
+        PopupMenu {
+            title: qsTranslate("RPCConsole", "Ban for")
+            MenuItem {
+                objectName: "peerMenuBanHour"
+                text: qsTranslate("RPCConsole", "1 &hour")
+                onTriggered: Network.banPeer(peerMenu.nodeId, 3600)
+            }
+            MenuItem {
+                objectName: "peerMenuBanDay"
+                text: qsTranslate("RPCConsole", "1 &day")
+                onTriggered: Network.banPeer(peerMenu.nodeId, 86400)
+            }
+            MenuItem {
+                objectName: "peerMenuBanWeek"
+                text: qsTranslate("RPCConsole", "1 &week")
+                onTriggered: Network.banPeer(peerMenu.nodeId, 604800)
+            }
+            MenuItem {
+                objectName: "peerMenuBanYear"
+                text: qsTranslate("RPCConsole", "1 &year")
+                onTriggered: Network.banPeer(peerMenu.nodeId, 31536000)
+            }
+        }
+    }
+    PopupMenu {
+        id: banMenu
+        objectName: "banMenu"
+        property string subnet
+        MenuItem {
+            objectName: "banMenuUnban"
+            text: qsTranslate("RPCConsole", "&Unban")
+            onTriggered: Network.unban(banMenu.subnet)
+        }
+    }
+    component PopupMenu: Menu {
+        palette.text: MMPTheme.textColor
+        palette.windowText: MMPTheme.textColor
+        palette.buttonText: MMPTheme.textColor
+        palette.brightText: MMPTheme.textColor
+        palette.highlightedText: MMPTheme.textColor
+        palette.highlight: MMPTheme.ternaryBodyColor
+        background: Rectangle {
+            implicitWidth: 160
+            color: MMPTheme.headerColor
+            border.color: MMPTheme.borderColor
+        }
+    }
     Shortcut {
         sequences: [StandardKey.Close]
         onActivated: window.close()
@@ -37,9 +118,35 @@ Window {
         }
         RowLayout {
             id: tabMenuRowLayout
+            objectName: "debugTabRow"
             anchors.centerIn: parent
             spacing: 30
-            property Item currentItem: informationTabButton
+            property Item currentItem: {
+                switch (window.initialTab) {
+                case "traffic":
+                    return networkTrafficTabButton
+                case "console":
+                    return consoleTabButton
+                case "scraper":
+                    return scraperTabButton
+                case "peers":
+                    return peersTabButton
+                }
+                return informationTabButton
+            }
+            readonly property string currentTab: {
+                switch (currentItem) {
+                case networkTrafficTabButton:
+                    return "traffic"
+                case consoleTabButton:
+                    return "console"
+                case scraperTabButton:
+                    return "scraper"
+                case peersTabButton:
+                    return "peers"
+                }
+                return "information"
+            }
             Shortcut {
                 sequences: [StandardKey.MoveToNextPage]
                 onActivated: {
@@ -85,6 +192,7 @@ Window {
 
             MouseArea {
                 id: informationTabButton
+                objectName: "informationTab"
                 Layout.preferredHeight: 50
                 Layout.preferredWidth: 80
                 opacity: tabMenuRowLayout.currentItem==informationTabButton ? 1 : 0.4
@@ -112,6 +220,7 @@ Window {
             }
             MouseArea {
                 id: networkTrafficTabButton
+                objectName: "trafficTab"
                 Layout.preferredHeight: 50
                 Layout.preferredWidth: 80
                 opacity: tabMenuRowLayout.currentItem==networkTrafficTabButton ? 1 : 0.4
@@ -139,6 +248,7 @@ Window {
             }
             MouseArea {
                 id: consoleTabButton
+                objectName: "consoleTab"
                 Layout.preferredHeight: 50
                 Layout.preferredWidth: 80
                 opacity: tabMenuRowLayout.currentItem==consoleTabButton ? 1 : 0.4
@@ -166,6 +276,7 @@ Window {
             }
             MouseArea {
                 id: scraperTabButton
+                objectName: "scraperTab"
                 Layout.preferredHeight: 50
                 Layout.preferredWidth: 50
                 opacity: tabMenuRowLayout.currentItem==scraperTabButton ? 1 : 0.4
@@ -194,6 +305,7 @@ Window {
             }
             MouseArea {
                 id: peersTabButton
+                objectName: "peersTab"
                 Layout.preferredHeight: 50
                 Layout.preferredWidth: 80
                 opacity: tabMenuRowLayout.currentItem==peersTabButton ? 1 : 0.4
@@ -304,7 +416,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "Halford"
+                        objectName: "clientNameValue"
+                        text: DebugInfo.clientName
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -314,7 +428,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text{
-                        text: "v5.3.2.0-unk-3"
+                        objectName: "clientVersionValue"
+                        text: DebugInfo.clientVersion
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -324,7 +440,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "OpenSSL 1.1.1k  25 Mar 2021"
+                        text: DebugInfo.openSslVersion
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -334,7 +451,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "1.76.0"
+                        text: DebugInfo.boostVersion
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -344,7 +462,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "5.15.2"
+                        text: DebugInfo.qtVersion
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -354,7 +473,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: new Date().toLocaleString(Qt.locale(), Locale.ShortFormat)
+                        text: DebugInfo.startupTime
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -364,7 +484,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "18.27"
+                        text: ClientStatus.difficulty.toFixed(3)
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -423,7 +544,8 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "12"
+                        text: ClientStatus.numConnections
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -433,7 +555,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: qsTr("No")
+                        objectName: "testNetValue"
+                        text: ClientStatus.isTestNet ? qsTranslate("RPCConsole", "Yes") : qsTranslate("RPCConsole", "No")
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -443,7 +567,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "12439728"
+                        objectName: "debugBlocksValue"
+                        text: ClientStatus.numBlocks
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -453,7 +579,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: "12000000"
+                        objectName: "debugPeersBlocksValue"
+                        text: ClientStatus.numBlocksPeers === 0 ? qsTranslate("RPCConsole", "N/A") : ClientStatus.numBlocksPeers
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -463,7 +591,9 @@ Window {
                         color: MMPTheme.textColor
                     }
                     Text {
-                        text: new Date().toLocaleString(Qt.locale(), Locale.ShortFormat)
+                        objectName: "lastBlockTimeValue"
+                        text: DebugInfo.lastBlockTimeText
+                        textFormat: Text.PlainText
                         color: MMPTheme.lightTextColor
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -472,6 +602,7 @@ Window {
             }
             Button {
                 id: debugLogButton
+                objectName: "debugLogButton"
                 text: qsTr("Event Log")
                 icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_log_light.svg", "qrc:/icons/buttons/ic_btn_log_dark.svg")
                 anchors {
@@ -479,6 +610,7 @@ Window {
                     right: parent.right
                     margins: 10
                 }
+                onClicked: DebugInfo.openDebugLog()
             }
         }
     }
@@ -486,11 +618,144 @@ Window {
         id: networkTrafficView
         Rectangle {
             id: networkTrafficItem
-            color: MMPTheme.cDullLime
+            color: MMPTheme.bodyColor
             radius: 4
             anchors {
                 fill: parent
                 margins: 10
+            }
+            // What TrafficGraphWidget paints, from Network's samples.
+            Canvas {
+                id: trafficCanvas
+                objectName: "trafficCanvas"
+                property var samplesIn: Network.samplesIn
+                property var samplesOut: Network.samplesOut
+                property real maxRate: Network.maxRate
+                property color graphColor: MMPTheme.themeSelect("#ebecee", "#1a2632")
+                property color axisColor: MMPTheme.themeSelect("#585c6b", "#aeb4b6")
+                onSamplesInChanged: requestPaint()
+                onSamplesOutChanged: requestPaint()
+                onMaxRateChanged: requestPaint()
+                onGraphColorChanged: requestPaint()
+                onAxisColorChanged: requestPaint()
+                anchors {
+                    top: parent.top
+                    left: parent.left
+                    right: parent.right
+                    bottom: suppressedText.visible ? suppressedText.top : trafficControls.top
+                    margins: 10
+                }
+
+                readonly property int margin: 10
+                readonly property int sampleCount: 800
+
+                function drawGrid(ctx, step, color, skipTenth) {
+                    var bottom = height - margin
+                    var h = height - margin * 2
+                    ctx.strokeStyle = color
+                    ctx.fillStyle = color
+                    ctx.fillText(Number(step.toPrecision(6)) + " kB/s", margin, bottom - h * step / maxRate)
+                    ctx.beginPath()
+                    for (var count = 1; count * step < maxRate; ++count) {
+                        // The coarser grid has drawn this line.
+                        if (skipTenth && count % 10 === 0) continue
+                        var y = Math.floor(bottom - h * count * step / maxRate) + 0.5
+                        ctx.moveTo(margin, y)
+                        ctx.lineTo(width - margin, y)
+                    }
+                    ctx.stroke()
+                }
+                function drawSamples(ctx, samples, fill, line) {
+                    if (samples.length === 0) return
+                    var bottom = height - margin
+                    var h = height - margin * 2
+                    var w = width - margin * 2
+                    var x = margin + w
+                    ctx.beginPath()
+                    ctx.moveTo(x, bottom)
+                    for (var i = 0; i < samples.length; ++i) {
+                        x = margin + w - w * i / sampleCount
+                        ctx.lineTo(x, bottom - h * samples[i] / maxRate)
+                    }
+                    ctx.lineTo(x, bottom)
+                    ctx.fillStyle = fill
+                    ctx.fill()
+                    ctx.strokeStyle = line
+                    ctx.stroke()
+                }
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.fillStyle = graphColor
+                    ctx.fillRect(0, 0, width, height)
+                    if (maxRate <= 0) return
+                    ctx.lineWidth = 1
+                    ctx.strokeStyle = axisColor
+                    ctx.beginPath()
+                    ctx.moveTo(margin, height - margin + 0.5)
+                    ctx.lineTo(width - margin, height - margin + 0.5)
+                    ctx.stroke()
+                    // The power of ten below the maximum, and the next lower
+                    // one when that draws two lines or fewer.
+                    var step = Math.pow(10, Math.floor(Math.log10(maxRate)))
+                    drawGrid(ctx, step, axisColor, false)
+                    if (maxRate / step <= 3) drawGrid(ctx, step / 10, Qt.darker(axisColor), true)
+                    drawSamples(ctx, samplesIn, "rgba(0, 255, 0, 0.5)", "#00ff00")
+                    drawSamples(ctx, samplesOut, "rgba(255, 0, 0, 0.5)", "#ff0000")
+                }
+            }
+            Text {
+                id: suppressedText
+                objectName: "trafficSuppressedText"
+                visible: Network.trafficSuppressed
+                text: qsTr("The network graph is turned off by the option -suppressnetworkgraph.")
+                color: MMPTheme.textColor
+                wrapMode: Text.WordWrap
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    bottom: trafficControls.top
+                    margins: 10
+                }
+            }
+            RowLayout {
+                id: trafficControls
+                spacing: 10
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    bottom: parent.bottom
+                    margins: 10
+                }
+                Slider {
+                    objectName: "trafficRangeSlider"
+                    from: 1
+                    to: 288
+                    stepSize: 1
+                    value: Network.rangeSteps
+                    onMoved: Network.setRangeSteps(Math.round(value))
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: Network.rangeText
+                    color: MMPTheme.textColor
+                    horizontalAlignment: Text.AlignRight
+                    Layout.preferredWidth: 70
+                }
+                Text {
+                    text: qsTranslate("RPCConsole", "In:") + " " + Network.bytesInText
+                    color: MMPTheme.cDullLime
+                    Layout.minimumWidth: 70
+                }
+                Text {
+                    text: qsTranslate("RPCConsole", "Out:") + " " + Network.bytesOutText
+                    color: MMPTheme.cCarminePink
+                    Layout.minimumWidth: 70
+                }
+                Button {
+                    text: qsTranslate("RPCConsole", "&Clear")
+                    onClicked: Network.clearTraffic()
+                }
             }
         }
     }
@@ -510,11 +775,59 @@ Window {
         id: scraperView
         Rectangle {
             id: scraperItem
-            color: MMPTheme.cBluePurple
+            color: MMPTheme.bodyColor
             radius: 4
             anchors {
                 fill: parent
                 margins: 10
+            }
+            ListView {
+                id: scraperLogList
+                objectName: "scraperLogList"
+                clip: true
+                // A new line scrolls the list while it shows its end, as the
+                // Widgets log does. Once the list has placed the line, which it
+                // has not when the row is added. Not by the list's count: a full
+                // log drops a line for each new one, and its count stays.
+                // Nothing scrolls it while the user moves it: where the movement
+                // ends decides. That may be the end as it was before a line came
+                // in the meantime.
+                property bool followEnd: true
+                property real endBeforeLine: Infinity
+                function showEnd() { if (followEnd) positionViewAtEnd() }
+                onMovementStarted: {
+                    followEnd = false
+                    endBeforeLine = Infinity
+                }
+                onMovementEnded: {
+                    followEnd = atYEnd || contentY >= endBeforeLine
+                    showEnd()
+                }
+                Connections {
+                    target: DebugInfo.scraperLog
+                    function onRowsAboutToBeInserted() {
+                        if (scraperLogList.atYEnd) {
+                            scraperLogList.endBeforeLine = scraperLogList.originY + scraperLogList.contentHeight - scraperLogList.height
+                        }
+                    }
+                    function onRowsInserted() { Qt.callLater(scraperLogList.showEnd) }
+                }
+                Component.onCompleted: positionViewAtEnd()
+                anchors {
+                    fill: parent
+                    margins: 10
+                }
+                ScrollIndicator.vertical: ScrollIndicator {}
+                model: DebugInfo.scraperLog
+                delegate: TextEdit {
+                    width: scraperLogList.width
+                    text: model.line
+                    textFormat: TextEdit.PlainText
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.Wrap
+                    color: MMPTheme.lightTextColor
+                }
             }
         }
     }
@@ -534,7 +847,10 @@ Window {
                 border.color: MMPTheme.lightBorderColor
                 radius: 4
                 anchors {
-                    fill: parent
+                    top: parent.top
+                    left: parent.left
+                    right: parent.right
+                    bottom: banPanel.visible ? banPanel.top : peerDetailPanel.top
                     margins: 10
                 }
                 TableHeader {
@@ -554,8 +870,8 @@ Window {
                 }
                 ListView {
                     id: peersListView
+                    objectName: "peersList"
                     clip: true
-                    currentIndex: 0
                     anchors {
                         top: tableHeader.bottom
                         left: parent.left
@@ -572,39 +888,23 @@ Window {
                             rightMargin: 1
                         }
                     }
-                    model: ListModel {
-                        id: peersListModel
-                        ListElement{
-                            nodeID: 123
-                            nodeService: "128.123.523.123:12365"
-                            ping: "123ms"
-                            sent: "123 MB"
-                            received: "123 MB"
-                            userAgent: "Halford:5.3.2"
-                        }
-                        ListElement{
-                            nodeID: 123
-                            nodeService: "128.123.523.123:12365"
-                            ping: "123ms"
-                            sent: "123 MB"
-                            received: "123 MB"
-                            userAgent: "Halford:5.3.2"
-                        }
-                        ListElement{
-                            nodeID: 123
-                            nodeService: "128.123.523.123:12365"
-                            ping: "123ms"
-                            sent: "123 MB"
-                            received: "123 MB"
-                            userAgent: "Halford:5.3.2"
-                        }
-                    }
+                    model: Network.peers
                     delegate: Rectangle {
                         id: delegateRect
                         width: peersListView.width
                         height: 25
-                        color: index%2===1 ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
+                        color: model.nodeId === Network.selectedPeerId ? MMPTheme.translucent(MMPTheme.highlightColor, 0.3)
+                               : index%2===1 ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
                         radius: 4
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: function(mouse) {
+                                var id = model.nodeId
+                                Network.selectPeer(id)
+                                if (mouse.button === Qt.RightButton) window.openPeerMenu(id)
+                            }
+                        }
                         Row {
                             id: dataRow
                             height: parent.height
@@ -614,7 +914,7 @@ Window {
                                 height: parent.height
                                 Text {
                                     id: nodeIDText
-                                    text: model.nodeID
+                                    text: model.nodeId
                                     color: MMPTheme.lightTextColor
                                     textFormat: Text.PlainText
                                     verticalAlignment: Text.AlignVCenter
@@ -629,7 +929,7 @@ Window {
                                 height: parent.height
                                 Text {
                                     id: nodeServiceText
-                                    text: model.nodeService
+                                    text: model.address
                                     color: MMPTheme.lightTextColor
                                     textFormat: Text.PlainText
                                     verticalAlignment: Text.AlignVCenter
@@ -697,6 +997,163 @@ Window {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            Item {
+                id: banPanel
+                objectName: "banPanel"
+                visible: Network.bansVisible
+                height: 110
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    bottom: peerDetailPanel.top
+                    margins: 10
+                }
+                Text {
+                    id: banTitle
+                    text: qsTranslate("RPCConsole", "Banned peers")
+                    color: MMPTheme.textColor
+                    font.weight: Font.DemiBold
+                }
+                Rectangle {
+                    color: "transparent"
+                    border.color: MMPTheme.lightBorderColor
+                    radius: 4
+                    anchors {
+                        top: banTitle.bottom
+                        topMargin: 5
+                        left: parent.left
+                        right: parent.right
+                        bottom: parent.bottom
+                    }
+                    TableHeader {
+                        id: banHeader
+                        model: [{text: qsTranslate("BanTableModel", "IP/Netmask"), width: banHeader.width*0.5},
+                            {text: qsTranslate("BanTableModel", "Banned Until"), width: banHeader.width*0.5}]
+                    }
+                    ListView {
+                        id: bansListView
+                        objectName: "bansList"
+                        clip: true
+                        anchors {
+                            top: banHeader.bottom
+                            left: parent.left
+                            right: parent.right
+                            bottom: parent.bottom
+                            margins: 1
+                        }
+                        ScrollIndicator.vertical: ScrollIndicator {}
+                        model: Network.bans
+                        delegate: MouseArea {
+                            width: bansListView.width
+                            height: 25
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: function(mouse) {
+                                Network.clearSelection()
+                                if (mouse.button !== Qt.RightButton) return
+                                banMenu.subnet = model.subnet
+                                banMenu.popup()
+                            }
+                            Text {
+                                text: model.subnet
+                                textFormat: Text.PlainText
+                                color: MMPTheme.lightTextColor
+                                elide: Text.ElideRight
+                                x: 10
+                                width: parent.width*0.5 - 10
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: model.bannedUntil
+                                textFormat: Text.PlainText
+                                color: MMPTheme.lightTextColor
+                                elide: Text.ElideRight
+                                x: parent.width*0.5 + 10
+                                width: parent.width*0.5 - 10
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+                }
+            }
+            Item {
+                id: peerDetailPanel
+                objectName: "peerDetailPanel"
+                readonly property bool selected: Network.selectedPeerId >= 0
+                height: selected ? 175 : 20
+                clip: true
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    bottom: parent.bottom
+                    margins: 10
+                }
+                Text {
+                    id: peerHeading
+                    objectName: "peerHeading"
+                    text: {
+                        if (!peerDetailPanel.selected) return qsTranslate("RPCConsole", "Select a peer to view detailed information.")
+                        var detail = Network.peerDetail
+                        return detail.address + " " + detail.nodeIdText + (detail.viaText === "" ? "" : ", " + detail.viaText)
+                    }
+                    textFormat: Text.PlainText
+                    color: MMPTheme.textColor
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    width: parent.width
+                }
+                GridLayout {
+                    visible: peerDetailPanel.selected
+                    columns: 2
+                    columnSpacing: 20
+                    rowSpacing: 3
+                    anchors {
+                        top: peerHeading.bottom
+                        topMargin: 5
+                        left: parent.left
+                        right: parent.right
+                    }
+                    Repeater {
+                        model: [
+                            { label: qsTranslate("RPCConsole", "Direction"), key: "direction" },
+                            { label: qsTranslate("RPCConsole", "Last Send"), key: "lastSend" },
+                            { label: qsTranslate("RPCConsole", "Version"), key: "version" },
+                            { label: qsTranslate("RPCConsole", "Last Receive"), key: "lastRecv" },
+                            { label: qsTranslate("RPCConsole", "User Agent"), key: "subversion" },
+                            { label: qsTranslate("RPCConsole", "Sent"), key: "bytesSent" },
+                            { label: qsTranslate("RPCConsole", "Services"), key: "services" },
+                            { label: qsTranslate("RPCConsole", "Received"), key: "bytesRecv" },
+                            { label: qsTranslate("RPCConsole", "Starting Block"), key: "startingHeight" },
+                            { label: qsTranslate("RPCConsole", "Ping Time"), key: "pingTime" },
+                            { label: qsTranslate("RPCConsole", "Ban Score"), key: "banScore" },
+                            { label: qsTranslate("RPCConsole", "Ping Wait"), key: "pingWait" },
+                            { label: qsTranslate("RPCConsole", "Connection Time"), key: "connTime" },
+                            { label: qsTranslate("RPCConsole", "Min Ping"), key: "minPing" },
+                            { label: qsTranslate("RPCConsole", "Time Offset"), key: "timeOffset" }
+                        ]
+                        delegate: Item {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            implicitHeight: valueText.implicitHeight
+                            Text {
+                                text: modelData.label
+                                color: MMPTheme.textColor
+                                width: 110
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                id: valueText
+                                objectName: "peer_" + modelData.key
+                                text: peerDetailPanel.selected ? Network.peerDetail[modelData.key] : ""
+                                textFormat: Text.PlainText
+                                color: MMPTheme.lightTextColor
+                                elide: Text.ElideRight
+                                x: 115
+                                width: parent.width - x
                             }
                         }
                     }

@@ -224,14 +224,11 @@ Rectangle{
         }
         MouseArea {
             id: debugConsoleButton
+            objectName: "debugConsoleButton"
             height: 50
             width: 50
             opacity: pressed ? 1 : 0.4
-            onPressed: {
-                var component = Qt.createComponent("DebugConsoleWindow.qml")
-                var windowObj = component.createObject(window)
-                windowObj.show()
-            }
+            onPressed: window.openWindow("DebugConsoleWindow.qml", { initialTab: "information" })
 
             anchors {
                 right: parent.right
