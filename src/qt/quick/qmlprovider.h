@@ -11,6 +11,7 @@ class AboutInfo;
 class ClientStatus;
 class Clipboard;
 class GuiFrontEnd;
+class NetworkAdapter;
 class RecentTransactions;
 class ResearcherSummary;
 class SecurityAdapter;
@@ -59,6 +60,7 @@ public:
     SettingsAdapter& settings();
     SecurityAdapter& security();
     WalletBackup& walletBackup();
+    NetworkAdapter& network();
     int marker() const;
 
 private:
@@ -78,6 +80,7 @@ private:
     std::unique_ptr<SettingsAdapter> m_settings;
     std::unique_ptr<SecurityAdapter> m_security;
     std::unique_ptr<WalletBackup> m_wallet_backup;
+    std::unique_ptr<NetworkAdapter> m_network;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H

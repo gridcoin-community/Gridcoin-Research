@@ -56,6 +56,8 @@ qt_add_qml_module(gridcoinqml
         securityadapter.h
         walletbackup.cpp
         walletbackup.h
+        networkadapter.cpp
+        networkadapter.h
 )
 target_include_directories(gridcoinqml PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gridcoinqml PUBLIC

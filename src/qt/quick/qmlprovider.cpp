@@ -7,6 +7,7 @@
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/clipboard.h>
+#include <qt/quick/networkadapter.h>
 #include <qt/quick/recenttransactions.h>
 #include <qt/quick/researchersummary.h>
 #include <qt/quick/securityadapter.h>
@@ -51,6 +52,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
+    m_network = std::make_unique<NetworkAdapter>(m_marker);
     m_wallet_backup = std::make_unique<WalletBackup>(m_marker, *m_shell, *m_wallet_ops);
 }
 
@@ -137,6 +139,11 @@ SettingsAdapter& QmlProvider::settings()
 SecurityAdapter& QmlProvider::security()
 {
     return *m_security;
+}
+
+NetworkAdapter& QmlProvider::network()
+{
+    return *m_network;
 }
 
 WalletBackup& QmlProvider::walletBackup()
