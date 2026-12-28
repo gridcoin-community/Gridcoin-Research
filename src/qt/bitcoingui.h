@@ -173,9 +173,12 @@ public:
     //! The quit for the end of the user's session (Windows WM_QUERYENDSESSION).
     //! In the monolith (\p multiprocess false) the node runs in this process: it
     //! is shut down, and its shutdown quits the GUI (QueueShutdown). In the split
-    //! build the core is another process: the GUI posts requestQuit(), which a
-    //! QuitHold does not hold, and \p node, the GUI's local one, is left alone.
-    static void requestQuitForSessionEnd(interfaces::Node& node, bool multiprocess);
+    //! build the core is another process: \p quit is posted, and \p node, the
+    //! GUI's local one, is left alone. \p quit is the running front end's quit,
+    //! one that no message on screen holds; empty means requestQuit(), the
+    //! Widgets GUI's.
+    static void requestQuitForSessionEnd(interfaces::Node& node, bool multiprocess,
+                                         std::function<void()> quit = {});
 
     //! While one exists, requestQuitForCoreStop() does not quit: the quit is
     //! made when the last one goes. For a message the user must be able to read

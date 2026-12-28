@@ -1449,9 +1449,10 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
 #if defined(WIN32)
     // Windows session-end (WM_QUERYENDSESSION/WM_ENDSESSION) -> in the monolith,
     // request shutdown through the LOCAL node (see gui_node note above); in the
-    // split GUI, quit directly (BitcoinGUI::requestQuitForSessionEnd). Installed
-    // well before app.exec(), soon enough to catch session-end.
-    app.installNativeEventFilter(new WinShutdownMonitor(*gui_node, multiprocess_gui));
+    // split GUI, quit through the running front end (RequestGuiQuit). Installed
+    // well before app.exec(): RequestGuiQuit() leaves a flag for a session that
+    // ends during the start.
+    app.installNativeEventFilter(new WinShutdownMonitor(*gui_node, multiprocess_gui, RequestGuiQuit));
 #endif
 
     // interface_init is the Init the data models consume core state through: the
@@ -1977,12 +1978,13 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // Gridcoin-Qt.conf into the core, once. Changing them needs the
                 // wallet passphrase, so this waits until the main window can ask
                 // for it. A wallet that needs no passphrase is not asked, and
-                // nothing is asked when there is nothing to move.
+                // nothing is asked when there is nothing to move. Nor is it when
+                // the GUI is to quit: the settings then stay for the next start.
                 const bool kept_for_the_run = optionsModel.legacyNetworkSettingsApplied();
                 // The message's parent: the main window when the front end's is a
                 // widget (BitcoinGUI), none otherwise.
                 QWidget* const main_widget = qobject_cast<QWidget*>(guiref);
-                optionsModel.migrateElevatedCoreSettings([main_widget, &walletModel, kept_for_the_run](const std::function<void()>& apply) {
+                if (!g_quit_requested) optionsModel.migrateElevatedCoreSettings([main_widget, &walletModel, kept_for_the_run](const std::function<void()>& apply) {
                     const WalletModel::EncryptionStatus status = walletModel.getEncryptionStatus();
                     if (status == WalletModel::Locked || status == WalletModel::UnlockedForStakingOnly) {
                         QMessageBox::information(main_widget, PACKAGE_NAME, kept_for_the_run
@@ -2019,6 +2021,11 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // unwind destroys these locals before any catch clause runs, so
                 // a join in the catch would come too late.
                 RunGuiEventLoop([&] {
+                    // A quit made before the event loop runs does nothing. One
+                    // asked for during the start is posted again for the loop.
+                    if (g_quit_requested) {
+                        QMetaObject::invokeMethod(&app, [] { RequestGuiQuit(); }, Qt::QueuedConnection);
+                    }
                     app.exec();
 
                     // Give SIGTERM/SIGINT their teeth back immediately. The notifier

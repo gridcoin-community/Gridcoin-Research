@@ -15,6 +15,7 @@ class QmlQuitTests : public QObject
 private Q_SLOTS:
     void secondaryWindowCloseDoesNotQuit();
     void quitBeforeTheLoopEndsTheLoop();
+    void sessionEndBeforeTheLoopEndsTheLoop();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_QUITTESTS_H

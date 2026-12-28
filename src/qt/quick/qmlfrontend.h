@@ -97,8 +97,8 @@ public:
     //! settings adapter tells the shell the window options.
     void attachModels(const ModelBundle& models) override;
     //! Asks the root to show its main window and sets Shell.shown. A quit
-    //! requested before the event loop runs is posted again here, so the event
-    //! loop delivers it as soon as it starts.
+    //! requested before the event loop runs is posted again here, for the event
+    //! loop to deliver.
     void showMain(bool minimized) override;
     //! The native id of a window that is never shown, created by construct()
     //! and destroyed by destroyMain(); 0 outside that span. On Windows,

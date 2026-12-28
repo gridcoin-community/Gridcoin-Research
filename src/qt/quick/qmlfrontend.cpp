@@ -220,8 +220,9 @@ void QmlFrontEnd::showMain(bool minimized)
     shell().setShown(true);
     // A quit requested before the event loop runs (a queued quit request handled
     // in StartGridcoinQt's readiness wait) did nothing then: quit acts only inside
-    // the event loop. Post it again. Nothing processes events between this call
-    // and the start of the event loop, so the loop delivers it once it starts.
+    // the event loop. Post it again. A message box shown between this call and
+    // the start of the event loop can use the post up; StartGridcoinQt posts a
+    // RequestGuiQuit() once more directly before the loop.
     if (shell().quitRequested()) {
         QMetaObject::invokeMethod(qApp, &QCoreApplication::quit, Qt::QueuedConnection);
     }
