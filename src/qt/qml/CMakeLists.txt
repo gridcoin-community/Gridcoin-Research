@@ -58,6 +58,7 @@ qt_add_qml_module(gridcoinqmlapp
     PLUGIN_TARGET gridcoinqmlappplugin
     QML_FILES
         AboutWindow.qml
+        AddressMenu.qml
         BackupHost.qml
         BackupWindow.qml
         BuildMismatchBanner.qml

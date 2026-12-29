@@ -1,7 +1,8 @@
 /*
     The wallet operations' prompts: the send confirmation, the fee question,
-    the send result, a rejected URI and the out-of-sync warning. They live in
-    the main window, so a prompt never closes with the view that asked for it.
+    the send result, a rejected URI, the out-of-sync warning and an address-book
+    change that failed when nobody waited for it. They live in the main window,
+    so a prompt never closes with the view that asked for it.
 */
 import QtQuick
 import Gridcoin.Qml
@@ -72,6 +73,14 @@ Item {
         }
         function onUriRejected(title, text) {
             walletPrompts.showResult(title, text)
+        }
+    }
+
+    // A delete, or a change whose dialog or page has closed.
+    Connections {
+        target: AddressBook
+        function onFailedUnattended(title, message) {
+            walletPrompts.showResult(title, message)
         }
     }
 
