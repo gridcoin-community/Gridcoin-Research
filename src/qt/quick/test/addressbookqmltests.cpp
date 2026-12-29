@@ -243,7 +243,7 @@ std::unique_ptr<qt_test::QmlFakeWallet> Filled(const Fill& fill)
     return wallet;
 }
 
-//! One address page in a window of its own, with the prompts the main window
+//! One page in a window of its own, with the prompts the main window
 //! holds, over a front end with its models attached. The page is behind a
 //! Loader, so a test can destroy it and make it again as a tab switch does.
 struct PageFixture {

@@ -56,6 +56,7 @@ class AddressBookAdapter : public QObject
     Q_PROPERTY(AddressListModel* receiving READ receiving CONSTANT)
     Q_PROPERTY(AddressListModel* sending READ sending CONSTANT)
     Q_PROPERTY(AddressListModel* picker READ picker CONSTANT)
+    Q_PROPERTY(AddressListModel* pickerReceiving READ pickerReceiving CONSTANT)
 
 public:
     //! How a request ended. Done means that the wallet was called: it does not
@@ -117,6 +118,8 @@ public:
     AddressListModel* sending() const { return m_sending; }
     //! The sending entries again, with a search and an order of their own.
     AddressListModel* picker() const { return m_picker; }
+    //! The receiving entries again, in the same way.
+    AddressListModel* pickerReceiving() const { return m_picker_receiving; }
 
 signals:
     void busyChanged();
@@ -173,6 +176,7 @@ private:
     AddressListModel* const m_receiving;
     AddressListModel* const m_sending;
     AddressListModel* const m_picker;
+    AddressListModel* const m_picker_receiving;
     WalletModel* m_wallet{nullptr};
     QmlCallRunner* m_runner{nullptr};
     //! Moves at every detach(): a delivery from before it does nothing.

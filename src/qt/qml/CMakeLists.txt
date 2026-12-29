@@ -59,6 +59,7 @@ qt_add_qml_module(gridcoinqmlapp
     QML_FILES
         AboutWindow.qml
         AddressMenu.qml
+        AddressPicker.qml
         BackupHost.qml
         BackupWindow.qml
         BuildMismatchBanner.qml

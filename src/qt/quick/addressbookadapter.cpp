@@ -118,7 +118,8 @@ AddressBookAdapter::AddressBookAdapter(int marker, WalletOpGate& gate)
       m_gate(gate),
       m_receiving(new AddressListModel(true, this)),
       m_sending(new AddressListModel(false, this)),
-      m_picker(new AddressListModel(false, this))
+      m_picker(new AddressListModel(false, this)),
+      m_picker_receiving(new AddressListModel(true, this))
 {
 }
 
@@ -144,6 +145,7 @@ void AddressBookAdapter::attach(WalletModel& wallet, QmlCallRunner& runner)
     m_receiving->setSource(table);
     m_sending->setSource(table);
     m_picker->setSource(table);
+    m_picker_receiving->setSource(table);
 }
 
 void AddressBookAdapter::detach()
@@ -168,6 +170,7 @@ void AddressBookAdapter::detach()
     m_receiving->setSource(nullptr);
     m_sending->setSource(nullptr);
     m_picker->setSource(nullptr);
+    m_picker_receiving->setSource(nullptr);
     // No signal for the request: it ends silently, as SendAdapter's does.
     m_request.reset();
     setBusy(false);
