@@ -2,9 +2,11 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Dialog {
     id: editAddressDialog
+    objectName: "editAddressDialog"
     title: {
         if (dialogMode === "NewReceivingAddress") return qsTr("New receiving address")
         if (dialogMode === "NewSendingAddress") return qsTr("New sending address")
@@ -14,44 +16,112 @@ Dialog {
         return qsTr("Edit Address")
     }
     modal: true
+    closePolicy: Popup.CloseOnEscape
     width: 400
-    height: 180
+    height: 180 + (errorLabel.visible ? errorLabel.implicitHeight + 10 : 0)
     anchors.centerIn: parent
 
     property string dialogMode: "NewReceivingAddress"
+    // The entry's address and label; for an edit, the address names the entry.
     property string address: ""
     property string label: ""
     property var unbookedAddresses: []
+    // The change this dialog waits for, and the read of the unbooked addresses;
+    // 0 while there is none.
+    property double requestId: 0
+    property double unbookedId: 0
+    // The error the dialog shows; empty while there is none.
+    property string errorText: ""
+
+    // The book holds the address now, or will once the wallet's notification
+    // has arrived.
+    signal saved(string address)
+
+    // Sends the change. The dialog stays open until its answer,
+    // unless the user closes it.
+    function submit() {
+        if (editAddressDialog.requestId !== 0 || !okButton.enabled) return
+        editAddressDialog.errorText = ""
+        var id = 0
+        switch (editAddressDialog.dialogMode) {
+        case "NewReceivingAddress":
+            id = AddressBook.requestNewReceiving(labelField.text)
+            break
+        case "AddExistingReceivingAddress":
+            id = AddressBook.requestAddExisting(labelField.text, addressComboBox.currentText)
+            break
+        case "NewSendingAddress":
+            id = AddressBook.requestNewSending(labelField.text, addressField.text)
+            break
+        case "EditReceivingAddress":
+        case "EditSendingAddress":
+            id = AddressBook.requestEdit(editAddressDialog.address, labelField.text, addressField.text)
+            break
+        }
+        if (id === 0) {
+            editAddressDialog.errorText = qsTranslate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.")
+            return
+        }
+        editAddressDialog.requestId = id
+        // The fields are disabled now, and Escape must still reach the dialog.
+        cancelButton.forceActiveFocus()
+    }
+
+    // The dialog goes: a change already sent goes on, and WalletPrompts shows
+    // its failure.
+    function forget() {
+        if (editAddressDialog.requestId !== 0) AddressBook.abandon(editAddressDialog.requestId)
+        editAddressDialog.requestId = 0
+        editAddressDialog.unbookedId = 0
+    }
+
+    Connections {
+        target: AddressBook
+        function onFinished(id, outcome, message, address) {
+            if (editAddressDialog.requestId === 0 || id !== editAddressDialog.requestId) return
+            editAddressDialog.requestId = 0
+            if (outcome === AddressBook.Done || outcome === AddressBook.Unchanged) {
+                if (outcome === AddressBook.Done) editAddressDialog.saved(address)
+                editAddressDialog.close()
+                return
+            }
+            // A cancelled passphrase prompt needs no text.
+            if (outcome !== AddressBook.Cancelled) editAddressDialog.errorText = message
+            labelField.forceActiveFocus()
+        }
+        function onUnbookedReady(id, addresses) {
+            if (editAddressDialog.unbookedId === 0 || id !== editAddressDialog.unbookedId) return
+            editAddressDialog.unbookedId = 0
+            editAddressDialog.unbookedAddresses = addresses
+            if (addresses.length > 0) {
+                addressComboBox.currentIndex = 0
+            } else {
+                editAddressDialog.errorText = qsTr("No unbooked addresses")
+            }
+        }
+    }
 
     onOpened: {
         labelField.text = label
-        if (dialogMode === "AddExistingReceivingAddress") {
-            unbookedAddresses = _walletModel.addressTableModel.unbookedReceiveAddresses()
-            addressComboBox.model = unbookedAddresses
-            if (unbookedAddresses.length > 0) {
-                addressComboBox.currentIndex = 0
-            } else {
-                _nativeDialog.warning(qsTr("No unbooked addresses"))
-                editAddressDialog.reject()
-            }
-        }
         addressField.text = address
+        errorText = ""
+        unbookedAddresses = []
+        if (dialogMode === "AddExistingReceivingAddress") {
+            unbookedId = AddressBook.requestUnbooked()
+        }
         labelField.forceActiveFocus()
     }
 
-    onAccepted: {
-        label = labelField.text
-        if (dialogMode === "AddExistingReceivingAddress") {
-            address = addressComboBox.currentText
-        } else {
-            address = addressField.text
-        }
-    }
-
     onClosed: {
+        forget()
         labelField.text = ""
         addressField.text = ""
+        errorText = ""
+        unbookedAddresses = []
     }
+
+    // The page can go with the dialog open.
+    Component.onDestruction: forget()
 
     background: Rectangle {
         id: background
@@ -102,6 +172,7 @@ Dialog {
             anchors.fill: parent
             anchors.leftMargin: 10
             anchors.rightMargin: 10
+            anchors.bottomMargin: errorLabel.visible ? errorLabel.implicitHeight + 10 : 0
             columns: 2
             rowSpacing: 15
             columnSpacing: 10
@@ -114,14 +185,12 @@ Dialog {
 
             TextField {
                 id: labelField
+                objectName: "labelField"
                 Layout.fillWidth: true
                 color: MMPTheme.textColor
+                enabled: editAddressDialog.requestId === 0
                 onAccepted: {
-                    if (dialogMode === "AddExistingReceivingAddress") {
-                        editAddressDialog.accept()
-                    } else {
-                        addressField.enabled ? addressField.forceActiveFocus() : editAddressDialog.accept()
-                    }
+                    addressField.visible && addressField.enabled ? addressField.forceActiveFocus() : editAddressDialog.submit()
                 }
             }
 
@@ -134,29 +203,58 @@ Dialog {
 
             TextField {
                 id: addressField
+                objectName: "addressField"
                 Layout.fillWidth: true
                 color: MMPTheme.textColor
-                onAccepted: editAddressDialog.accept()
-                enabled: dialogMode !== "EditReceivingAddress"
+                onAccepted: editAddressDialog.submit()
+                enabled: dialogMode !== "EditReceivingAddress" && editAddressDialog.requestId === 0
                 visible: dialogMode !== "AddExistingReceivingAddress" && dialogMode !== "NewReceivingAddress"
             }
 
             ComboBox {
                 id: addressComboBox
+                objectName: "addressBox"
                 Layout.fillWidth: true
                 visible: dialogMode === "AddExistingReceivingAddress"
+                model: editAddressDialog.unbookedAddresses
+                enabled: count > 0 && editAddressDialog.requestId === 0
+            }
+        }
+
+        Text {
+            id: errorLabel
+            objectName: "addressError"
+            visible: text !== ""
+            text: editAddressDialog.errorText
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: MMPTheme.cCarminePink
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+                leftMargin: 10
+                rightMargin: 10
             }
         }
     }
 
+    // The buttons carry no button role, so the box neither accepts nor rejects
+    // the dialog: OK keeps it open until the answer.
     footer: DialogButtonBox {
         Button {
+            id: okButton
+            objectName: "okButton"
             text: qsTr("OK")
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            enabled: editAddressDialog.requestId === 0 && !AddressBook.busy
+                     && (dialogMode !== "AddExistingReceivingAddress" || addressComboBox.count > 0)
+            onClicked: editAddressDialog.submit()
         }
         Button {
+            id: cancelButton
+            objectName: "cancelButton"
             text: qsTr("Cancel")
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            onClicked: editAddressDialog.close()
         }
 
         background: Rectangle {

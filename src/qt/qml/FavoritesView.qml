@@ -5,10 +5,84 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Rectangle {
     id: main
     color: MMPTheme.backgroundColor
+
+    // The address to make current once its row is in the list; empty while there
+    // is none.
+    property string pendingAddress: ""
+
+    // Makes the row of `address` current, now or once the list has it: the
+    // wallet's notification can arrive after the answer.
+    function selectAddress(address) {
+        main.pendingAddress = address
+        var row = AddressBook.sending.rowOf(address)
+        if (row < 0 || addressListView.count !== AddressBook.sending.count) return
+        addressListView.currentIndex = row
+        addressListView.positionViewAtIndex(row, ListView.Contain)
+        main.pendingAddress = ""
+    }
+
+    // The list outlives this page; its search box and header do not.
+    Component.onCompleted: {
+        AddressBook.sending.filterText = ""
+        AddressBook.sending.sortBy(0, true)
+        addressListView.currentIndex = 0
+    }
+
+    // The current entry can be deleted now.
+    readonly property bool canDelete: addressListView.currentItem !== null && !AddressBook.busy
+    // The entry the delete question is about, kept when it opens: another row
+    // can be current by its answer.
+    property string deleteAddress: ""
+
+    function askDelete() {
+        var entry = addressListView.currentItem
+        if (!entry) return
+        main.deleteAddress = entry.entryAddress
+        deletePrompt.text = qsTr("Delete \"%1\" from your favourites?").arg(entry.entryLabel !== "" ? entry.entryLabel : entry.entryAddress)
+        deletePrompt.open()
+    }
+
+    // A list sorted again, by its header or for a changed label, leaves the view
+    // at the same row number: the selected entry is selected again. With none
+    // selected, as in a search that finds nothing, the view chooses.
+    Connections {
+        target: AddressBook.sending
+        property string selected: ""
+        function onLayoutAboutToBeChanged() {
+            selected = addressListView.currentItem ? addressListView.currentItem.entryAddress : ""
+        }
+        function onLayoutChanged() {
+            if (selected !== "") addressListView.currentIndex = AddressBook.sending.rowOf(selected)
+        }
+    }
+
+    EditAddressDialog {
+        id: editAddressDialog
+        onSaved: (address) => main.selectAddress(address)
+    }
+
+    AddressMenu {
+        id: addressMenu
+        canDelete: true
+        deleteEnabled: main.canDelete
+        onCopyLabel: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryLabel)
+        onCopyAddress: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryAddress)
+        onEdit: if (addressListView.currentItem) addressListView.currentItem.launchEditDialog()
+        onRemove: main.askDelete()
+    }
+
+    WalletPromptDialog {
+        id: deletePrompt
+        objectName: "deletePrompt"
+        title: qsTr("Delete favourite")
+        onAnswered: (yes) => { if (yes) AddressBook.requestDelete(main.deleteAddress) }
+    }
+
     Rectangle {
         id: header
         color: MMPTheme.headerColor
@@ -54,10 +128,11 @@ Rectangle {
             }
         }
 
-        property string recordString: qsTr("%n record(s)", "", addressListView.count)
+        property string recordString: qsTr("%n record(s)", "", AddressBook.sending.count)
         Text {
             id: recordNumText
-            text: parent.recordString.slice(0,1)
+            objectName: "favouritesCount"
+            text: AddressBook.sending.count
             color: MMPTheme.highlightColor
             font.weight: Font.DemiBold
             anchors {
@@ -70,7 +145,7 @@ Rectangle {
         Text {
             id: recordLabelText
             height: recordSeparator.height
-            text:  parent.recordString.slice(1)
+            text:  parent.recordString.slice(String(AddressBook.sending.count).length)
             color: MMPTheme.textColor
             anchors {
                 baseline: recordNumText.baseline
@@ -79,8 +154,9 @@ Rectangle {
         }
 
         SearchBox {
+            objectName: "favouritesSearch"
             placeholderText: qsTr("Search by label or address")
-//            onTextChanged: listview.sortModel(text)
+            onTextChanged: AddressBook.sending.filterText = text
             anchors {
                 verticalCenter: parent.verticalCenter
                 right: parent.right
@@ -122,11 +198,17 @@ Rectangle {
                     { text: qsTr("Label"), width: addressListRect.labelColumnWidth },
                     { text: qsTr("Address"), width: addressListRect.addressColumnWidth }
                 ]
+                currentAscending: true
+                onColumnSortOrderChanged: (column, ascending) => AddressBook.sending.sortBy(column, ascending)
             }
             ListView {
                 id: addressListView
+                objectName: "favouritesList"
                 clip: true
                 currentIndex: 0
+                // The view's own signal: a current row set before the view has
+                // taken a new row in is moved by that insertion.
+                onCountChanged: if (main.pendingAddress !== "") main.selectAddress(main.pendingAddress)
                 ScrollIndicator.vertical: ScrollIndicator {
                     parent: addressListView.parent
                     anchors {
@@ -145,21 +227,30 @@ Rectangle {
                     rightMargin: 1
                 }
 
-                model: ListModel {
-                    id: addressListModel
-                    ListElement {
-                        label: "Donation"
-                        address: "SBPvphumk9BmzdLqCBy4b7U62tj39iynLo"
-                    }
-                    ListElement {
-                        label: "Inbox"
-                        address: "SGMMMMMMMMMMMMMMMMMMMMMMMMMMMMfqtz"
-                    }
-                }
+                model: AddressBook.sending
                 delegate: MouseArea {
-                    width: parent ? parent.width : 0
+                    id: addressRow
+                    width: ListView.view ? ListView.view.width : 0
                     height: 25
-                    onClicked: addressListView.currentIndex=index
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    // The raw label, empty for an entry without one.
+                    readonly property string entryLabel: model.label
+                    readonly property string entryAddress: model.address
+                    onClicked: (mouse) => {
+                        main.pendingAddress = ""
+                        addressListView.currentIndex=index
+                        if (mouse.button === Qt.RightButton) {
+                            var at = addressRow.mapToItem(main, mouse.x, mouse.y)
+                            addressMenu.popup(at.x, at.y)
+                        }
+                    }
+                    function launchEditDialog() {
+                        editAddressDialog.dialogMode = "EditSendingAddress"
+                        editAddressDialog.label = model.label
+                        editAddressDialog.address = model.address
+                        editAddressDialog.open()
+                    }
+                    onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) launchEditDialog() }
                     Rectangle {
                         anchors.fill: parent
                         color: addressListView.currentIndex===index ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
@@ -169,8 +260,10 @@ Rectangle {
                             width: addressListRect.labelColumnWidth
                             Text {
                                 id: labelText
+                                objectName: "labelText"
                                 height: parent.height
-                                text: label
+                                textFormat: Text.PlainText
+                                text: model.label === "" ? qsTr("(no label)") : model.label
                                 color: MMPTheme.translucent(MMPTheme.textColor, addressListView.currentIndex===index ? 1 : 0.7)
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
@@ -182,8 +275,10 @@ Rectangle {
                         }
                         Text {
                             id: addressText
+                            objectName: "addressText"
                             height: parent.height
-                            text: address
+                            textFormat: Text.PlainText
+                            text: model.address
                             color: MMPTheme.translucent(MMPTheme.textColor, addressListView.currentIndex===index ? 1 : 0.7)
                             verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight
@@ -196,8 +291,22 @@ Rectangle {
                         }
                         Button {
                             id: copyButton
+                            objectName: "copyButton"
                             visible: addressListView.currentIndex===index
                             icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_copy_light.svg","qrc:/icons/generic/ic_copy_dark.svg")
+                            anchors {
+                                top: parent.top
+                                bottom: parent.bottom
+                                right: editButton.left
+                            }
+                            background: Item {}
+                            onClicked: Clipboard.setText(model.address)
+                        }
+                        Button {
+                            id: editButton
+                            objectName: "editButton"
+                            visible: addressListView.currentIndex===index
+                            icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
                             anchors {
                                 top: parent.top
                                 bottom: parent.bottom
@@ -205,6 +314,7 @@ Rectangle {
                                 rightMargin: 2
                             }
                             background: Item {}
+                            onClicked: launchEditDialog()
                         }
                     }
                 }
@@ -220,10 +330,17 @@ Rectangle {
 
                     Button {
                         id: addAddressButton
+                        objectName: "addAddressButton"
                         Layout.fillHeight: true
                         implicitWidth: 30
                         icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_add_light.svg","qrc:/icons/generic/ic_add_dark.svg")
                         background: Item{}
+                        onClicked: {
+                            editAddressDialog.dialogMode = "NewSendingAddress"
+                            editAddressDialog.label = ""
+                            editAddressDialog.address = ""
+                            editAddressDialog.open()
+                        }
                     }
                     Rectangle {
                         id: buttonSeparator
@@ -233,10 +350,13 @@ Rectangle {
                     }
                     Button {
                         id: removeAddressButton
+                        objectName: "removeAddressButton"
+                        enabled: main.canDelete
                         Layout.fillHeight: true
                         implicitWidth: 30
                         icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_remove_light.svg","qrc:/icons/generic/ic_remove_dark.svg")
                         background: Item{}
+                        onClicked: main.askDelete()
                     }
                     Rectangle {
                         color: addressListRect.border.color
@@ -272,18 +392,14 @@ Rectangle {
             }
 
             Button {
+                objectName: "showQrButton"
+                visible: false
                 text: qsTr("Show QR Code")
                 icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_qr_code_light.svg","qrc:/icons/buttons/ic_btn_qr_code_dark.svg")
                 anchors {
                     verticalCenter: parent.verticalCenter
                     left: parent.left
                     leftMargin: 10
-                }
-                onPressed: {
-                    var component = Qt.createComponent("QRCodeWindow.qml")
-                    var windowObj = component.createObject(window)
-                    windowObj.address = addressListView.model.get(addressListView.currentIndex).address
-                    windowObj.show()
                 }
             }
             Button {

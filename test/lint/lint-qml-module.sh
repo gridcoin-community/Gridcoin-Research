@@ -58,10 +58,9 @@
 # comments name none of these words either.
 #
 # src/qt/qml, the carried QML front end, holds QML only, so the module's checks
-# cannot be sidestepped there. Only the files listed below still bind the
-# context properties of the branch they came from, and only they may; a change
-# that binds a file to Gridcoin.Qml removes it from the list. A listed
-# file that binds none of them fails too, so the list never outgrows the tree.
+# cannot be sidestepped there. No file there binds the context properties of
+# the branch it came from, and none may: LEGACY_ALLOWED is empty. A file added
+# to it must bind one of them, or the check fails too.
 #
 # The root, src/qt/qml/WindowManager.qml, restores its main window only from
 # the tray: it binds no Qt.application state. It changes a window's state only
@@ -248,10 +247,7 @@ if [ -n "${OUTPUT}" ]; then
 fi
 
 LEGACY_PATTERN='_(initModel|clientModel|walletModel|researcherModel|mrcModel|votingModel|sendCoinsController|nativeDialog)\b'
-LEGACY_ALLOWED=(
-    src/qt/qml/EditAddressDialog.qml
-    src/qt/qml/ReceiveView.qml
-)
+LEGACY_ALLOWED=()
 OUTPUT=$(git grep -l -E "${LEGACY_PATTERN}" -- src/qt/qml)
 RC=$? # 0: a match, 1: no match, anything else: git grep failed
 if [ ${RC} -gt 1 ]; then

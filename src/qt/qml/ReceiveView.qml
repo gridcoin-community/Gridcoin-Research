@@ -5,29 +5,58 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Rectangle {
     id: main
     color: MMPTheme.backgroundColor
 
+    // The address to make current once its row is in the list; empty while there
+    // is none.
+    property string pendingAddress: ""
+
+    // Makes the row of `address` current, now or once the list has it: the
+    // wallet's notification can arrive after the answer.
+    function selectAddress(address) {
+        main.pendingAddress = address
+        var row = AddressBook.receiving.rowOf(address)
+        if (row < 0 || addressListView.count !== AddressBook.receiving.count) return
+        addressListView.currentIndex = row
+        addressListView.positionViewAtIndex(row, ListView.Contain)
+        main.pendingAddress = ""
+    }
+
+    // The list outlives this page; its search box and header do not.
+    Component.onCompleted: {
+        AddressBook.receiving.filterText = ""
+        AddressBook.receiving.sortBy(0, true)
+        addressListView.currentIndex = 0
+    }
+
+    // A list sorted again, by its header or for a changed label, leaves the view
+    // at the same row number: the selected entry is selected again. With none
+    // selected, as in a search that finds nothing, the view chooses.
     Connections {
-        target: _walletModel.addressTableModel
-        function onEditAddressFailed(message) {
-            _nativeDialog.warning(qsTr("Address Error"), message)
+        target: AddressBook.receiving
+        property string selected: ""
+        function onLayoutAboutToBeChanged() {
+            selected = addressListView.currentItem ? addressListView.currentItem.entryAddress : ""
+        }
+        function onLayoutChanged() {
+            if (selected !== "") addressListView.currentIndex = AddressBook.receiving.rowOf(selected)
         }
     }
 
     EditAddressDialog {
         id: editAddressDialog
-        onAccepted: {
-            if (dialogMode === "AddExistingReceivingAddress") {
-                _walletModel.addressTableModel.addRow("RE", label, address)
-            } else if (dialogMode === "NewReceivingAddress") {
-                _walletModel.addressTableModel.addRow("R", label, address)
-            } else if (dialogMode === "EditReceivingAddress") {
-                _walletModel.addressTableModel.updateEntry(address, label, true, 2)
-            }
-        }
+        onSaved: (address) => main.selectAddress(address)
+    }
+
+    AddressMenu {
+        id: addressMenu
+        onCopyLabel: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryLabel)
+        onCopyAddress: if (addressListView.currentItem) Clipboard.setText(addressListView.currentItem.entryAddress)
+        onEdit: if (addressListView.currentItem) addressListView.currentItem.launchEditDialog()
     }
 
     Rectangle {
@@ -75,10 +104,11 @@ Rectangle {
             }
         }
 
-        property string recordString: qsTr("%n record(s)", "", addressListView.count)
+        property string recordString: qsTr("%n record(s)", "", AddressBook.receiving.count)
         Text {
             id: recordNumText
-            text: parent.recordString.slice(0,1)
+            objectName: "receiveCount"
+            text: AddressBook.receiving.count
             color: MMPTheme.highlightColor
             font.weight: Font.DemiBold
             anchors {
@@ -91,7 +121,7 @@ Rectangle {
         Text {
             id: recordLabelText
             height: recordSeparator.height
-            text:  parent.recordString.slice(1)
+            text:  parent.recordString.slice(String(AddressBook.receiving.count).length)
             color: MMPTheme.textColor
             anchors {
                 baseline: recordNumText.baseline
@@ -101,8 +131,9 @@ Rectangle {
 
         SearchBox {
             id: searchBox
+            objectName: "receiveSearch"
             placeholderText: qsTr("Search by label or address")
-            onTextChanged: _walletModel.receiveAddressTableModel.filterString = text
+            onTextChanged: AddressBook.receiving.filterText = text
             anchors {
                 verticalCenter: parent.verticalCenter
                 right: parent.right
@@ -165,11 +196,17 @@ Rectangle {
                     { text: qsTr("Label"), width: addressListRect.labelColumnWidth },
                     { text: qsTr("Address"), width: addressListRect.addressColumnWidth }
                 ]
+                currentAscending: true
+                onColumnSortOrderChanged: (column, ascending) => AddressBook.receiving.sortBy(column, ascending)
             }
             ListView {
                 id: addressListView
+                objectName: "receiveList"
                 clip: true
                 currentIndex: 0
+                // The view's own signal: a current row set before the view has
+                // taken a new row in is moved by that insertion.
+                onCountChanged: if (main.pendingAddress !== "") main.selectAddress(main.pendingAddress)
                 ScrollIndicator.vertical: ScrollIndicator {
                     parent: addressListView.parent
                     anchors {
@@ -188,18 +225,30 @@ Rectangle {
                     rightMargin: 1
                 }
 
-                model: _walletModel.receiveAddressTableModel
+                model: AddressBook.receiving
                 delegate: MouseArea {
-                    width: ListView.view.width
+                    id: addressRow
+                    width: ListView.view ? ListView.view.width : 0
                     height: 25
-                    onClicked: addressListView.currentIndex=index
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    // The raw label, empty for an entry without one.
+                    readonly property string entryLabel: model.label
+                    readonly property string entryAddress: model.address
+                    onClicked: (mouse) => {
+                        main.pendingAddress = ""
+                        addressListView.currentIndex=index
+                        if (mouse.button === Qt.RightButton) {
+                            var at = addressRow.mapToItem(main, mouse.x, mouse.y)
+                            addressMenu.popup(at.x, at.y)
+                        }
+                    }
                     function launchEditDialog() {
                         editAddressDialog.dialogMode = "EditReceivingAddress"
                         editAddressDialog.label = model.label
                         editAddressDialog.address = model.address
                         editAddressDialog.open()
                     }
-                    onDoubleClicked: launchEditDialog()
+                    onDoubleClicked: (mouse) => { if (mouse.button === Qt.LeftButton) launchEditDialog() }
                     Rectangle {
                         anchors.fill: parent
                         color: addressListView.currentIndex===index ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
@@ -209,7 +258,9 @@ Rectangle {
                             width: addressListRect.labelColumnWidth
                             Text {
                                 id: labelText
+                                objectName: "labelText"
                                 height: parent.height
+                                textFormat: Text.PlainText
                                 text: model.label === "" ? qsTr("(no label)") : model.label
                                 color: MMPTheme.translucent(MMPTheme.textColor, addressListView.currentIndex===index ? 1 : 0.7)
                                 verticalAlignment: Text.AlignVCenter
@@ -222,7 +273,9 @@ Rectangle {
                         }
                         Text {
                             id: addressText
+                            objectName: "addressText"
                             height: parent.height
+                            textFormat: Text.PlainText
                             text: model.address
                             color: MMPTheme.translucent(MMPTheme.textColor, addressListView.currentIndex===index ? 1 : 0.7)
                             verticalAlignment: Text.AlignVCenter
@@ -236,6 +289,7 @@ Rectangle {
                         }
                         Button {
                             id: copyButton
+                            objectName: "copyButton"
                             visible: addressListView.currentIndex===index
                             icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_copy_light.svg","qrc:/icons/generic/ic_copy_dark.svg")
                             anchors {
@@ -244,20 +298,11 @@ Rectangle {
                                 right: editButton.left
                             }
                             background: Item {}
-                            onClicked: {
-                                copyTextEdit.text = model.address
-                                copyTextEdit.selectAll()
-                                copyTextEdit.copy()
-                            }
-                            TextEdit {
-                                id: copyTextEdit
-                                text: model.address
-                                readOnly: true
-                                visible: false
-                            }
+                            onClicked: Clipboard.setText(model.address)
                         }
                         Button {
                             id: editButton
+                            objectName: "editButton"
                             visible: addressListView.currentIndex===index
                             icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
                             anchors {
@@ -282,6 +327,7 @@ Rectangle {
                     spacing: 0
                     Button {
                         id: addAddressButton
+                        objectName: "addAddressButton"
                         Layout.fillHeight: true
                         text: qsTr("Add New")
                         icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_add_light.svg","qrc:/icons/generic/ic_add_dark.svg")
@@ -301,6 +347,7 @@ Rectangle {
                     }
                     Button {
                         id: addExistingButton
+                        objectName: "addExistingButton"
                         Layout.fillHeight: true
                         text: qsTr("Add Existing")
                         icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_add_light.svg","qrc:/icons/generic/ic_add_dark.svg")
@@ -347,18 +394,14 @@ Rectangle {
             }
 
             Button {
+                objectName: "showQrButton"
+                visible: false
                 text: qsTr("Show QR Code")
                 icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_qr_code_light.svg","qrc:/icons/buttons/ic_btn_qr_code_dark.svg")
                 anchors {
                     verticalCenter: parent.verticalCenter
                     left: parent.left
                     leftMargin: 10
-                }
-                onPressed: {
-                    var component = Qt.createComponent("QRCodeWindow.qml")
-                    var windowObj = component.createObject(window)
-                    // windowObj.address = addressListView.model.get(addressListView.currentIndex).address
-                    windowObj.show()
                 }
             }
             Button {
