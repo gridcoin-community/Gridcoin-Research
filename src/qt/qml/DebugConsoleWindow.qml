@@ -37,6 +37,14 @@ Window {
         peerMenu.popup()
     }
 
+    // Shows a new window from `file`, created by the main window, which opened
+    // this one. Created here it would go when this window is closed, and
+    // created in the tab whose button asks for it, its bindings and handlers
+    // would end when another tab is shown.
+    function openChildWindow(file) {
+        window.transientParent.openWindow(file, {})
+    }
+
     // Children of the window, not of a row: a refresh drops the last row when
     // a peer has gone, and an open menu has to outlive that.
     PopupMenu {
@@ -611,6 +619,42 @@ Window {
                     margins: 10
                 }
                 onClicked: DebugInfo.openDebugLog()
+            }
+            Button {
+                id: diagnosticsButton
+                objectName: "diagnosticsButton"
+                text: qsTranslate("DiagnosticsDialog", "Diagnostics")
+                anchors {
+                    bottom: parent.bottom
+                    right: debugLogButton.left
+                    margins: 10
+                }
+                onClicked: window.openChildWindow("DiagnosticsWindow.qml")
+            }
+            Text {
+                id: commandLineOptionsLabel
+                objectName: "commandLineOptionsLabel"
+                text: qsTranslate("RPCConsole", "Command-line options")
+                color: MMPTheme.textColor
+                // A long translation wraps, short of the Diagnostics button.
+                width: Math.min(implicitWidth, diagnosticsButton.x - commandLineOptionsButton.width - 30)
+                wrapMode: Text.Wrap
+                anchors {
+                    left: parent.left
+                    leftMargin: 10
+                    verticalCenter: commandLineOptionsButton.verticalCenter
+                }
+            }
+            Button {
+                id: commandLineOptionsButton
+                objectName: "commandLineOptionsButton"
+                text: qsTranslate("RPCConsole", "&Show")
+                anchors {
+                    bottom: parent.bottom
+                    left: commandLineOptionsLabel.right
+                    margins: 10
+                }
+                onClicked: window.openChildWindow("CommandLineOptionsWindow.qml")
             }
         }
     }
