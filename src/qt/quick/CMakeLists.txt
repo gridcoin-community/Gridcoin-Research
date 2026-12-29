@@ -62,6 +62,8 @@ qt_add_qml_module(gridcoinqml
         debuginfo.h
         corefile.cpp
         corefile.h
+        diagnosticsadapter.cpp
+        diagnosticsadapter.h
 )
 target_include_directories(gridcoinqml PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gridcoinqml PUBLIC

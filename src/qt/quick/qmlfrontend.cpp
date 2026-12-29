@@ -10,6 +10,7 @@
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/debuginfo.h>
+#include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlengine.h>
 #include <qt/quick/recenttransactions.h>
@@ -215,6 +216,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->settings().attach(models.client, models.client.getOptionsModel(), *m_runner);
     m_provider->network().attach(models.client, *m_runner);
     m_provider->debugInfo().attach(models.client, *m_runner);
+    m_provider->diagnostics().attach(models.client, *m_runner);
 }
 
 void QmlFrontEnd::showMain(bool minimized)
@@ -313,6 +315,7 @@ void QmlFrontEnd::detachClient()
     m_provider->aboutInfo().detach();
     m_provider->network().detach();
     m_provider->debugInfo().detach();
+    m_provider->diagnostics().detach();
 }
 
 void QmlFrontEnd::detachWallet()
