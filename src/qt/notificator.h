@@ -6,7 +6,6 @@
 
 QT_BEGIN_NAMESPACE
 class QSystemTrayIcon;
-class QDBusInterface;
 QT_END_NAMESPACE
 
 /** Cross-platform desktop notification client. */
@@ -52,7 +51,9 @@ private:
     QString programName;
     Mode mode;
     QSystemTrayIcon *trayIcon;
-    QDBusInterface *interface;
+    /** The notification service renders markup in the message text. Declared in
+        every build, so that the class has one layout in all of them. */
+    bool m_body_markup;
 
     void notifyDBus(Class cls, const QString &title, const QString &text, const QIcon &icon, int millisTimeout);
     void notifySystray(Class cls, const QString &title, const QString &text, int millisTimeout);

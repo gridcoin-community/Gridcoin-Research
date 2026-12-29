@@ -2,6 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include <config/gridcoin-config.h>
+#endif
+
 #include <qt/notificator.h>
 
 #include <QApplication>
@@ -15,7 +19,12 @@
 #include <QVariant>
 #ifdef USE_DBUS
 #include <stdint.h>
-#include <QtDBus>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #endif
 // Include ApplicationServices.h after QtDbus to avoid redefinition of check().
 // This affects at least OSX 10.6. See /usr/include/AssertMacros.h for details.
@@ -30,6 +39,13 @@
 #ifdef USE_DBUS
 // https://wiki.ubuntu.com/NotificationDevelopmentGuidelines recommends at least 128
 const int FREEDESKTOP_NOTIFICATION_ICON_SIZE = 128;
+
+static QDBusMessage FreedesktopNotificationCall(const QString &method)
+{
+    return QDBusMessage::createMethodCall("org.freedesktop.Notifications",
+                                          "/org/freedesktop/Notifications",
+                                          "org.freedesktop.Notifications", method);
+}
 #endif
 
 Notificator::Notificator(const QString &_programName, QSystemTrayIcon *_trayIcon, QWidget *_parent) :
@@ -38,19 +54,28 @@ parent(_parent),
 programName(_programName),
 mode(None),
 trayIcon(_trayIcon),
-interface(nullptr)
+m_body_markup(false)
 {
     if(_trayIcon && _trayIcon->supportsMessages())
     {
         mode = QSystemTray;
     }
 #ifdef USE_DBUS
-    interface = new QDBusInterface("org.freedesktop.Notifications",
-                                   "/org/freedesktop/Notifications", "org.freedesktop.Notifications");
-    if(interface->isValid())
-    {
+    // Ask without waiting: a QDBusInterface would introspect the service here and
+    // hold up the window until it answers or the call times out. Until the answer
+    // comes, and for good if none does, the mode selected above stays in use.
+    auto *watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(FreedesktopNotificationCall("GetCapabilities")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+        const QDBusPendingReply<QStringList> capabilities = *call;
+        call->deleteLater();
+        if(capabilities.isError() || mode == UserNotificationCenter)
+        {
+            return;
+        }
+        m_body_markup = capabilities.value().contains("body-markup");
         mode = Freedesktop;
-    }
+    });
 #endif
 #ifdef Q_OS_MACOS
     // check if user's OS has support for NSUserNotification
@@ -60,12 +85,7 @@ interface(nullptr)
 #endif
 }
 
-Notificator::~Notificator()
-{
-#ifdef USE_DBUS
-    delete interface;
-#endif
-}
+Notificator::~Notificator() = default;
 
 #ifdef USE_DBUS
 
@@ -76,16 +96,14 @@ public:
     FreedesktopImage() {}
     explicit FreedesktopImage(const QImage &img);
     
-    static int metaType();
-    
     // Image to variant that can be marshalled over DBus
     static QVariant toVariant(const QImage &img);
     
 private:
-    int width, height, stride;
-    bool hasAlpha;
-    int channels;
-    int bitsPerSample;
+    int width{0}, height{0}, stride{0};
+    bool hasAlpha{false};
+    int channels{0};
+    int bitsPerSample{0};
     QByteArray image;
     
     friend QDBusArgument &operator<<(QDBusArgument &a, const FreedesktopImage &i);
@@ -116,10 +134,10 @@ bitsPerSample(BITS_PER_SAMPLE)
     
     for(unsigned int ptr = 0; ptr < num_pixels; ++ptr)
     {
-        image[ptr*BYTES_PER_PIXEL+0] = data[ptr] >> 16; // R
-        image[ptr*BYTES_PER_PIXEL+1] = data[ptr] >> 8;  // G
-        image[ptr*BYTES_PER_PIXEL+2] = data[ptr];       // B
-        image[ptr*BYTES_PER_PIXEL+3] = data[ptr] >> 24; // A
+        image[ptr*BYTES_PER_PIXEL+0] = static_cast<char>(data[ptr] >> 16); // R
+        image[ptr*BYTES_PER_PIXEL+1] = static_cast<char>(data[ptr] >> 8);  // G
+        image[ptr*BYTES_PER_PIXEL+2] = static_cast<char>(data[ptr]);       // B
+        image[ptr*BYTES_PER_PIXEL+3] = static_cast<char>(data[ptr] >> 24); // A
     }
 }
 
@@ -139,20 +157,16 @@ const QDBusArgument &operator>>(const QDBusArgument &a, FreedesktopImage &i)
     return a;
 }
 
-int FreedesktopImage::metaType()
-{
-    return qDBusRegisterMetaType<FreedesktopImage>();
-}
-
 QVariant FreedesktopImage::toVariant(const QImage &img)
 {
-    FreedesktopImage fimg(img);
-    return QVariant(FreedesktopImage::metaType(), &fimg);
+    // Qt can only marshal the type once it is registered.
+    qDBusRegisterMetaType<FreedesktopImage>();
+    return QVariant::fromValue(FreedesktopImage(img));
 }
 
 void Notificator::notifyDBus(Class cls, const QString &title, const QString &text, const QIcon &icon, int millisTimeout)
 {
-    // https://developer.gnome.org/notification-spec/
+    // https://specifications.freedesktop.org/notification/latest-single/
     // Arguments for DBus "Notify" call:
     QList<QVariant> args;
     
@@ -168,8 +182,10 @@ void Notificator::notifyDBus(Class cls, const QString &title, const QString &tex
     // Summary
     args.append(title);
     
-    // Body
-    args.append(text);
+    // Body. The text is plain. A service with the "body-markup" capability would
+    // render it as markup, so it is escaped for that one. Any other service either
+    // shows markup as regular text or filters it out, and would show the escapes.
+    args.append(m_body_markup ? text.toHtmlEscaped() : text);
     
     // Actions (none, actions are deprecated)
     QStringList actions;
@@ -178,6 +194,9 @@ void Notificator::notifyDBus(Class cls, const QString &title, const QString &tex
     // Hints
     QVariantMap hints;
     
+    // Urgency, a byte: the levels Qt's own tray icon gives these classes
+    hints["urgency"] = QVariant::fromValue<uchar>(cls == Critical ? 2 : cls == Warning ? 1 : 0);
+
     // If no icon specified, set icon based on class
     QIcon tmpicon;
     if(icon.isNull())
@@ -196,14 +215,16 @@ void Notificator::notifyDBus(Class cls, const QString &title, const QString &tex
     {
         tmpicon = icon;
     }
-    hints["icon_data"] = FreedesktopImage::toVariant(tmpicon.pixmap(FREEDESKTOP_NOTIFICATION_ICON_SIZE).toImage());
+    hints["image-data"] = FreedesktopImage::toVariant(tmpicon.pixmap(FREEDESKTOP_NOTIFICATION_ICON_SIZE).toImage());
     args.append(hints);
     
     // Timeout (in msec)
     args.append(millisTimeout);
     
     // "Fire and forget"
-    interface->callWithArgumentList(QDBus::NoBlock, "Notify", args);
+    QDBusMessage message = FreedesktopNotificationCall("Notify");
+    message.setArguments(args);
+    QDBusConnection::sessionBus().send(message);
 }
 #endif
 
