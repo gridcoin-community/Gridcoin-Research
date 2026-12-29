@@ -88,6 +88,10 @@ jobs:
             image: debian:sid
             prep_cmd: "apt-get update && apt-get install -y sudo git"
             build_args: ""
+            # Sid's libssl-dev is OpenSSL 4 while its libcurl is still linked
+            # against OpenSSL 3. Remove this once Debian has rebuilt curl; the
+            # check says so when the warning no longer occurs.
+            allow_warning: '/usr/bin/x86_64-linux-gnu-ld\.bfd: warning: libcrypto\.so\.3, needed by /usr/lib/x86_64-linux-gnu/libcurl\.so, may conflict with libcrypto\.so\.4'
 
           # The oldest toolchain here: GCC 12 and Boost 1.74, the only Boost that
           # takes backup.cpp's Boost 1.74 branch. Ubuntu 22.04 ships the same Boost.
@@ -121,6 +125,8 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Test Full Build on Distro
+        env:
+          ALLOW_WARNING: ${{ matrix.allow_warning }}
         run: |
           echo "Running full build on ${{ matrix.image }}..."
 
@@ -137,11 +143,14 @@ jobs:
           #
           # FAIL_ON_WARNINGS=true fails the build on any compiler or linker warning in
           # the tree's own build; GITHUB_ACTIONS is passed in so that the check can
-          # raise an annotation as well.
+          # raise an annotation as well. ALLOW_WARNING, when an entry sets one, is the
+          # one warning it accepts; it goes in through the environment, which keeps
+          # its backslashes out of the quoting below.
           #
           # arch_prefix, when an entry sets one, runs the whole shell under it.
           docker run --rm \
             -e GITHUB_ACTIONS \
+            -e ALLOW_WARNING \
             -v "$MOUNT_PATH":/mnt/host_source:ro \
             ${{ matrix.image }} \
             ${{ matrix.arch_prefix }} /bin/sh -c " \
@@ -164,4 +173,5 @@ jobs:
                   USE_QT6=true \
                   PARALLEL=${CMAKE_BUILD_PARALLEL_LEVEL:-4} \
                   FAIL_ON_WARNINGS=true \
+                  \"ALLOW_WARNING=\$ALLOW_WARNING\" \
                   ${{ matrix.build_args }}"

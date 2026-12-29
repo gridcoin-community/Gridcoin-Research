@@ -6,17 +6,23 @@
 #
 # Fail a build that prints a compiler or linker warning.
 #
-# Usage: check-build-warnings.sh -- <command> [<arg>...]
-#        check-build-warnings.sh --log <file>
+# Usage: check-build-warnings.sh [--allow <regex>]... -- <command> [<arg>...]
+#        check-build-warnings.sh [--allow <regex>]... --log <file>
 #
 # The first form runs the command, passes its output through as it goes, and
 # then scans that output. The second scans a log that already exists, such as a
 # job log downloaded from GitHub (the timestamp GitHub puts on every line is
 # ignored).
 #
+# --allow accepts one known warning that this project cannot fix, such as a
+# distribution whose own packages disagree. The extended regular expression must
+# match the whole warning line, without a timestamp or colour codes. An allowed
+# warning is still listed, but does not fail the build. An expression that matches
+# nothing is reported, without failing the build, so that it can be removed.
+#
 # Exit status: the command's own when it failed, with any warnings still listed
-# for the diagnosis; otherwise 1 when there is a warning and 0 when there is
-# none. A usage error, or output that could not be saved or scanned, exits 2.
+# for the diagnosis; otherwise 1 when there is a warning that is not allowed and
+# 0 when there is none. A usage error, or output that could not be saved or scanned, exits 2.
 #
 # What this guards is the tree's OWN build. CI wraps only the commands that
 # build the tree -- which takes in the subtrees under src/ and the links against
@@ -62,8 +68,8 @@
 set -uo pipefail
 
 usage() {
-    echo "usage: $0 -- <command> [<arg>...]" >&2
-    echo "       $0 --log <file>" >&2
+    echo "usage: $0 [--allow <regex>]... -- <command> [<arg>...]" >&2
+    echo "       $0 [--allow <regex>]... --log <file>" >&2
 }
 
 WARNING_PATTERNS=(
@@ -80,11 +86,27 @@ WARNING_PATTERNS=(
 )
 
 LOG=""
+ALLOW=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --log)
             [ "$#" -ge 2 ] || { usage; exit 2; }
             LOG="$2"
+            shift 2
+            ;;
+        --allow)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                usage
+                exit 2
+            fi
+            # grep exits 1 for no match on empty input, and more for a bad regex.
+            # LC_ALL=C as in the filter below, so both read the expression alike.
+            LC_ALL=C grep -E -x -e "$2" < /dev/null
+            if [ "$?" -ne 1 ]; then
+                echo "check-build-warnings: bad --allow expression: $2" >&2
+                exit 2
+            fi
+            ALLOW+=("$2")
             shift 2
             ;;
         --)
@@ -164,8 +186,37 @@ if [ "$?" -eq 2 ]; then
     exit 2
 fi
 
+# Take the allowed warnings out of FOUND, one expression at a time.
+if [ "${#ALLOW[@]}" -gt 0 ]; then
+    for pattern in "${ALLOW[@]}"; do
+        MATCHED=$(printf '%s\n' "$FOUND" | LC_ALL=C grep -E -x -e "$pattern")
+        if [ -z "$MATCHED" ]; then
+            echo "check-build-warnings: no warning matched --allow '${pattern}'; remove it if it is no longer needed"
+            [ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=Build warnings::an allowed warning did not occur; its exception may no longer be needed"
+            continue
+        fi
+        echo "check-build-warnings: allowed warning (count, line):"
+        printf '%s\n' "$MATCHED" | LC_ALL=C sort | uniq -c
+        FOUND=$(printf '%s\n' "$FOUND" | LC_ALL=C grep -E -x -v -e "$pattern")
+        # As in scan(): 1 means that no line is left, and more is a failure, after
+        # which an empty FOUND would hide the other warnings.
+        if [ "$?" -gt 1 ]; then
+            echo "check-build-warnings: could not take the allowed warnings out of the list" >&2
+            [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=Build warnings::the build output could not be scanned"
+            if [ "$STATUS" -ne 0 ]; then
+                exit "$STATUS"
+            fi
+            exit 2
+        fi
+    done
+fi
+
 if [ -z "$FOUND" ]; then
-    echo "check-build-warnings: no compiler or linker warnings"
+    if [ "${#ALLOW[@]}" -gt 0 ]; then
+        echo "check-build-warnings: no compiler or linker warnings other than any allowed above"
+    else
+        echo "check-build-warnings: no compiler or linker warnings"
+    fi
     exit "$STATUS"
 fi
 
