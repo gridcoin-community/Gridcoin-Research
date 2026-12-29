@@ -212,7 +212,7 @@ the command-line options text.
 | `setText(text)` | invokable | Writes `text` without its thin spaces (U+2009), the digit-group separators of a formatted amount. |
 | `text()` | invokable | The clipboard's text. |
 
-`WalletOps` (singleton): the wallet-operation gate. One wallet operation at a time across the module, through the
+`WalletOps` (singleton): the wallet-operation gate. One operation of the gate at a time across the module, through the
 prompt latch the gate takes; its `Security` owner is `Security`'s, for the encrypt, change-passphrase and
 unlock-for-staking prompts. Lane: the modal `GuiIpcWorker` for the passphrase check and the lock-state read after a
 refusal; serial for the other wallet calls, except some ends of a capability (section 6).
@@ -287,6 +287,36 @@ captions are QML's; one with a Widgets twin is in its twin's context.
 | `quitNow()` | invokable | Quits at once, whatever holds a quit: "Close now" in the passphrase window. |
 | `lock()` | invokable | Locks the wallet on the serial lane and returns an id: `finished(id, Locked)`, or `Failed` when the call returned false or threw. A lost connection finishes nothing: the front end's `on_disconnect` has it. |
 | `busyChanged`, `inFlightChanged`, `cancellingChanged`, `quitHeldChanged`, `encryptingChanged`, `oldBackupsChanged`, `capsLockOnChanged` | signals | The matching property changed. |
+
+`AddressBook` (singleton): the receiving and the sending addresses, and the changes to them. Lane: none for the lists,
+which read the wallet model's address table, held in memory; pooled for `requestUnbooked`; serial for the wallet calls of
+every other request, but for the passphrase check, which is `WalletOps`', and a change made at detach (section 5).
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `busy` | property, bool | A change runs. A request for another one returns 0 meanwhile. |
+| `receiving`, `sending` | properties, constant, address lists | The receiving and the sending entries. |
+| `picker` | property, constant, address list | The sending entries again, with a search and an order of its own. |
+| `Outcome` | enum | `Done` (the wallet was called: it does not say whether its database took the change), `Unchanged` (nothing differed), `Invalid`, `Duplicate`, `NotMine`, `Cancelled` (the passphrase prompt, or an abandoned new address that needed one), `Busy` (another wallet operation or passphrase prompt is open) or `Failed`. |
+| `requestNewReceiving(label)` | invokable | Draws a new receiving address and books it with the label, also an empty one. It asks for the passphrase, through `WalletOps`, only when the key pool is empty and the wallet needs one to fill it. `Busy` while `WalletOps` is busy. |
+| `requestAddExisting(label, address)` | invokable | Books an address of this wallet that is not in the book. |
+| `requestNewSending(label, address)` | invokable | Books an address that is not in the book yet, meant for somebody else's: it does not check whose it is. |
+| `requestEdit(address, newLabel, newAddress)` | invokable | Changes the entry `address`: its label, and for a sending entry also its address. The new entry is written before the old one is deleted. |
+| `requestDelete(address)` | invokable | Deletes a sending entry. It is unattended from its start. |
+| `requestUnbooked()` | invokable | Reads the wallet's own addresses that hold a balance and are not in the book; answered by `unbookedReady`. It neither takes nor looks at `busy`. |
+| `abandon(id)` | invokable | Nobody waits for the change `id` any more. A new address whose first draw has not ended yet then asks for no passphrase, and a failure is told through `failedUnattended`. A change already sent goes on. |
+| `finished(id, outcome, message, address)` | signal | The change `id` ended. The message is plain text, empty for `Done`, `Unchanged` and `Cancelled`; the address is the entry's when the outcome is `Done`. |
+| `unbookedReady(id, addresses)` | signal | The answer to `requestUnbooked`, sorted. |
+| `failedUnattended(title, message)` | signal | A change nobody waited for ended in a failure. `WalletPrompts.qml` shows it. |
+| `busyChanged` | signal | The matching property changed. |
+
+Each request returns an id from 1, or 0 when unattached, when the runner, closed at quit, refuses it, or, but for
+`requestUnbooked`, while a change runs. An address list has the roles `label` (as saved, empty for an entry without one),
+`address` and `accessibleText`; the properties `filterText` (a search in the label as the table shows it and in the
+address, without regard to case) and `count` (the entries listed); and the invokables `sortBy(column, ascending)`, with
+column 0 the label and 1 the address, and `rowOf(address)`, -1 when it is not listed. The lists outlive a page, so a page
+resets the search and the order when it is made.
 
 `WalletBackup` (singleton): saves the wallet file and the configuration file, or the settings file when the core runs as
 another account, as `BitcoinGUI::backupWallet` does. An existing file is never replaced. Lane: serial for the core's
@@ -474,8 +504,8 @@ there.
 | `_walletModel` | `immatureBalance` | `WalletSummary.immatureBalance`, `immatureBalanceText` | Halfords plus a formatted string, not a double. |
 | `_walletModel` | `encryptionStatus` | `WalletSummary.encryptionStatus` | An enum. |
 | `_walletModel` | `transactionTableModel` | `RecentTransactions`, for the overview | The overview list is `OverviewTxModel`'s cursor, not the history table; the history model is planned. |
-| `_walletModel` | `addressTableModel` | planned address-book models | |
-| `_walletModel` | `receiveAddressTableModel` | planned address-book models | |
+| `_walletModel` | `addressTableModel` | `AddressBook.receiving` and `AddressBook.sending` | The changes are `AddressBook`'s requests. |
+| `_walletModel` | `receiveAddressTableModel` | `AddressBook.receiving` | |
 | `_walletModel` | `unlockWallet(QString)` | `WalletOps.answerUnlock(id, passphrase)` | |
 | `_walletModel` | `cancelUnlock()` | `WalletOps.cancelUnlock(id)` | |
 | `_walletModel` | `requireUnlock()` | `WalletOps.unlockRequested(id, title, text)` | |
@@ -512,6 +542,8 @@ These are not made asynchronous by the module. Inherited from the models:
   wallet interface.
 - `WalletModel::updateStatus` (`getLockState`), its constructor and
   `reloadTransactionView` (`txSource().prime(...)`).
+- `AddressTableModel`'s constructor (`getAddresses`), and `WalletModel::updateAddressBook`,
+  which reads the label again (`getAddressLabel`) at each address-book notification.
 - `ResearcherModel` takes the researcher snapshot from the pushed state; its `reload` runs
   the researcher context's reload on a worker.
 - `MRCModel` takes the MRC figures from the pushed state and asks for a quote through
@@ -567,7 +599,9 @@ wait for a passphrase check still running on the modal `GuiIpcWorker`: it cancel
 a capability already granted. `SecurityAdapter::detach()` cancels a change or an unlock still
 running there, logs its name, and does not wait for it either; nor does `WalletBackup::detach()`
 wait for a backup's copy, which it cancels: a copy of the wallet that the core has begun is
-finished first, and nothing is written after it. In the split build a call still blocked there ends when
+finished first, and nothing is written after it. `AddressBook`'s detach, called there too, makes a confirmed
+change that the drained lane never started: at most three wallet calls on the GUI thread, with no prompt. A new receiving
+address is not made there. In the split build a call still blocked there ends when
 the connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
 `Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
 trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
@@ -585,11 +619,11 @@ passphrase authorises lasts five minutes, and it ends sooner if the wallet locks
 unlocked wallet asks for none, and can lock during the send too. If the send is no longer authorised when an attempt
 runs, the wallet sends nothing and says so, and the gate asks for the passphrase again (`unlockRequested` with the same
 id) unless the wallet needs none by then; the send then goes on with the fee accepted so far. The gate takes the prompt
-latch, which `Security`'s passphrase prompts take too, so one wallet operation or passphrase prompt runs at a time across
-the module: a send asked for while the latch is held, or whose read the runner refuses after its close at quit, finishes
+latch, which `Security`'s passphrase prompts take too, so one operation of the gate or one passphrase prompt runs at a
+time across the module (`AddressBook`'s calls that need no passphrase do not take the latch): a send asked for while the latch is held, or whose read the runner refuses after its close at quit, finishes
 at once with `Busy`.
 
-`Settings` is the gate's other user. `Settings.apply()` asks before it writes when UPnP, the proxy or side staking
+`Settings` uses the gate too. `Settings.apply()` asks before it writes when UPnP, the proxy or side staking
 changes, and a sidestake edit asks after the node has refused it. Its writes are the options and sidestake tables'
 synchronous calls, so they run on the GUI thread when the request is granted, and the authorisation ends after them.
 When one throws, the end is queued on the serial lane first, and the exception is thrown again there behind it, so the
@@ -612,10 +646,20 @@ the answer's call runs on the modal `GuiIpcWorker`, and its delivery emits `pass
 or `finished`, or, after an unlock's error, neither (section 6). Each result with a message is shown in a notice, whose
 closing calls `acknowledge(id)`.
 
+`AddressBook`'s requests take the shape too. Each returns its id at once, and `finished` never comes inside the request,
+also when the GUI thread alone decides the outcome: QML then has the id to match it with. One change runs at a time.
+`AddressBook` uses the gate for a new receiving address only, and only after a draw without the passphrase has failed. A
+dialog that closes while its change runs calls `abandon(id)`; the change goes on, but for a new address
+whose first draw finds that it needs the passphrase, which is cancelled. A failure then comes as `failedUnattended`, which the main window shows, since the page that asked can be gone. A delete has no dialog that waits
+for it, so a refusal always comes that way; a call that throws goes to the runner's policy.
+
 ## 6. Lanes
 
 `QmlCallRunner`'s serial lane (one thread, in order) runs every call not named here. The
 pooled lane (the global `QThreadPool`) runs calls whose results may arrive in any order.
+`AddressBook.requestUnbooked()` runs `getUnbookedReceiveAddresses` there too: it may wait for
+a core lock, so it is on neither the serial lane, where the status reads of that lane would wait behind
+it, nor the modal worker.
 `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate`, `Diagnostics.run()` runs
 `runDiagnostics`, and `ClientStatus` reads the scraper snapshot, on the pooled lane.
 The RPC console's commands will run in the order they were
@@ -633,7 +677,7 @@ as `GridcoinApplication::notify` routes an exception from an event handler; the 
 rethrows it through Qt's event delivery. A call still running when the runner closes, and
 that then throws anything but a lost connection, is logged and not handed over. A call's
 `deliver` runs on the GUI thread like any event handler, and the runner does not catch an
-exception from it. A pooled closure may capture `interfaces::Node` but never an adapter or
+exception from it. A pooled closure may capture `interfaces::` references but never an adapter or
 model pointer.
 
 A pooled call starts at once unless the global pool is saturated; one still queued when the
@@ -649,8 +693,9 @@ The calls on the serial lane that stand in for a model method, or are one:
 
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
+- `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
 
 Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
 
@@ -658,7 +703,7 @@ The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on th
 
 Constraints on later steps. No caller may call `QmlCallRunner::bumpGeneration` between `attachModels` and `detachModels`: a bump drops the deliveries of reads in flight, and an adapter whose delivery was dropped keeps its read in flight for the rest of the session. No step may block the serial thread waiting for a user answer: a prompt happens between serial calls.
 
-The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
+The wallet-operation gate. `WalletOps` checks a passphrase on the modal `GuiIpcWorker`, as `AskPassphraseDialog` does, and not on the serial lane: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. An accepted one begins a capability on the wallet (`interfaces::Wallet::beginElevation`) for the kind of operation the request named. After a refusal the check reads the lock state there too. The gate's other wallet calls run on the serial lane: its lock-state read before a prompt, a send's own calls, the draw of a new address and, but for the exceptions below, the end of the capability. No serial call waits for the user: each prompt is emitted from the delivery of a call that has returned. Across a fee question the capability is held and no serial call of the send is in flight.
 
 A capability is held by a lease, which makes at most one call to end it, whichever comes first: on the serial lane after the operation's last call; there too before an exception thrown by an operation's serial call is classified, and before the passphrase is asked for again; on the modal worker when the check finds, before it reports, that the request was cancelled or the gate detached; on the serial lane when the cancel came later than that; or, for a lease still held at quit, synchronously on the GUI thread in `detachWallet`, after the event loop has ended. A call that fails is logged, and the capability then ends with the connection, or at its deadline at the latest. A release that a moved generation dropped is posted again by the next request, before its own read; one that the runner's close or drain at quit dropped or refused is made in `detachWallet`, since a closed runner refuses every later post. An exception the check throws is thrown again on the serial lane, so that the runner's policy classifies it like any other.
 
@@ -666,7 +711,7 @@ The gate's serial closures capture what they need of the `Wallet&`, the request'
 
 The wallet security prompts. `Security` runs the passphrase change and the unlock on the modal `GuiIpcWorker`, for the gate's reason: a refused passphrase is held back for up to thirty seconds, and every status read of the module would wait behind it. The job shares ownership of the wallet, holds the passphrases in its own closure, and reaches the adapter only through a pointer that `detach()` clears, so it can outlive both. An exception an unlock throws is thrown again on the serial lane, for the runner's policy; the request then stays as it is until detach. An exception a change throws is never handed on: the user is told instead that either passphrase may open the wallet, and which to try first. The lock-state read, the lock and the list of old backups run on the serial lane, and their closures capture the `Wallet&`.
 
-One wallet call runs on the GUI thread inside the event loop: `Security.confirmEncrypt(id, true)` calls `encryptWallet` directly and returns only after it, as Widgets' `AskPassphraseDialog` encrypts. For as long as the call takes, the whole QML GUI does not repaint or take input. That is the encryption's own work (key derivation, `NewKeyPool`, `CDB::Rewrite`) plus any wait for the wallet lock while other wallet work already running holds it (a block being connected, the stake miner, a wallet-wide scan), as under Widgets. The call runs under the application's wait override cursor, as Widgets' `AskPassphraseDialog` runs it under its `BusyCursor`. A quit requested meanwhile is handled after it, so no quit the GUI handles can discard an encryption the user confirmed. No thread waits for a QML dialog or answer during the call: every core message is delivered queued (section 7), and the module's only blocking construct, `qml_main.cpp`'s start-up error box, runs before the event loop. Two bounded waits remain, both as under Widgets. In the monolith the call holds `cs_wallet` on the GUI thread, so a core thread that takes that lock (the staking miner's `TrySignClaim`, while it holds `cs_main`) waits until the encryption ends. A URI handed to the GUI (`ThreadSafeHandleURI`, outside the module, a blocking queued call from the URI-listener thread) waits until the call returns. While the encryption runs, the operating system may report the GUI as not responding (Windows after about five seconds, then offering to close the program; some Linux desktops offer Force Quit). Ending the process then, like a session-end kill, cuts the encryption off part-way, as it would under Widgets. A kill after the database commit and before the rewrite leaves an encrypted wallet whose file was not rewritten. It is the module's only own wallet call that blocks the GUI thread while the event loop runs (section 4 lists the synchronous reads the module inherits, such as `WalletModel::updateStatus`'s lock-state read); the module's other own synchronous wallet call, `WalletOps`' detach release, runs only after the event loop has returned. `lint-qml-module.sh` holds the in-loop exception to one marked line (`QML-GUI-THREAD-CALL`), and the standing unlock to another (`QML-STANDING-UNLOCK`).
+One wallet call runs on the GUI thread inside the event loop: `Security.confirmEncrypt(id, true)` calls `encryptWallet` directly and returns only after it, as Widgets' `AskPassphraseDialog` encrypts. For as long as the call takes, the whole QML GUI does not repaint or take input. That is the encryption's own work (key derivation, `NewKeyPool`, `CDB::Rewrite`) plus any wait for the wallet lock while other wallet work already running holds it (a block being connected, the stake miner, a wallet-wide scan), as under Widgets. The call runs under the application's wait override cursor, as Widgets' `AskPassphraseDialog` runs it under its `BusyCursor`. A quit requested meanwhile is handled after it, so no quit the GUI handles can discard an encryption the user confirmed. No thread waits for a QML dialog or answer during the call: every core message is delivered queued (section 7), and the module's only blocking construct, `qml_main.cpp`'s start-up error box, runs before the event loop. Two bounded waits remain, both as under Widgets. In the monolith the call holds `cs_wallet` on the GUI thread, so a core thread that takes that lock (the staking miner's `TrySignClaim`, while it holds `cs_main`) waits until the encryption ends. A URI handed to the GUI (`ThreadSafeHandleURI`, outside the module, a blocking queued call from the URI-listener thread) waits until the call returns. While the encryption runs, the operating system may report the GUI as not responding (Windows after about five seconds, then offering to close the program; some Linux desktops offer Force Quit). Ending the process then, like a session-end kill, cuts the encryption off part-way, as it would under Widgets. A kill after the database commit and before the rewrite leaves an encrypted wallet whose file was not rewritten. It is the module's only own wallet call that blocks the GUI thread while the event loop runs (section 4 lists the synchronous reads the module inherits, such as `WalletModel::updateStatus`'s lock-state read); the module's other own synchronous wallet calls, `WalletOps`' detach release and `AddressBook`'s calls for a queued change, run only after the event loop has returned. `lint-qml-module.sh` holds the in-loop exception to one marked line (`QML-GUI-THREAD-CALL`), and the standing unlock to another (`QML-STANDING-UNLOCK`).
 
 The prompts' phases. A `Security` prompt is `Reading` while its lock-state read runs (and after a connection lost during it), `Prompted` while it waits for a passphrase, `Confirming` while the encryption's confirmation is asked, `InFlight` while a change or an unlock runs (after an unlock's error, until detach), and `Encrypting` from the encryption's call until the call failed or the list of old backups was delivered. Each answer is accepted only in its own phase. The passphrase window refuses the user's close in the last two, and in `InFlight` takes it as a cancel unless a user's quit waits, which has cancelled the change already; a close sent once a quit was made is accepted. A call's delivery acts only if its request is still open and in the phase that made the call; otherwise it drops its result and logs. The finish step takes the id and is a no-op unless that id is open, so a stale delivery can never release the latch or clear a newer request. At detach a change or an unlock still running is logged by its name, its result is not delivered, and nothing is emitted.
 
@@ -738,19 +783,17 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
-  screen (`SettingsView.qml`), the send page (`SendView.qml`), the unlock dialog
-  (`UnlockDialog.qml`) and the new
-  `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
+  screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
+  (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
+  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`), the debug window
   (`DebugConsoleWindow.qml`) and the new `DiagnosticsWindow.qml` and
   `CommandLineOptionsWindow.qml` bind
-  `Gridcoin.Qml` or no context property at all. Of the other
-  carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
-  properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
-  file is removed from it when it binds to `Gridcoin.Qml` names, a listed file that binds none
-  fails the lint, and the list is to be empty before the QML front end becomes the default.
+  `Gridcoin.Qml` or no context property at all. No carried file binds the context properties
+  of the branch it came from any more, and `test/lint/lint-qml-module.sh` fails when one does:
+  its list of exceptions is empty.
 - Window state: Qt 6.7 and later defer a QML assignment to `visible` or `visibility` on a
   window whose QObject parent is the root `Item`, which is in no window itself; a declared
   `visible: true` and such an initial property are deferred alike. So the root drives its
