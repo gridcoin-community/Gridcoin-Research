@@ -64,8 +64,10 @@ qt_add_qml_module(gridcoinqmlapp
         Circle.qml
         ClickableLink.qml
         ColorizableImage.qml
+        CommandLineOptionsWindow.qml
         CoreMessageWindow.qml
         DebugConsoleWindow.qml
+        DiagnosticsWindow.qml
         EditAddressDialog.qml
         FavoritesView.qml
         HelpHover.qml
