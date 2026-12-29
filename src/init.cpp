@@ -318,9 +318,9 @@ void Shutdown(void* parg)
         // call, so every thread that can raise one must be stopped first: the
         // scheduler, the net threads (ThreadMessageHandler accepts transactions
         // and blocks), the stake miner and the RPC workers, all joined above.
-        // See issue #3649. A call from a multiprocess GUI is the exception: its
-        // connection is closed before Shutdown(), which does not wait for a call
-        // that is still running.
+        // See issue #3649. A call from a multiprocess GUI has finished too: the
+        // daemon destroys its IPC server, which waits for running calls, before
+        // it calls Shutdown().
         LogPrintf("INFO: %s: Flushing background validation callbacks.", __func__);
         GetMainSignals().FlushBackgroundCallbacks();
         GetMainSignals().UnregisterBackgroundSignalScheduler();
