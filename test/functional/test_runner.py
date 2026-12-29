@@ -266,6 +266,8 @@ BASE_SCRIPTS = [
     'rpc_getaddednodeinfo.py',
     # rpc_dumpcontracts.py: dumpcontracts refuses heights that are not on the chain.
     'rpc_dumpcontracts.py',
+    # rpc_exportstats1.py: exportstats1 returns for an endblock below the tip.
+    'rpc_exportstats1.py',
     'rpc_multisig.py',
     # rpc_votebyid.py: votebyid refuses a choice id outside 0..255.
     'rpc_votebyid.py',

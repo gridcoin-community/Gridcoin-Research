@@ -448,8 +448,11 @@ UniValue rpc_exportstats(const UniValue& params)
 
     while( (blockcount < maxblocks) && cur && cur->pprev )
     {
-        if(cur->nHeight>endblock)
+        if (cur->nHeight > endblock)
+        {
+            cur = cur->pprev;
             continue;
+        }
 
         double i_diff = GRC::GetBlockDifficulty(cur->nBits);
         sum_diff= sum_diff + i_diff;
