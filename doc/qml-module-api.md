@@ -179,7 +179,8 @@ check.
 | `bytesInText`, `bytesOutText` | properties, string | The totals that `ClientModel`'s poll reads. |
 | `bansVisibleChanged`, `selectedPeerIdChanged`, `peerDetailChanged`, `samplesChanged`, `rangeChanged`, `trafficSuppressedChanged`, `bytesChanged` | signals | The matching properties were set; `samplesChanged`, `trafficSuppressedChanged` and `bytesChanged` also come when the value is the same. |
 
-`DebugInfo` (singleton): the facts of the debug window's Information tab and the scraper log.
+`DebugInfo` (singleton): the facts of the debug window's Information tab, the scraper log and
+the command-line options text.
 
 | Name | Kind | Meaning |
 |---|---|---|
@@ -188,8 +189,20 @@ check.
 | `clientVersion` | property, string | The node's client version, as `RPCConsole` shows it. Lane: serial (the read at attach). |
 | `lastBlockTimeText` | property, string | The last block's time, from the pushed state; the genesis block's before the first push. Lane: none. |
 | `scraperLog` | property, constant, list model | The scraper's log since the attach, one role `line`, the last 10000 messages. |
+| `commandLineHelpHeader`, `commandLineHelpOptions` | properties, constant | The two texts of `GUIUtil::HelpMessageBox`. |
 | `openDebugLog()` | invokable | Opens the core's debug log in the system's handler, as `GUIUtil::openDebugLogfile` does, at the path the core reports. False when it was not opened, which is told as for `Settings.openConfigFile()`; false with no message while the path is not known. Lane: none; without a connection to the core the path is from the serial read at attach. |
 | `factsChanged`, `lastBlockTimeTextChanged` | signals | `factsChanged`: the first six texts were set, whether or not they differ. |
+
+`Diagnostics` (singleton): the node's diagnostic tests.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `rows` | property, constant, list model | Twelve rows in the order of `interfaces::DiagnosticTest`, with the roles `testId`, `status`, `resultText` and `tipText`. |
+| `run()` | invokable | Starts the tests and returns the run's id, or 0 when unattached, already running or refused by a closed runner. Lane: pooled. |
+| `running` | property, bool | A run was started and its results have not been delivered. |
+| `overallStatus`, `overallText`, `overallTip` | properties | A `Status` value (`Unknown`, `Testing`, `NA`, `Passed`, `Warning`, `Failed`) and its texts: `Unknown` before the first run and after an attach that cleared a cut-off run, `Testing` until every test has a result, then the highest of the rows'. |
+| `runningChanged`, `overallChanged` | signals | The matching properties changed. |
 
 `Clipboard` (singleton): the system clipboard for QML. Lane: none; it has no attach.
 
@@ -603,8 +616,8 @@ closing calls `acknowledge(id)`.
 
 `QmlCallRunner`'s serial lane (one thread, in order) runs every call not named here. The
 pooled lane (the global `QThreadPool`) runs calls whose results may arrive in any order.
-Planned, not in the module yet: `runDiagnostics`. `AboutInfo.checkForUpdate()` runs
-`checkForLatestUpdate`, and `ClientStatus` reads the scraper snapshot, on the pooled lane.
+`AboutInfo.checkForUpdate()` runs `checkForLatestUpdate`, `Diagnostics.run()` runs
+`runDiagnostics`, and `ClientStatus` reads the scraper snapshot, on the pooled lane.
 The RPC console's commands will run in the order they were
 typed, on an ordered lane, as the Widgets console runs them: a `walletpassphrase` must
 finish before the command typed after it starts. The pooled lane keeps no order, so the
@@ -639,7 +652,7 @@ The calls on the serial lane that stand in for a model method, or are one:
 
 Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
 
-Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample.
+Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
 
 The update check. `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate` on the pooled lane. When it returns no version, the same closure re-reads the node's `disableupdatecheck` setting, so a setting changed at run time is reported as the configuration reason, not as a network failure. Each About open calls `AboutInfo.refreshUpdateCheck()`, which re-reads this process's `-disableupdatecheck` at once and the node's setting on the serial lane. A new attach clears a check left pending by an earlier attach, whose result is never delivered: `updateCheckRunning` turns false with `updateCheckRunningChanged`, and no `updateCheckFinished` carries the earlier id.
 
@@ -730,8 +743,9 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
-  (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) and the debug window
-  (`DebugConsoleWindow.qml`) bind
+  (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`), the debug window
+  (`DebugConsoleWindow.qml`) and the new `DiagnosticsWindow.qml` and
+  `CommandLineOptionsWindow.qml` bind
   `Gridcoin.Qml` or no context property at all. Of the other
   carried files only `EditAddressDialog.qml` and `ReceiveView.qml` still bind the context
   properties of the branch they came from. `test/lint/lint-qml-module.sh` holds that list; a
@@ -756,13 +770,14 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   is raised again. A minimized core message or modal window is restored. The window manager has
   the last word on the order, under Wayland above all. A new application-modal window needs no
   line of its own in any of these places.
-- The debug window is created by the main window's `openWindow(file, properties)`, not in the
-  view whose button opens it: a window's bindings and handlers end with the context that
-  created it, and a view's goes when another view is shown. The function returns the window, or
-  null, with a warning in the GUI log, when the file cannot be opened. Once the user has closed
-  the window it is destroyed; one that is only hidden is kept. A new window that a view opens
-  goes the same way; `ReceiveView.qml`, `FavoritesView.qml` and `PollView.qml` still create
-  theirs themselves.
+- The debug window, and the diagnostics and command-line options windows that its buttons open,
+  are created by the main window's `openWindow(file, properties)`, not in the view whose button
+  opens them: a window's bindings and handlers end with the context that created it, and a
+  view's goes when another view is shown. The function returns the window, or null, with a
+  warning in the GUI log, when the file cannot be opened. Once the user has closed the window it
+  is destroyed; one that is only hidden is kept. A new window that a view opens goes the same
+  way; `ReceiveView.qml`, `FavoritesView.qml` and `PollView.qml` still create theirs
+  themselves.
 - A URI: `showMainWindow()` runs for it unless a quit was requested. The program listens for
   URIs only once the main window exists.
 - Qt versions: the carried tree loads on Qt 6.4 or later with the Qt5Compat
