@@ -14,11 +14,10 @@ static const unsigned int MAX_BLOCK_SIZE = 1000000;
  *  the two bytes of its marker (block version 16). One transaction's section is held to the same figure.
  *  A block's body, which MAX_BLOCK_SIZE bounds, is measured without them. */
 static const unsigned int MAX_BLOCK_SIGSECTION_SIZE = 8000000;
-/** The most bytes a block of any version is written in. From block version 15 a superblock is measured apart from
- *  the rest of its block, each against a bound of its own, so a block can take the two bounds together. The
- *  superblock's bound is GRC::Superblock::MAX_SIZE, and validation.cpp holds this figure to the two. A reader that
- *  sizes a block with no height at hand uses it. */
-static const unsigned int MAX_BLOCK_SERIALIZED_SIZE = MAX_BLOCK_SIZE + 4000000;
+/** The most bytes a block of any version is written in: its body, a superblock and its transactions' signature
+ *  sections, each at its bound. The superblock's bound is GRC::Superblock::MAX_SIZE, and validation.cpp holds
+ *  this figure to the three together. A reader that sizes a block with no height at hand uses it. */
+static const unsigned int MAX_BLOCK_SERIALIZED_SIZE = MAX_BLOCK_SIZE + 4000000 + MAX_BLOCK_SIGSECTION_SIZE;
 /** Target Blocks Per day */
 static const unsigned int BLOCKS_PER_DAY = 1000;
 /** The maximum size for mined blocks */

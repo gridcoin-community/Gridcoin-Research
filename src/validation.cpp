@@ -1589,10 +1589,10 @@ bool AddToBlockIndex(CBlock& block, unsigned int nFile, unsigned int nBlockPos, 
     return true;
 }
 
-// The two bounds CheckBlock() holds a block to from version 15, together, are the largest block a reader with no
-// height at hand has to take.
-static_assert(MAX_BLOCK_SERIALIZED_SIZE == MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE,
-              "MAX_BLOCK_SERIALIZED_SIZE is the bound on a block without its superblock and the superblock's together");
+// The three bounds CheckBlock() holds a block to, together, are the largest block a reader with no height at
+// hand has to take.
+static_assert(MAX_BLOCK_SERIALIZED_SIZE == MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE + MAX_BLOCK_SIGSECTION_SIZE,
+              "MAX_BLOCK_SERIALIZED_SIZE is the body's, the superblock's and the signature sections' bounds together");
 
 bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool fCheckPOW, bool fCheckMerkleRoot, bool fCheckSig, bool fLoadingIndex)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main)

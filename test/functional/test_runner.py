@@ -392,7 +392,7 @@ BASE_SCRIPTS = [
     # imports them and restores the whole chain.
     'feature_reindex_interrupted.py',
     # feature_block_record_size.py: a reader of block data files takes a record
-    # whose size is the largest block's, 5,000,000 bytes, and passes over one
+    # whose size is the largest block's, 13,000,000 bytes, and passes over one
     # that gives a byte more.
     'feature_block_record_size.py',
     # feature_reindex_loadblock.py: -reindex together with -loadblock is
