@@ -100,7 +100,8 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             fi
             # grep exits 1 for no match on empty input, and more for a bad regex.
-            grep -E -x -e "$2" < /dev/null
+            # LC_ALL=C as in the filter below, so both read the expression alike.
+            LC_ALL=C grep -E -x -e "$2" < /dev/null
             if [ "$?" -ne 1 ]; then
                 echo "check-build-warnings: bad --allow expression: $2" >&2
                 exit 2
@@ -197,6 +198,16 @@ if [ "${#ALLOW[@]}" -gt 0 ]; then
         echo "check-build-warnings: allowed warning (count, line):"
         printf '%s\n' "$MATCHED" | LC_ALL=C sort | uniq -c
         FOUND=$(printf '%s\n' "$FOUND" | LC_ALL=C grep -E -x -v -e "$pattern")
+        # As in scan(): 1 means that no line is left, and more is a failure, after
+        # which an empty FOUND would hide the other warnings.
+        if [ "$?" -gt 1 ]; then
+            echo "check-build-warnings: could not take the allowed warnings out of the list" >&2
+            [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=Build warnings::the build output could not be scanned"
+            if [ "$STATUS" -ne 0 ]; then
+                exit "$STATUS"
+            fi
+            exit 2
+        fi
     done
 fi
 
