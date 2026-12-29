@@ -623,7 +623,58 @@ bool CNode::ReceiveMsgBytes(const char *pch, unsigned int nBytes)
             msg.nTime = GetTime<std::chrono::microseconds>().count();
     }
 
+    // Over the receive limit the peer is not read from again until this node has processed what it holds.
+    UpdateRecvPause();
+
     return true;
+}
+
+void CNode::UpdateRecvPause()
+{
+    const unsigned int waiting = GetTotalRecvSize();
+    const bool pause = waiting > ReceiveFloodSize();
+
+    if (pause != fPauseRecv)
+    {
+        LogPrint(BCLog::LogFlags::NET, "%s reading from peer %d: %u bytes wait to be processed",
+                 pause ? "paused" : "resumed", GetId(), waiting);
+    }
+
+    fPauseRecv = pause;
+}
+
+Sock::Event CNode::SocketEventsWanted() const
+{
+    Sock::Event wanted = Sock::ERR;
+
+    if (!vSendMsg.empty())
+    {
+        wanted |= Sock::SEND;
+    }
+
+    if (!fPauseRecv)
+    {
+        wanted |= Sock::RECV;
+    }
+
+    return wanted;
+}
+
+CNode::RecvAction CNode::RecvActionFor(const Sock::Event occurred, const size_t bytes_sent, const bool data_left) const
+{
+    const bool sent_and_data_left = bytes_sent > 0 && data_left;
+
+    if ((occurred & Sock::RECV) && !sent_and_data_left)
+    {
+        return RecvAction::READ;
+    }
+
+    if (occurred & Sock::ERR)
+    {
+        return fPauseRecv ? RecvAction::DROP : RecvAction::READ;
+    }
+
+    return RecvAction::NONE;
 }
 
 int CNetMessage::readHeader(const char *pch, unsigned int nBytes)
@@ -651,6 +702,18 @@ int CNetMessage::readHeader(const char *pch, unsigned int nBytes)
     if (hdr.nMessageSize > MAX_SIZE)
             return -1;
 
+    // A message that could not complete within the receive limit is refused here, as one over the protocol's
+    // maximum is. The node stops reading from a peer whose unprocessed bytes are over the limit, and an
+    // unfinished message is not processed, so such a message would never be read to its end. Its header is
+    // counted with it, as GetTotalRecvSize() counts.
+    if (uint64_t{hdr.nMessageSize} + CMessageHeader::HEADER_SIZE > ReceiveFloodSize())
+    {
+        LogPrint(BCLog::LogFlags::NET, "message of %u bytes refused at its header: with its %u header bytes it is "
+                                       "over the receive limit of %u",
+                 hdr.nMessageSize, CMessageHeader::HEADER_SIZE, ReceiveFloodSize());
+        return -1;
+    }
+
     // switch state to reading message data
     in_data = true;
 
@@ -675,13 +738,14 @@ int CNetMessage::readData(const char *pch, unsigned int nBytes)
 
 
 
-void SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend)
+std::pair<size_t, bool> SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend)
 {
     // Hold a shared_ptr copy of the socket for the duration of the send so it
     // cannot be closed underneath us (issue #2558 PR 5a).
     const std::shared_ptr<Sock> sock = pnode->GetSock();
-    if (!sock) return;
+    if (!sock) return {0, !pnode->vSendMsg.empty()};
 
+    size_t bytes_sent = 0;
     std::deque<SerializeData>::iterator it = pnode->vSendMsg.begin();
 
     while (it != pnode->vSendMsg.end())
@@ -699,6 +763,7 @@ void SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend)
             pnode->nSendBytes += nBytes;
             pnode->nSendOffset += nBytes;
             pnode->RecordBytesSent(nBytes);
+            bytes_sent += nBytes;
             if (pnode->nSendOffset == data.size()) {
                 pnode->nSendOffset = 0;
                 pnode->nSendSize -= data.size();
@@ -732,6 +797,8 @@ void SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend)
         assert(pnode->nSendSize == 0);
     }
     pnode->vSendMsg.erase(pnode->vSendMsg.begin(), it);
+
+    return {bytes_sent, !pnode->vSendMsg.empty()};
 }
 
 void CConnman::ThreadSocketHandler()
@@ -872,10 +939,8 @@ void CConnman::ThreadSocketHandler2()
                     continue;
                 TRY_LOCK_ORDER_EXEMPT(pnode->cs_vSend, lockSend);
                 if (lockSend) {
-                    // do not read, if draining write queue
-                    const Sock::Event requested =
-                        (pnode->vSendMsg.empty() ? Sock::RECV : Sock::SEND) | Sock::ERR;
-                    events_per_sock.emplace(sock, Sock::Events{requested});
+                    // do not read while the peer is over the receive limit
+                    events_per_sock.emplace(sock, Sock::Events{pnode->SocketEventsWanted()});
                 }
                 // A node whose cs_vSend is contended this round is simply left
                 // out of the wait set and serviced next iteration (as before).
@@ -1010,11 +1075,8 @@ void CConnman::ThreadSocketHandler2()
             if (ShutdownInProgress())
                 return;
 
-            //
-            // Receive
-            //
-            // Hold a shared_ptr copy of the socket across the recv so the fd
-            // cannot be closed underneath us (issue #2558 PR 5a).
+            // Hold a shared_ptr copy of the socket across the send and the recv so
+            // the fd cannot be closed underneath us (issue #2558 PR 5a).
             std::shared_ptr<Sock> sock = pnode->GetSock();
             if (!sock || sock->Get() == INVALID_SOCKET)
                 continue;
@@ -1024,72 +1086,90 @@ void CConnman::ThreadSocketHandler2()
                 if (it != events_per_sock.end())
                     occurred = it->second.occurred;
             }
-            if (occurred & (Sock::RECV | Sock::ERR))
+
+            //
+            // Send
+            //
+            // Sending comes before reading, as in Bitcoin Core. Where the send moved bytes and left more to send,
+            // the peer takes what it is sent slower than this node sends it, and data from it is not read in this
+            // pass, though an error is acted on all the same (RecvActionFor()): what it has sent waits in the
+            // sockets' buffers, which is the transport's own flow control. Where the send moved nothing the peer is
+            // read, so that two nodes with much queued for each other do not stop each other below the receive
+            // limit. A peer that is sent to in every pass without a break is not read meanwhile, and the receive
+            // timeout below drops it if that lasts, as it did when no peer was read while data was queued for it.
+            std::pair<size_t, bool> sent{0, false};
+            if (occurred & Sock::SEND)
+            {
+                TRY_LOCK(pnode->cs_vSend, lockSend);
+                if (lockSend)
+                    sent = SocketSendData(pnode.get());
+            }
+
+            //
+            // Receive
+            //
+            // Re-fetch: the send path above may have closed the socket.
+            sock = pnode->GetSock();
+            if (!sock || sock->Get() == INVALID_SOCKET)
+                continue;
+            // A peer over the receive limit is not disconnected for that: its socket was left out of the wait for
+            // reading above (fPauseRecv), and it is read again once this node has processed what it holds. An
+            // error on its socket all the same ends it (RecvActionFor()).
+            const CNode::RecvAction recv_action = pnode->RecvActionFor(occurred, sent.first, sent.second);
+
+            if (recv_action == CNode::RecvAction::DROP)
+            {
+                if (!pnode->fDisconnect)
+                {
+                    LogPrint(BCLog::LogFlags::NET, "socket error on peer %d while it is over the receive limit", pnode->GetId());
+                }
+                pnode->CloseSocketDisconnect();
+            }
+            else if (recv_action == CNode::RecvAction::READ)
             {
                 TRY_LOCK(pnode->cs_vRecvMsg, lockRecv);
                 if (lockRecv)
                 {
-                    if (pnode->GetTotalRecvSize() > ReceiveFloodSize()) {
+                    // typical socket buffer is 8K-64K
+                    char pchBuf[0x10000];
+                    int nBytes = sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                    if (nBytes > 0)
+                    {
+                        if (!pnode->ReceiveMsgBytes(pchBuf, nBytes))
+                            pnode->CloseSocketDisconnect();
+                        pnode->nLastRecv = GetAdjustedTime();
+                        pnode->RecordBytesRecv(nBytes);
+                    }
+                    else if (nBytes == 0)
+                    {
+                        // socket closed gracefully
                         if (!pnode->fDisconnect)
-                            LogPrintf("socket recv flood control disconnect (%u bytes)", pnode->GetTotalRecvSize());
+                        {
+                          LogPrint(BCLog::LogFlags::NET, "socket closed");
+                        }
                         pnode->CloseSocketDisconnect();
                     }
-                    else {
-                        // typical socket buffer is 8K-64K
-                        char pchBuf[0x10000];
-                        int nBytes = sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
-                        if (nBytes > 0)
+                    else if (nBytes < 0)
+                    {
+                        // error
+                        int nErr = WSAGetLastError();
+                        if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE && nErr != WSAEINTR && nErr != WSAEINPROGRESS)
                         {
-                            if (!pnode->ReceiveMsgBytes(pchBuf, nBytes))
-                                pnode->CloseSocketDisconnect();
-                            pnode->nLastRecv = GetAdjustedTime();
-                            pnode->RecordBytesRecv(nBytes);
-                        }
-                        else if (nBytes == 0)
-                        {
-                            // socket closed gracefully
                             if (!pnode->fDisconnect)
                             {
-                              LogPrint(BCLog::LogFlags::NET, "socket closed");
+                               LogPrint(BCLog::LogFlags::NET, "socket recv error %d", nErr);
                             }
                             pnode->CloseSocketDisconnect();
-                        }
-                        else if (nBytes < 0)
-                        {
-                            // error
-                            int nErr = WSAGetLastError();
-                            if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE && nErr != WSAEINTR && nErr != WSAEINPROGRESS)
-                            {
-                                if (!pnode->fDisconnect)
-                                {
-                                   LogPrint(BCLog::LogFlags::NET, "socket recv error %d", nErr);
-                                }
-                                pnode->CloseSocketDisconnect();
-                            }
                         }
                     }
                 }
             }
 
-            //
-            // Send
-            //
-            // Re-fetch: the recv path above may have closed the socket.
+            // The recv path above may have closed the socket. A peer so closed is not checked further in this
+            // pass, as before.
             sock = pnode->GetSock();
             if (!sock || sock->Get() == INVALID_SOCKET)
                 continue;
-            occurred = 0;
-            {
-                const auto it = events_per_sock.find(sock);
-                if (it != events_per_sock.end())
-                    occurred = it->second.occurred;
-            }
-            if (occurred & Sock::SEND)
-            {
-                TRY_LOCK(pnode->cs_vSend, lockSend);
-                if (lockSend)
-                    SocketSendData(pnode.get());
-            }
 
             //
             // Inactivity checking

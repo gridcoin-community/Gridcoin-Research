@@ -1258,7 +1258,10 @@ void SetupServerArgs()
     argsman.AddArg("-bantime=<n>", strprintf("Default duration (in seconds) of manually configured bans (default: %u)",
                                              DEFAULT_MISBEHAVING_BANTIME),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
-    argsman.AddArg("-maxreceivebuffer=<n>", "Maximum per-connection receive buffer, <n>*1000 bytes (default: 5000)",
+    argsman.AddArg("-maxreceivebuffer=<n>",
+                   strprintf("Maximum per-connection receive buffer, <n>*1000 bytes (default: %u, minimum: %u). "
+                             "Each connection can hold this much in memory: 2 GB for 125 connections at the default",
+                             DEFAULT_MAX_RECEIVE_BUFFER, MIN_MAX_RECEIVE_BUFFER),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
     argsman.AddArg("-maxsendbuffer=<n>", "Maximum per-connection send buffer, <n>*1000 bytes (default: 1000)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
@@ -2201,6 +2204,14 @@ bool AppInit2(ThreadHandlerPtr threads)
             InitError(strprintf(_("Invalid amount for -peertimeout=<amount>: '%s'"), gArgs.GetArg("-peertimeout", "")));
 
         PEER_TIMEOUT = nNewPeerTimeout;
+    }
+
+    // The receive limit is never under the largest block. A lower setting is raised, and the log says so.
+    if (gArgs.IsArgSet("-maxreceivebuffer")
+        && gArgs.GetArg("-maxreceivebuffer", DEFAULT_MAX_RECEIVE_BUFFER) < MIN_MAX_RECEIVE_BUFFER)
+    {
+        LogPrintf("-maxreceivebuffer=%s is under the least the receive limit can be: %u is used",
+                  gArgs.GetArg("-maxreceivebuffer", ""), MIN_MAX_RECEIVE_BUFFER);
     }
 
     if (gArgs.IsArgSet("-paytxfee"))

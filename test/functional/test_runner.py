@@ -233,6 +233,10 @@ BASE_SCRIPTS = [
     # p2p_message_exceptions.py: a malformed message is logged to debug.log;
     # it does not set the node's warning string or write to stderr.
     'p2p_message_exceptions.py',
+    # p2p_receive_limit.py: a message of 6,000,000 bytes is read, 20,000,000
+    # bytes in one burst are all processed, and a header for a message that
+    # could not complete within the limit is refused.
+    'p2p_receive_limit.py',
     # p2p_alert_ignored.py: an "alert" from a peer of an earlier release is an
     # unknown command; it costs the sender nothing and is not read.
     'p2p_alert_ignored.py',

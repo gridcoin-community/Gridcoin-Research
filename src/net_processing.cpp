@@ -1763,6 +1763,9 @@ static bool ProcessMessages(CNode* pfrom) EXCLUSIVE_LOCKS_REQUIRED(pfrom->cs_vRe
     if (!pfrom->fDisconnect)
         pfrom->vRecvMsg.erase(pfrom->vRecvMsg.begin(), it);
 
+    // What was processed is off the queue. If that brings the peer under the receive limit, it is read again.
+    pfrom->UpdateRecvPause();
+
     return fOk;
 }
 

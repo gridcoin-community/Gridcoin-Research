@@ -6,9 +6,12 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 #include <boost/test/unit_test.hpp>
 
 #ifndef WIN32
+#include <sys/socket.h>
 #include <sys/stat.h>
 #endif
 #include "gridcoin/scraper/scraper_net.h"
@@ -34,9 +37,11 @@
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "protocol.h"
+#include "test/sock_test_helpers.h"
 #include "test/state_guard.h"
 #include "txmempool.h"
 #include "util.h"
+#include "util/sock.h"
 #include "util/system.h"
 #include "util/time.h"
 #include "validation.h"
@@ -1546,5 +1551,362 @@ BOOST_AUTO_TEST_CASE(a_published_manifest_is_taken_with_the_best_block_below_the
         }
     }
 }
+
+// The receive limit is -maxreceivebuffer in thousands of bytes, 16,000 where none is given, and never less than the
+// largest block and 100,000 bytes more: a block of any size a block can have is a message a peer can send.
+BOOST_AUTO_TEST_CASE(the_receive_limit_is_its_setting_and_no_less_than_the_largest_block)
+{
+    BOOST_CHECK_EQUAL(DEFAULT_MAX_RECEIVE_BUFFER, 16000u);
+    BOOST_CHECK_EQUAL(MIN_MAX_RECEIVE_BUFFER, 13100u);
+    BOOST_CHECK_EQUAL(MIN_MAX_RECEIVE_BUFFER * 1000, MAX_BLOCK_SERIALIZED_SIZE + 100000);
+
+    BOOST_REQUIRE(!gArgs.IsArgSet("-maxreceivebuffer"));
+    BOOST_CHECK_EQUAL(ReceiveFloodSize(), 16000000u);
+
+    const std::vector<std::pair<std::string, unsigned int>> settings = {
+        {"5000", 13100000u},    // the default before this limit was raised
+        {"13099", 13100000u},
+        {"13100", 13100000u},
+        {"13101", 13101000u},
+        {"20000", 20000000u},
+        {"0", 13100000u},
+        {"-1", 13100000u},
+        {"99999999999", 4294967000u},
+    };
+
+    for (const auto& [value, expected] : settings) {
+        const grc_test::ForcedArgGuard setting("maxreceivebuffer", value);
+
+        BOOST_CHECK_MESSAGE(ReceiveFloodSize() == expected,
+                            "-maxreceivebuffer=" << value << " gives " << ReceiveFloodSize());
+    }
+}
+
+// A peer over the receive limit is not read from until the node has caught up, and an unfinished message is not
+// processed. So a message that could not complete within the limit would never be read to its end, and it is
+// refused at its header, as one over the protocol's maximum is. The header's own bytes count with the message. A
+// message that just fits is read to its end with nothing else waiting, and the peer is never paused on the way.
+BOOST_AUTO_TEST_CASE(a_message_that_cannot_complete_within_the_receive_limit_is_refused_at_its_header)
+{
+    const grc_test::ForcedArgGuard setting("maxreceivebuffer", ToString(MIN_MAX_RECEIVE_BUFFER));
+
+    const unsigned int largest = ReceiveFloodSize() - CMessageHeader::HEADER_SIZE;
+
+    const auto header = [](const unsigned int size) {
+        CDataStream ss(SER_NETWORK, INIT_PROTO_VERSION);
+        ss << CMessageHeader(NetMsgType::BLOCK, size);
+
+        return SerializeData(ss.begin(), ss.end());
+    };
+
+    const auto takes_header = [&header](const unsigned int size) {
+        const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                                  CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                                  "", true);
+        const SerializeData bytes = header(size);
+
+        LOCK(peer->cs_vRecvMsg);
+        return peer->ReceiveMsgBytes(CharCast(UCharCast(bytes.data())), bytes.size());
+    };
+
+    BOOST_CHECK(takes_header(MAX_BLOCK_SERIALIZED_SIZE));
+    BOOST_CHECK(takes_header(largest));
+    BOOST_CHECK(!takes_header(largest + 1));
+    BOOST_CHECK(!takes_header(ReceiveFloodSize()));
+    BOOST_CHECK(!takes_header(MAX_SIZE));
+
+    // With the limit set above the protocol's maximum, that maximum decides, as before.
+    {
+        const grc_test::ForcedArgGuard above_the_maximum("maxreceivebuffer", "40000");
+
+        BOOST_REQUIRE_GT(ReceiveFloodSize(), MAX_SIZE + CMessageHeader::HEADER_SIZE);
+        BOOST_CHECK(takes_header(MAX_SIZE));
+        BOOST_CHECK(!takes_header(MAX_SIZE + 1));
+    }
+
+    // The largest message, alone, in pieces of the size the socket handler reads.
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE), "", true);
+    CNode& node = *peer;
+    const SerializeData start = header(largest);
+    const std::vector<char> piece(0x10000, 0);
+
+    LOCK(node.cs_vRecvMsg);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(start.data())), start.size()));
+
+    bool paused = false;
+
+    for (unsigned int left = largest; left > 0; ) {
+        const unsigned int now = std::min<unsigned int>(left, piece.size());
+
+        BOOST_REQUIRE(node.ReceiveMsgBytes(piece.data(), now));
+        paused = paused || node.fPauseRecv;
+        left -= now;
+    }
+
+    BOOST_CHECK(!paused);
+    BOOST_REQUIRE_EQUAL(node.vRecvMsg.size(), 1u);
+    BOOST_CHECK(node.vRecvMsg.front().complete());
+    BOOST_CHECK_EQUAL(node.GetTotalRecvSize(), ReceiveFloodSize());
+}
+
+// A peer whose messages wait for the node to process them, past the receive limit, is not refused and not scored.
+// The node stops reading from it (fPauseRecv, which keeps its socket out of the socket handler's wait for reading)
+// and reads from it again once enough has been processed. The handler disconnects a peer whose bytes
+// ReceiveMsgBytes() refuses, so what shows that the peer is kept is that every call here takes its bytes.
+BOOST_AUTO_TEST_CASE(a_peer_over_the_receive_limit_is_paused_until_its_messages_are_processed)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard;
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+    const grc_test::ForcedArgGuard setting("maxreceivebuffer", ToString(MIN_MAX_RECEIVE_BUFFER));
+
+    SetMockTime(1700000000);
+
+    // An address that can be scored: a local one never is.
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("192.0.2.1", 0)), NODE_NONE), "", true);
+    CNode& node = *peer;
+    node.CloseSocketDisconnect();
+    node.fDisconnect = false;
+
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+    TakeSent(node);
+    BOOST_REQUIRE(node.vRecvMsg.empty());
+    BOOST_REQUIRE(!node.fPauseRecv);
+
+    // Messages of a million bytes each, of a command the node does not know and so passes over.
+    CDataStream payload(SER_NETWORK, INIT_PROTO_VERSION);
+    payload.write(MakeByteSpan(std::vector<unsigned char>(1000000, 0x61)));
+    const SerializeData message = WireMessage("notacommand", payload);
+    const unsigned int each = message.size();
+
+    BOOST_REQUIRE_EQUAL(each, 1000000u + CMessageHeader::HEADER_SIZE);
+
+    unsigned int queued = 0;
+
+    while (queued <= ReceiveFloodSize()) {
+        BOOST_REQUIRE(!node.fPauseRecv);
+        BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+        queued += each;
+        BOOST_REQUIRE_EQUAL(node.GetTotalRecvSize(), queued);
+    }
+
+    // Fourteen of them are over 13,100,000 bytes; thirteen were not.
+    BOOST_CHECK_EQUAL(queued, 14 * each);
+    BOOST_CHECK(node.fPauseRecv);
+
+    // Bytes given for a paused peer are still taken: the pause is the handler's, which does not read for one.
+    BOOST_CHECK(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+    BOOST_CHECK(node.fPauseRecv);
+
+    // The node catches up, and reads from the peer again.
+    for (int pass = 0; pass < 20 && !node.vRecvMsg.empty(); ++pass) {
+        g_peerman->ProcessMessages(&node);
+        BOOST_CHECK_EQUAL(node.fPauseRecv.load(), node.GetTotalRecvSize() > ReceiveFloodSize());
+    }
+
+    BOOST_CHECK(node.vRecvMsg.empty());
+    BOOST_CHECK(!node.fPauseRecv);
+    BOOST_CHECK_EQUAL(node.GetMisbehavior(), 0);
+
+    TakeSent(node);
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
+}
+
+// The socket handler waits for something to read from a peer while the peer is under the receive limit, and for a
+// chance to send while the node has something to send it: the two do not exclude each other, so that two nodes
+// with much queued for each other both keep reading. A socket that is not read stays readable: were a paused peer's
+// socket waited on for reading, the wait would return at once every time. An error on the socket is waited for in
+// every state.
+BOOST_AUTO_TEST_CASE(the_socket_handler_does_not_wait_to_read_from_a_paused_peer)
+{
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE), "", true);
+    CNode& node = *peer;
+
+    LOCK(node.cs_vSend);
+
+    BOOST_REQUIRE(node.vSendMsg.empty());
+    BOOST_REQUIRE(!node.fPauseRecv);
+    BOOST_CHECK_EQUAL(node.SocketEventsWanted(), Sock::RECV | Sock::ERR);
+
+    node.fPauseRecv = true;
+    BOOST_CHECK_EQUAL(node.SocketEventsWanted(), Sock::ERR);
+
+    // With something to send, the handler waits to send as well, and to read unless the peer is paused.
+    node.vSendMsg.emplace_back(SerializeData(32));
+    BOOST_CHECK_EQUAL(node.SocketEventsWanted(), Sock::SEND | Sock::ERR);
+
+    node.fPauseRecv = false;
+    BOOST_CHECK_EQUAL(node.SocketEventsWanted(), Sock::RECV | Sock::SEND | Sock::ERR);
+
+    node.vSendMsg.clear();
+    BOOST_CHECK_EQUAL(node.SocketEventsWanted(), Sock::RECV | Sock::ERR);
+}
+
+// What the handler does with the events on a peer's socket. Data is read. An error is read for as well, since the
+// read is what gives the error, unless the peer is over the receive limit: that peer was not waited on for reading,
+// and a read for it would take more from a peer the node holds too much from already. It is dropped.
+BOOST_AUTO_TEST_CASE(the_socket_handler_drops_a_paused_peer_whose_socket_reports_an_error)
+{
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("192.0.2.1", 0)), NODE_NONE), "", true);
+    CNode& node = *peer;
+
+    BOOST_REQUIRE(!node.fPauseRecv);
+    BOOST_CHECK(node.RecvActionFor(0, 0, false) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND, 0, false) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV, 0, false) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND, 0, false) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::ERR, 0, false) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::ERR, 0, false) == CNode::RecvAction::READ);
+
+    node.fPauseRecv = true;
+    BOOST_CHECK(node.RecvActionFor(0, 0, false) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND, 0, false) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::ERR, 0, false) == CNode::RecvAction::DROP);
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND | Sock::ERR, 0, false) == CNode::RecvAction::DROP);
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND | Sock::ERR, 100, true) == CNode::RecvAction::DROP);
+
+    // The pause was set after the handler began to wait on this peer for reading: what it waited for is read.
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV, 0, false) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::ERR, 0, false) == CNode::RecvAction::READ);
+}
+
+// The handler sends to a peer before it reads from it. Where the send moved bytes and left more to send, the peer
+// takes what it is sent slower than the node sends it, and the node does not read from it in that pass: what the
+// peer has sent waits in the sockets' buffers, which is the transport's own flow control. An error is acted on
+// all the same. Where nothing could be sent the node reads, so that two nodes with much queued for each other
+// do not stop each other below the receive limit.
+BOOST_AUTO_TEST_CASE(the_socket_handler_does_not_read_in_a_pass_where_a_send_left_data)
+{
+    const auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                              CAddress(CService(LookupNumeric("192.0.2.1", 0)), NODE_NONE), "", true);
+    CNode& node = *peer;
+
+    BOOST_REQUIRE(!node.fPauseRecv);
+
+    // The send moved bytes and left more.
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND, 100, true) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND, 1, true) == CNode::RecvAction::NONE);
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND, 100, true) == CNode::RecvAction::NONE);
+
+    // The send emptied the queue, or there was none.
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND, 100, false) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV, 0, false) == CNode::RecvAction::READ);
+
+    // The send moved nothing and data is left: the peer's socket took none of it. The node reads, or two nodes
+    // in that state would each wait for the other to read first.
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND, 0, true) == CNode::RecvAction::READ);
+
+    // An error is read for, as in a pass with no send.
+    BOOST_CHECK(node.RecvActionFor(Sock::SEND | Sock::ERR, 100, true) == CNode::RecvAction::READ);
+    BOOST_CHECK(node.RecvActionFor(Sock::RECV | Sock::SEND | Sock::ERR, 100, true) == CNode::RecvAction::READ);
+}
+
+#ifndef WIN32
+// What a send reports to the handler: the bytes it moved, and whether more is left to send. The far end of the
+// connection here reads nothing until it is told to, so the socket's buffer fills. Both ends are non-blocking, as
+// the socket of an outbound peer is, so that a send that finds no room returns whatever the system makes of the
+// send's own do-not-wait flag on a blocking socket.
+BOOST_AUTO_TEST_CASE(a_send_reports_the_bytes_it_moved_and_whether_more_is_left)
+{
+    int fds[2];
+    BOOST_REQUIRE_EQUAL(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+
+    const Sock far_end(fds[1]);
+    const auto peer = std::make_unique<CNode>(fds[0], CAddress(CService(LookupNumeric("192.0.2.1", 0)), NODE_NONE),
+                                              "", true);
+    CNode& node = *peer;
+
+    sock_test::SetNonBlocking(fds[0]);
+    sock_test::SetNonBlocking(fds[1]);
+
+    // A small send buffer of a fixed size, so that the two large messages below are more than the socket takes
+    // whatever the host's default is.
+    const int send_buffer = 0x10000;
+    BOOST_REQUIRE_EQUAL(::setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)), 0);
+
+    LOCK(node.cs_vSend);
+
+    const auto queue = [&node](const size_t size) EXCLUSIVE_LOCKS_REQUIRED(node.cs_vSend) {
+        node.vSendMsg.emplace_back(SerializeData(size));
+        node.nSendSize += size;
+    };
+
+    // What the far end has been sent and not yet read, read now.
+    const auto far_end_reads = [&far_end]() {
+        std::vector<char> buffer(0x10000);
+        size_t total = 0;
+
+        for (;;) {
+            const int bytes = far_end.Recv(buffer.data(), buffer.size(), MSG_DONTWAIT);
+
+            if (bytes <= 0) {
+                return total;
+            }
+
+            total += bytes;
+        }
+    };
+
+    // Nothing to send.
+    BOOST_CHECK(SocketSendData(&node) == std::make_pair(size_t{0}, false));
+
+    // A message the socket takes whole.
+    queue(100);
+    BOOST_CHECK(SocketSendData(&node) == std::make_pair(size_t{100}, false));
+    BOOST_CHECK(node.vSendMsg.empty());
+    BOOST_CHECK_EQUAL(far_end_reads(), 100U);
+
+    // More than the socket takes: some of it is sent, and data is left.
+    const size_t large = 4000000;
+
+    queue(large);
+    queue(large);
+
+    const std::pair<size_t, bool> first = SocketSendData(&node);
+
+    BOOST_CHECK_GT(first.first, 0U);
+    BOOST_CHECK_LT(first.first, 2 * large);
+    BOOST_CHECK(first.second);
+
+    // The socket is full now. A send moves nothing, and data is still left: this is the pass in which the handler
+    // reads.
+    BOOST_CHECK(SocketSendData(&node) == std::make_pair(size_t{0}, true));
+
+    // The far end reads, and the rest goes out. The last send leaves nothing.
+    size_t sent = first.first;
+    size_t read = 0;
+    std::pair<size_t, bool> last = first;
+
+    for (int pass = 0; pass < 100000 && last.second; ++pass) {
+        read += far_end_reads();
+        last = SocketSendData(&node);
+        sent += last.first;
+    }
+
+    read += far_end_reads();
+
+    BOOST_CHECK(!last.second);
+    BOOST_CHECK_EQUAL(sent, 2 * large);
+    BOOST_CHECK_EQUAL(read, 2 * large);
+    BOOST_CHECK(node.vSendMsg.empty());
+    BOOST_CHECK(!node.fDisconnect);
+
+    // With no socket nothing moves, and the report still says whether data is left.
+    node.CloseSocketDisconnect();
+    BOOST_CHECK(SocketSendData(&node) == std::make_pair(size_t{0}, false));
+
+    queue(100);
+    BOOST_CHECK(SocketSendData(&node) == std::make_pair(size_t{0}, true));
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

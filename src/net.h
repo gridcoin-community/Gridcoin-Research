@@ -12,7 +12,9 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 
+#include "consensus/consensus.h"
 #include "netbase.h"
 #include "mruset.h"
 #include "limitedmap.h"
@@ -46,7 +48,20 @@ extern unsigned int nNodeLifespan;
 
 typedef int64_t NodeId;
 
-inline unsigned int ReceiveFloodSize() { return 1000*gArgs.GetArg("-maxreceivebuffer", 5*1000); }
+//! The default of -maxreceivebuffer, in thousands of bytes.
+static const unsigned int DEFAULT_MAX_RECEIVE_BUFFER = 16 * 1000;
+//! The least the receive limit is, in thousands of bytes, whatever -maxreceivebuffer says: the largest block and
+//! 100,000 bytes more, so that a block of any size a block can have is a message a peer can send.
+static const unsigned int MIN_MAX_RECEIVE_BUFFER = (MAX_BLOCK_SERIALIZED_SIZE + 100000) / 1000;
+
+//! The most bytes of messages a peer has sent and this node has not yet processed before the node stops reading
+//! from that peer until it has caught up.
+inline unsigned int ReceiveFloodSize()
+{
+    return 1000 * static_cast<unsigned int>(std::clamp<int64_t>(
+        gArgs.GetArg("-maxreceivebuffer", DEFAULT_MAX_RECEIVE_BUFFER),
+        MIN_MAX_RECEIVE_BUFFER, std::numeric_limits<unsigned int>::max() / 1000));
+}
 inline unsigned int SendBufferSize() { return 1000*gArgs.GetArg("-maxsendbuffer", 1*1000); }
 
 void AddOneShot(std::string strDest);
@@ -211,6 +226,11 @@ public:
     std::deque<CNetMessage> vRecvMsg GUARDED_BY(cs_vRecvMsg);
     std::atomic<uint64_t> nRecvBytes {0};
     int nRecvVersion GUARDED_BY(cs_vRecvMsg);
+    //! Whether what the peer has sent and this node has not yet processed is over the receive limit
+    //! (ReceiveFloodSize()). While it is, the socket handler does not read from the peer. Written with
+    //! cs_vRecvMsg held, where bytes are added to the queue and where processed messages are taken off it
+    //! (UpdateRecvPause()), and read by the socket handler without it.
+    std::atomic<bool> fPauseRecv {false};
 
     // These three were plain int64_t historically (Bitcoin-Core-inherited).
     // ThreadSocketHandler2's inactivity-check loop reads them racily against
@@ -409,11 +429,43 @@ public:
     {
         unsigned int total = 0;
         for (auto const& msg : vRecvMsg)
-            total += msg.vRecv.size() + 24;
+            total += msg.vRecv.size() + CMessageHeader::HEADER_SIZE;
         return total;
     }
 
     bool ReceiveMsgBytes(const char *pch, unsigned int nBytes) EXCLUSIVE_LOCKS_REQUIRED(cs_vRecvMsg);
+
+    //! Set fPauseRecv from what the queue holds now. Called where bytes were added to the queue and where
+    //! processed messages were taken off it.
+    void UpdateRecvPause() EXCLUSIVE_LOCKS_REQUIRED(cs_vRecvMsg);
+
+    //! The events the socket handler waits for on this peer's socket. An error, always. A chance to send while
+    //! there is something to send. Something to read unless the peer is over the receive limit (fPauseRecv),
+    //! whether or not there is something to send: two nodes that each waited to send before they read would stop
+    //! each other once both had more queued than the sockets' buffers take. Below the receive limit they do
+    //! not. A socket that is not read stays readable, so a peer over the limit is left out of the wait for
+    //! reading, or the handler would not wait at all.
+    Sock::Event SocketEventsWanted() const EXCLUSIVE_LOCKS_REQUIRED(cs_vSend);
+
+    //! What the socket handler does with a peer whose socket reported an event.
+    enum class RecvAction {
+        NONE, //!< Nothing to read.
+        READ, //!< Read what the socket holds.
+        DROP, //!< Disconnect the peer.
+    };
+
+    //! What the handler does for the events that occurred on this peer's socket. A peer over the receive limit
+    //! was not waited on for reading, so what its socket reports is an error: the connection has failed or
+    //! closed, or, where the system reports it so, urgent data waits. To read for it would take more from a peer
+    //! the node already holds too much from, with no bound, so that peer is dropped. Any other peer is read on
+    //! an error as on data, and the read gives the error.
+    //!
+    //! The handler sends before it reads, and says here what its send to this peer in this pass did: the bytes
+    //! it moved, and whether more is left to send. Where it moved bytes and left more, the peer takes what it
+    //! is sent slower than the node sends it, and data from it is not read in this pass. Where it moved nothing
+    //! the peer is read, so that two nodes with much queued for each other do not stop each other. An error is
+    //! acted on all the same.
+    RecvAction RecvActionFor(Sock::Event occurred, size_t bytes_sent, bool data_left) const;
 
     void SetRecvVersion(int nVersionIn) EXCLUSIVE_LOCKS_REQUIRED(cs_vRecvMsg)
     {
@@ -587,10 +639,13 @@ public:
 
 };
 
+// Sends what is queued for the peer, as far as its socket takes it. Gives the bytes it moved and whether more
+// is left to send.
+//
 // Declared after CNode because the lock expression of its annotation needs the
 // complete CNode type. CNode::EndMessage(), which calls it, is defined below so
 // that the call is checked against the annotation.
-void SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend);
+std::pair<size_t, bool> SocketSendData(CNode *pnode) EXCLUSIVE_LOCKS_REQUIRED(pnode->cs_vSend);
 
 inline void CNode::EndMessage()
 {

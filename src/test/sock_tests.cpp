@@ -4,6 +4,8 @@
 
 #include "util/sock.h"
 
+#include "test/sock_test_helpers.h"
+
 #include <boost/test/unit_test.hpp>
 
 #include <chrono>
@@ -86,18 +88,6 @@ bool GetLinger(SOCKET s, linger& lg)
 #endif
 }
 
-void SetNonBlocking(SOCKET s)
-{
-#ifdef WIN32
-    u_long on = 1;
-    BOOST_REQUIRE(::ioctlsocket(s, FIONBIO, &on) == 0);
-#else
-    const int flags = ::fcntl(s, F_GETFL);
-    BOOST_REQUIRE(flags != -1);
-    BOOST_REQUIRE(::fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0);
-#endif
-}
-
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(sock_tests)
@@ -169,7 +159,7 @@ BOOST_AUTO_TEST_CASE(drain_bounded_when_peer_idle)
 BOOST_AUTO_TEST_CASE(drain_nonblocking_waits_when_peer_idle)
 {
     Pair p = MakePair();
-    SetNonBlocking(p.server->Get());
+    sock_test::SetNonBlocking(p.server->Get());
 
     const auto start = std::chrono::steady_clock::now();
     DrainBeforeClose(p.server->Get(), std::chrono::milliseconds{200});
@@ -187,7 +177,7 @@ BOOST_AUTO_TEST_CASE(drain_nonblocking_waits_when_peer_idle)
 BOOST_AUTO_TEST_CASE(drain_nonblocking_returns_when_peer_closes)
 {
     Pair p = MakePair();
-    SetNonBlocking(p.server->Get());
+    sock_test::SetNonBlocking(p.server->Get());
 
     std::thread closer([&p] {
         std::this_thread::sleep_for(std::chrono::milliseconds{150});
