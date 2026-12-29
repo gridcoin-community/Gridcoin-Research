@@ -27,6 +27,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include "test/sigsection_test_helpers.h"
 #include "test/state_guard.h"
 
 
@@ -1050,65 +1051,9 @@ BOOST_AUTO_TEST_CASE(an_empty_block_is_refused_before_vtx_is_read)
 }
 
 namespace {
-//! A hash-based key made from a seed of one repeated byte, with its identifier on the selected chain.
-struct OwnerKey
-{
-    sigscheme::SecretBytes secret;
-    std::vector<unsigned char> pub;
-    uint256 id;
-
-    explicit OwnerKey(const unsigned char seed_byte)
-    {
-        const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
-        const std::vector<unsigned char> seed(sigscheme::GetForm(algorithm).seed_size, seed_byte);
-
-        BOOST_REQUIRE(sigscheme::MakeKey(algorithm, seed, secret, pub));
-
-        const std::optional<uint256> key_id = sigscheme::KeyIdentifier(SignatureSchemes().Network(), algorithm, pub);
-
-        BOOST_REQUIRE(key_id.has_value());
-
-        id = *key_id;
-    }
-};
-
-//! The script of the two-part address of an owner's key with no staker, on the selected chain.
-CScript TwoPartScript(const OwnerKey& owner)
-{
-    const TwoPartAddressHash hash(SignatureSchemes().Network(), owner.id, uint256());
-
-    return CScript() << OP_1 << std::vector<unsigned char>(hash.begin(), hash.end());
-}
-
-//! Make `spender` a version 3 transaction whose section shows the owner's address and holds the
-//! owner's entry for the positions given, signed for the height given over the coins given.
-void SignSection(CMutableTransaction& spender, const std::vector<CTxOut>& coins, const OwnerKey& owner,
-                 std::vector<uint32_t> positions, const int height)
-{
-    const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
-
-    TxShownTwoPartAddress shown;
-    shown.owner_key_id = owner.id;
-
-    TxSignatureEntry entry;
-    entry.algorithm = algorithm;
-    entry.public_key = owner.pub;
-    entry.inputs = std::move(positions);
-    entry.signature.assign(sigscheme::GetForm(algorithm).signature_size, 0);
-
-    spender.nVersion = 3;
-    spender.sig_section.emplace();
-    spender.sig_section->addresses.emplace_back(shown);
-    spender.sig_section->entries.push_back(entry);
-
-    const uint256 payload = sigsection::EntryPayload(sigsection::ComputeTxDigests(CTransaction(spender), coins),
-                                                     entry.inputs);
-
-    BOOST_REQUIRE(SignatureSchemes().Sign(algorithm, sigscheme::Role::OWN, height, sigscheme::SignedKind::TRANSACTION,
-                                          Span<const unsigned char>(payload.begin(), payload.size()), owner.secret,
-                                          owner.pub, spender.sig_section->entries[0].signature)
-                  == sigscheme::SignResult::OK);
-}
+using sigsection_test::OwnerKey;
+using sigsection_test::SignSection;
+using sigsection_test::TwoPartScript;
 
 //! Connect `tx` on the path the pool takes, at an index of the height given, so that the transaction
 //! is judged for the height after it. Each previous transaction's first output is unspent.

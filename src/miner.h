@@ -11,6 +11,7 @@
 #include "gridcoin/sidestake.h"
 
 
+class ArgsManager;
 class CWallet;
 class CWalletTx;
 struct CMutableTransaction;
@@ -31,6 +32,14 @@ extern CAmount nMinerMinTxFee;
 //! Extra data appended to the coinbase scriptSig of blocks we create.
 //! Defined in miner.cpp (moved from main.{h,cpp}, issue #3125 C9).
 extern CScript COINBASE_FLAGS;
+
+//! The default of -blockmaxsigsectionsize: the bytes of signature sections taken into a block this node stakes.
+static const unsigned int DEFAULT_BLOCK_MAX_SIGSECTION_SIZE = 2000000;
+
+//! \brief The most bytes of signature sections taken into a block this node stakes: -blockmaxsigsectionsize,
+//! held to what a block may carry (MAX_BLOCK_SIGSECTION_SIZE). A block's signature sections are measured apart
+//! from its body, which -blockmaxsize bounds.
+unsigned int BlockMaxSigSectionSize(const ArgsManager& args);
 
 //! \brief Select the block header version the miner must stamp for a block at
 //! the given height. Mirrors Bitcoin Core's ComputeBlockVersion: a pure,

@@ -182,7 +182,8 @@ BOOST_AUTO_TEST_CASE(every_registered_argument_has_its_settings_class)
     SetupServerArgs();
 
     const std::set<std::string> free{
-        "-addnode", "-addrlifespan", "-banscore", "-bantime", "-blockmaxsize", "-blockminsize", "-checkblocks",
+        "-addnode", "-addrlifespan", "-banscore", "-bantime", "-blockmaxsigsectionsize", "-blockmaxsize",
+        "-blockminsize", "-checkblocks",
         "-checklevel", "-coherencewalkmax", "-confchange", "-connect", "-contractchangetoinputaddress",
         "-dbcache", "-dblogsize", "-debug", "-debugexclude", "-deleteoldlogarchives", "-disableupdatecheck",
         "-email", "-enableaccounts", "-enablestakesplit", "-enforcecanonical", "-explorer", "-forcecpid",

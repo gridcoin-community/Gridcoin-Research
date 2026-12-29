@@ -59,6 +59,13 @@ void SetDevbuildCripple(bool crippled) { fDevbuildCripple = crippled; }
 // issue #3125 C9; declared in miner.h):
 CScript COINBASE_FLAGS;
 
+unsigned int BlockMaxSigSectionSize(const ArgsManager& args)
+{
+    const int64_t setting = args.GetArg("-blockmaxsigsectionsize", DEFAULT_BLOCK_MAX_SIGSECTION_SIZE);
+
+    return static_cast<unsigned int>(std::clamp<int64_t>(setting, 0, MAX_BLOCK_SIGSECTION_SIZE));
+}
+
 std::atomic<int> g_stakelimit_height{0};
 
 int32_t ComputeBlockVersion(int height)
@@ -411,6 +418,9 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
     // Limit to between 1K and MAX_BLOCK_SIZE-1K for sanity:
     nBlockMaxSize = std::clamp<unsigned int>(nBlockMaxSize, 1000, MAX_BLOCK_SIZE - 1000);
 
+    // That is the block's body. Signature sections are measured apart from it, against a bound of their own.
+    const unsigned int nBlockMaxSigSectionSize = BlockMaxSigSectionSize(gArgs);
+
     // Fee-per-kilobyte amount considered the same as "free"
     // Be careful setting this: if you set it to zero then
     // a transaction spammer can cheaply fill blocks using
@@ -649,6 +659,9 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
                        - 2) * coinstake_output_ser_size;
         }
 
+        // The signature sections taken so far. The coinbase and the coinstake hold none.
+        uint64_t nBlockSigSectionSize = 0;
+
         int nBlockSigOps = 100;
         unsigned int nMinTxFeeRejected = 0;
 
@@ -663,13 +676,33 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
             std::pop_heap(vecPriority.begin(), vecPriority.end());
             vecPriority.pop_back();
 
-            // Size limits
-            unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+            // The transaction's form is judged as CheckBlock() judges it, by the block's version. The pool takes
+            // a transaction by the height it would enter at, so one with a signature section can still be pooled
+            // when a block below version 16 is built, after a reorganization to below the version 16 height.
+            CValidationState form_state;
+            if (!CheckTransactionForm(tx, form_state, block.nVersion >= 16))
+            {
+                LogPrintf("Not including tx %s: its form is not valid in a block of version %d",
+                          tx.GetHash().GetHex(), block.nVersion);
+                continue;
+            }
+
+            // Size limits. The body is measured without signature sections, as CheckBlock() measures it, and the
+            // sections against their own bound. For a transaction with no section the first is its whole size.
+            const unsigned int nTxSigSectionSize = GetSigSectionSize(tx);
+            const unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) - nTxSigSectionSize;
 
             if (nBlockSize + nTxSize >= nBlockMaxSize)
             {
                 LogPrintf("Tx size too large for tx %s blksize %" PRIu64 ", tx size %" PRId64,
                           tx.GetHash().GetHex(), nBlockSize, nTxSize);
+                continue;
+            }
+
+            if (nBlockSigSectionSize + nTxSigSectionSize > nBlockMaxSigSectionSize)
+            {
+                LogPrintf("Tx signature section too large for tx %s: sections so far %" PRIu64 ", this one %u",
+                          tx.GetHash().GetHex(), nBlockSigSectionSize, nTxSigSectionSize);
                 continue;
             }
 
@@ -873,6 +906,7 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
 
             block.vtx.push_back(tx);
             nBlockSize += nTxSize;
+            nBlockSigSectionSize += nTxSigSectionSize;
             nBlockSigOps += nTxSigOps;
             nFees += nTxFees;
 
@@ -907,7 +941,8 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
         }
 
         if (LogInstance().WillLogCategory(BCLog::LogFlags::NOISY) || gArgs.GetBoolArg("-printpriority"))
-            LogPrintf("CreateNewBlock(): total size %" PRIu64, nBlockSize);
+            LogPrintf("CreateNewBlock(): total size %" PRIu64 ", signature sections %" PRIu64,
+                      nBlockSize, nBlockSigSectionSize);
     }
 
     //Add fees to coinbase

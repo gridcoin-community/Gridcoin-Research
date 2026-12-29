@@ -1019,6 +1019,11 @@ void SetupServerArgs()
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
     argsman.AddArg("-blockmaxsize=<n>", strprintf("Set maximum block size in bytes (default: %u)", MAX_BLOCK_SIZE_GEN/2),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
+    argsman.AddArg("-blockmaxsigsectionsize=<n>",
+                   strprintf("Set the most bytes of signature sections taken into a block this node stakes, apart from "
+                             "-blockmaxsize (default: %u, maximum: %u)",
+                             DEFAULT_BLOCK_MAX_SIGSECTION_SIZE, MAX_BLOCK_SIGSECTION_SIZE),
+                   ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
     argsman.AddArg("-disableupdatecheck", "Optional: Disable update checks by wallet",
                    ArgsManager::ALLOW_ANY | ArgsManager::IMMEDIATE_EFFECT | ArgsManager::SETTING_FREE,
                    OptionsCategory::OPTIONS);

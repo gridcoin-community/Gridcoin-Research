@@ -59,6 +59,7 @@
 #include "gridcoin/voting/payloads.h"
 #include "gridcoin/voting/vote.h"
 #include "test/chain_setup.h"
+#include "test/sigsection_test_helpers.h"
 #include "test/state_guard.h"
 #include "txmempool.h"
 #include "validation.h"
@@ -3658,6 +3659,436 @@ BOOST_AUTO_TEST_CASE(last_stake_is_not_a_newer_coinstake_of_another_staker)
 
     g_miner_status.ClearLastStake();
     BOOST_CHECK_EQUAL(LastStakeHash().ToString(), own.ToString());
+}
+
+namespace {
+
+using sigsection_test::OwnerKey;
+using sigsection_test::SignSection;
+using sigsection_test::TwoPartScript;
+
+//! A spend of a premine output to an owner's two-part address, and a version 3 spend of that coin whose
+//! signature section holds the owner's entry.
+struct SectionSpend {
+    CTransaction parent;
+    CAmount parent_fee{0};
+    CTransaction child;
+    CAmount child_fee{0};
+};
+
+//! Build a SectionSpend on premine output `index`. The child pays `child_fee` and is signed for `height`.
+//! The parent pays one coin, which puts its rate above the child's whatever the child pays here.
+SectionSpend MakeSectionSpend(size_t index, const OwnerKey& owner, CAmount child_fee, int height)
+{
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE_MESSAGE(index < coins.size(), "not enough spendable premine outputs");
+
+    SectionSpend spend;
+    spend.parent_fee = COIN;
+    spend.parent = grc_test::CreateSpendToScript(PremineCoinbase(), coins[index].n, spend.parent_fee,
+                                                 TwoPartScript(owner), 1);
+
+    CMutableTransaction child;
+    child.nTime = spend.parent.nTime;
+    child.vin.resize(1);
+    child.vin[0].prevout = COutPoint(spend.parent.GetHash(), 0);
+    child.vout.resize(1);
+    child.vout[0].nValue = spend.parent.vout[0].nValue - child_fee;
+    child.vout[0].scriptPubKey = grc_test::PremineScript();
+
+    SignSection(child, {spend.parent.vout[0]}, owner, {0}, height);
+
+    spend.child = CTransaction(child);
+    spend.child_fee = child_fee;
+
+    BOOST_REQUIRE(Rate(spend.parent, spend.parent_fee) > Rate(spend.child, spend.child_fee));
+
+    return spend;
+}
+
+//! The height of the next block.
+int NextHeight()
+{
+    LOCK(cs_main);
+    return nBestHeight + 1;
+}
+
+} // anonymous namespace
+
+//!
+//! The bytes of signature sections the miner takes into one block are its setting, 2,000,000 where none is
+//! given, held to what a block may carry.
+//!
+BOOST_AUTO_TEST_CASE(the_sections_the_miner_takes_are_bounded_by_its_setting_and_by_the_blocks_bound)
+{
+    BOOST_CHECK_EQUAL(DEFAULT_BLOCK_MAX_SIGSECTION_SIZE, 2000000u);
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SIGSECTION_SIZE, 8000000u);
+
+    BOOST_REQUIRE(!gArgs.IsArgSet("-blockmaxsigsectionsize"));
+    BOOST_CHECK_EQUAL(BlockMaxSigSectionSize(gArgs), 2000000u);
+
+    const std::vector<std::pair<std::string, unsigned int>> settings = {
+        {"0", 0u},
+        {"1", 1u},
+        {"1999999", 1999999u},
+        {"3000000", 3000000u},
+        {"8000000", 8000000u},
+        {"8000001", 8000000u},
+        {"4294967296", 8000000u},
+        {"-1", 0u},
+    };
+
+    for (const auto& [value, expected] : settings) {
+        const grc_test::ForcedArgGuard setting("blockmaxsigsectionsize", value);
+
+        BOOST_CHECK_MESSAGE(BlockMaxSigSectionSize(gArgs) == expected,
+                            "-blockmaxsigsectionsize=" << value << " gives " << BlockMaxSigSectionSize(gArgs));
+    }
+}
+
+//!
+//! From block version 16 the miner measures a candidate for the body without its signature section, as
+//! CheckBlock() measures the block. With -blockmaxsize at 5,000 a transaction of some 5,300 bytes and no
+//! section does not fit, and one of some 8,100 bytes does, because all but a hundred or so of them are its
+//! section. The fees collected are those of the transactions taken.
+//!
+BOOST_AUTO_TEST_CASE(from_v16_the_miner_measures_a_candidate_for_the_body_without_its_section)
+{
+    mempool.clear();
+
+    const int gate = NextHeight();
+    const grc_test::V15HeightGuard v15(0);
+    const grc_test::ForcedArgGuard v16("blockv16height", ToString(gate));
+    const grc_test::ForcedArgGuard max_size("blockmaxsize", "5000");
+
+    const OwnerKey owner(0x71);
+    const SectionSpend spend = MakeSectionSpend(0, owner, 2 * COIN, gate);
+    const SectionSpend second = MakeSectionSpend(2, owner, 2 * COIN, gate);
+
+    CAmount plain_fee = 0;
+    const CTransaction plain = MakeCandidate(1, 150, 800, plain_fee);
+
+    BOOST_REQUIRE_GT(TxSize(plain), 5000u);
+    BOOST_REQUIRE_GT(TxSize(spend.child), TxSize(plain));
+    BOOST_REQUIRE_LT(TxSize(spend.child) - GetSigSectionSize(spend.child), 200u);
+
+    AddToMempool(spend.parent, spend.parent_fee);
+    AddToMempool(spend.child, spend.child_fee);
+    AddToMempool(second.parent, second.parent_fee);
+    AddToMempool(second.child, second.child_fee);
+    AddToMempool(plain, plain_fee);
+
+    CAmount fees = 0;
+    const std::vector<CTransaction> selected = AssembleBlock(fees);
+
+    // Each spend is larger whole than the body's bound. Both are taken: what the body has taken so far is
+    // counted in base parts too, so the first leaves room for the second.
+    BOOST_CHECK(Contains(selected, spend.parent));
+    BOOST_CHECK(Contains(selected, spend.child));
+    BOOST_CHECK(Contains(selected, second.parent));
+    BOOST_CHECK(Contains(selected, second.child));
+    BOOST_CHECK(!Contains(selected, plain));
+    BOOST_CHECK_EQUAL(fees, spend.parent_fee + spend.child_fee + second.parent_fee + second.child_fee);
+
+    mempool.clear();
+}
+
+//!
+//! From block version 16 the miner takes signature sections up to its bound and no further, and goes on
+//! to the candidates after one that does not fit. Two transactions with a section of the same size are
+//! pooled: at one byte under twice that size only the one that pays more is taken, at twice that size and
+//! with no setting both are, and at nothing neither is. The transactions with no section are taken each
+//! time.
+//!
+BOOST_AUTO_TEST_CASE(from_v16_the_miner_takes_sections_up_to_its_bound)
+{
+    mempool.clear();
+
+    const int gate = NextHeight();
+    const grc_test::V15HeightGuard v15(0);
+    const grc_test::ForcedArgGuard v16("blockv16height", ToString(gate));
+
+    const OwnerKey owner(0x72);
+    const SectionSpend first = MakeSectionSpend(0, owner, 3 * COIN, gate);
+    const SectionSpend second = MakeSectionSpend(1, owner, 2 * COIN, gate);
+
+    CAmount plain_fee = 0;
+    const CTransaction plain = MakeCandidate(2, 1, 700, plain_fee);
+
+    const unsigned int section_size = GetSigSectionSize(first.child);
+
+    BOOST_REQUIRE_GT(section_size, 7856u);
+    BOOST_REQUIRE_EQUAL(GetSigSectionSize(second.child), section_size);
+    BOOST_REQUIRE(Rate(first.child, first.child_fee) > Rate(second.child, second.child_fee));
+    BOOST_REQUIRE(Rate(second.child, second.child_fee) > Rate(plain, plain_fee));
+
+    AddToMempool(first.parent, first.parent_fee);
+    AddToMempool(first.child, first.child_fee);
+    AddToMempool(second.parent, second.parent_fee);
+    AddToMempool(second.child, second.child_fee);
+    AddToMempool(plain, plain_fee);
+
+    const CAmount without_sections = first.parent_fee + second.parent_fee + plain_fee;
+
+    struct Expected {
+        std::optional<std::string> setting;
+        bool first;
+        bool second;
+    };
+
+    const std::vector<Expected> cases = {
+        {ToString(2 * section_size - 1), true, false},
+        {ToString(2 * section_size), true, true},
+        {ToString(section_size), true, false},
+        {ToString(section_size - 1), false, false},
+        {"0", false, false},
+        {std::nullopt, true, true},
+    };
+
+    for (const Expected& expected : cases) {
+        std::optional<grc_test::ForcedArgGuard> setting;
+        if (expected.setting) setting.emplace("blockmaxsigsectionsize", *expected.setting);
+
+        const std::string label = expected.setting ? *expected.setting : "no setting";
+
+        CAmount fees = 0;
+        const std::vector<CTransaction> selected = AssembleBlock(fees);
+
+        BOOST_CHECK_MESSAGE(Contains(selected, first.child) == expected.first, "the first, at " << label);
+        BOOST_CHECK_MESSAGE(Contains(selected, second.child) == expected.second, "the second, at " << label);
+        BOOST_CHECK_MESSAGE(Contains(selected, first.parent) && Contains(selected, second.parent)
+                            && Contains(selected, plain), "a transaction with no section, at " << label);
+        BOOST_CHECK_MESSAGE(fees == without_sections + (expected.first ? first.child_fee : 0)
+                                    + (expected.second ? second.child_fee : 0), "the fees, at " << label);
+    }
+
+    mempool.clear();
+}
+
+//!
+//! The miner judges a candidate's form as CheckBlock() does, by the version of the block it builds. The
+//! pool takes a transaction by the height it would enter at, so after a reorganization to below the
+//! version 16 height it can hold a transaction with a signature section while blocks below version 16
+//! are built. Such a block would be refused with the section in it, so the miner leaves the transaction
+//! out. A version 3 transaction with no section is nothing new there and is taken. In a block of version
+//! 16 it is the other way round for that one: version 3 goes with a section, so it is left out.
+//!
+//! The transaction with a section spends a coin of an ordinary key by an input script, which is all that
+//! is judged below version 16. From version 16 the input connection refuses it, as a section that serves
+//! no input.
+//!
+BOOST_AUTO_TEST_CASE(the_miner_takes_no_transaction_whose_form_the_blocks_version_refuses)
+{
+    mempool.clear();
+
+    const std::vector<COutPoint> coins = SpendablePremineOutputs();
+    BOOST_REQUIRE_GE(coins.size(), 3u);
+
+    const auto version_3 = [&](const size_t index, const CAmount fee, const bool with_section) {
+        CMutableTransaction mtx(CreateSpend(PremineCoinbase(), coins[index].n, fee, 1));
+
+        mtx.nVersion = 3;
+        if (with_section) mtx.sig_section.emplace();
+
+        BOOST_REQUIRE(SignSignature(grc_test::PremineKeystore(), PremineCoinbase(), mtx, 0));
+
+        return CTransaction(mtx);
+    };
+
+    const CTransaction with_section = version_3(0, 3 * COIN, true);
+    const CTransaction no_section = version_3(1, 2 * COIN, false);
+
+    CAmount plain_fee = 0;
+    const CTransaction plain = MakeCandidate(2, 1, 700, plain_fee);
+
+    BOOST_REQUIRE(with_section.sig_section.has_value());
+    BOOST_REQUIRE(!no_section.sig_section.has_value());
+
+    AddToMempool(with_section, 3 * COIN);
+    AddToMempool(no_section, 2 * COIN);
+    AddToMempool(plain, plain_fee);
+
+    {
+        BOOST_REQUIRE(!IsV16Enabled(NextHeight()));
+
+        CAmount fees = 0;
+        const std::vector<CTransaction> selected = AssembleBlock(fees);
+
+        BOOST_CHECK(!Contains(selected, with_section));
+        BOOST_CHECK(Contains(selected, no_section));
+        BOOST_CHECK(Contains(selected, plain));
+        BOOST_CHECK_EQUAL(fees, 2 * COIN + plain_fee);
+    }
+
+    {
+        const grc_test::V15HeightGuard v15(0);
+        const grc_test::ForcedArgGuard v16("blockv16height", ToString(NextHeight()));
+
+        CAmount fees = 0;
+        const std::vector<CTransaction> selected = AssembleBlock(fees);
+
+        BOOST_CHECK(!Contains(selected, with_section));
+        BOOST_CHECK(!Contains(selected, no_section));
+        BOOST_CHECK(Contains(selected, plain));
+        BOOST_CHECK_EQUAL(fees, plain_fee);
+    }
+
+    mempool.clear();
+}
+
+//!
+//! Built equals judged: a block of version 16 that the miner builds with a spend by a signature section
+//! in it is accepted and connected. Both transactions enter the pool the way a peer's would, the block is
+//! staked from the pool, and the chain takes it.
+//!
+BOOST_AUTO_TEST_CASE(from_v16_a_block_the_miner_builds_with_a_signature_section_is_accepted)
+{
+    mempool.clear();
+
+    const int gate = NextHeight();
+    const grc_test::V15HeightGuard v15(0);
+    const grc_test::ForcedArgGuard v16("blockv16height", ToString(gate));
+
+    const uint256 tip_before = WITH_LOCK(cs_main, return hashBestChain);
+
+    const OwnerKey owner(0x73);
+    const SectionSpend spend = MakeSectionSpend(0, owner, 2 * COIN, gate);
+
+    CAmount plain_fee = 0;
+    const CTransaction plain = MakeCandidate(1, 1, 700, plain_fee);
+
+    BOOST_REQUIRE(Rate(spend.child, spend.child_fee) > Rate(plain, plain_fee));
+
+    {
+        const SignalsForThisCase signals;
+        LOCK(cs_main);
+
+        // AcceptToMemoryPool() takes a transaction it may not change by a reference that is not const.
+        CTransaction parent = spend.parent;
+        CTransaction child = spend.child;
+
+        CValidationState state_parent;
+        BOOST_REQUIRE_MESSAGE(AcceptToMemoryPool(mempool, parent, state_parent, nullptr),
+                              "the payment to the two-part address was refused: " + state_parent.GetRejectReason());
+
+        CValidationState state_child;
+        BOOST_REQUIRE_MESSAGE(AcceptToMemoryPool(mempool, child, state_child, nullptr),
+                              "the spend by a signature section was refused: " + state_child.GetRejectReason());
+
+        // A transaction that pays less for each byte follows the spend in the block.
+        CTransaction later = plain;
+        CValidationState state_later;
+        BOOST_REQUIRE_MESSAGE(AcceptToMemoryPool(mempool, later, state_later, nullptr),
+                              "the transaction with no section was refused: " + state_later.GetRejectReason());
+    }
+
+    {
+        const TipRestorer restore_tip;
+
+        CBlock block;
+        std::string err;
+        BOOST_REQUIRE_MESSAGE(CreateAndProcessBlock(block, err), "could not mine: " << err);
+
+        BOOST_CHECK_EQUAL(block.nVersion, 16);
+        BOOST_CHECK_MESSAGE(Contains(block.vtx, spend.parent), "the block left out the payment");
+        BOOST_CHECK_MESSAGE(Contains(block.vtx, spend.child), "the block left out the spend by a signature section");
+        BOOST_CHECK(WITH_LOCK(cs_main, return hashBestChain) == block.GetHash(true));
+        BOOST_CHECK(WITH_LOCK(cs_main, return nBestHeight) == gate);
+
+        // Each transaction's place in the block's record is counted with the whole of those before it, a
+        // section included: the spend and the transaction behind it are read back from their places.
+        const auto place = [&block](const CTransaction& tx) {
+            return std::find_if(block.vtx.begin(), block.vtx.end(),
+                                [&tx](const CTransaction& other) { return other.GetHash() == tx.GetHash(); })
+                   - block.vtx.begin();
+        };
+
+        BOOST_REQUIRE_LT(place(spend.child), place(plain));
+        BOOST_REQUIRE_LT(place(plain), static_cast<std::ptrdiff_t>(block.vtx.size()));
+
+        for (const CTransaction* tx : {&spend.child, &plain}) {
+            CTransaction read;
+            uint256 in_block;
+
+            BOOST_REQUIRE(WITH_LOCK(cs_main, return GetTransaction(tx->GetHash(), read, in_block)));
+            BOOST_CHECK(read.GetHash() == tx->GetHash());
+            BOOST_CHECK(in_block == block.GetHash(true));
+            BOOST_CHECK_EQUAL(read.sig_section.has_value(), tx->sig_section.has_value());
+        }
+    }
+
+    BOOST_CHECK(WITH_LOCK(cs_main, return hashBestChain) == tip_before);
+
+    mempool.clear();
+}
+
+//!
+//! The pool asks the fee for every byte of a transaction, the bytes of its signature section included. A
+//! spend that pays one unit less than the fee for its whole size is refused, though it pays several times
+//! the fee for its base part alone, and one that pays the fee for its whole size is taken.
+//!
+BOOST_AUTO_TEST_CASE(from_v16_the_pool_asks_the_fee_for_a_sections_bytes)
+{
+    mempool.clear();
+
+    const int gate = NextHeight();
+    const grc_test::V15HeightGuard v15(0);
+    const grc_test::ForcedArgGuard v16("blockv16height", ToString(gate));
+
+    const OwnerKey owner(0x74);
+    const SectionSpend probe = MakeSectionSpend(0, owner, 2 * COIN, gate);
+
+    const unsigned int whole = TxSize(probe.child);
+    const unsigned int base = whole - GetSigSectionSize(probe.child);
+    const CAmount for_whole = GetMinFee(probe.child, 1000, GMF_RELAY, whole);
+    const CAmount for_base = GetMinFee(probe.child, 1000, GMF_RELAY, base);
+
+    BOOST_REQUIRE_GT(for_whole, 2 * for_base);
+
+    // The same spend of the same coin, paying the fee given. The amount is written in the same bytes
+    // whatever it is, so the size is the probe's.
+    const auto paying = [&](const CAmount fee) {
+        CMutableTransaction child;
+        child.nTime = probe.parent.nTime;
+        child.vin.resize(1);
+        child.vin[0].prevout = COutPoint(probe.parent.GetHash(), 0);
+        child.vout.resize(1);
+        child.vout[0].nValue = probe.parent.vout[0].nValue - fee;
+        child.vout[0].scriptPubKey = grc_test::PremineScript();
+
+        SignSection(child, {probe.parent.vout[0]}, owner, {0}, gate);
+
+        BOOST_REQUIRE_EQUAL(TxSize(CTransaction(child)), whole);
+
+        return CTransaction(child);
+    };
+
+    const SignalsForThisCase signals;
+    LOCK(cs_main);
+
+    CTransaction parent = probe.parent;
+    CValidationState state_parent;
+
+    BOOST_REQUIRE_MESSAGE(AcceptToMemoryPool(mempool, parent, state_parent, nullptr),
+                          "the payment to the two-part address was refused: " + state_parent.GetRejectReason());
+
+    {
+        CTransaction short_by_one = paying(for_whole - 1);
+        CValidationState state;
+
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, short_by_one, state, nullptr));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "insufficient-fee");
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+    }
+
+    {
+        CTransaction exact = paying(for_whole);
+        CValidationState state;
+
+        BOOST_CHECK_MESSAGE(AcceptToMemoryPool(mempool, exact, state, nullptr), state.GetRejectReason());
+    }
+
+    mempool.clear();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
