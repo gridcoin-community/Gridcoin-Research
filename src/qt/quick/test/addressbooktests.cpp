@@ -448,6 +448,42 @@ void QmlAddressBookTests::listsSplitByType()
     QVERIFY(!sending.data(sending.index(0, 0), Qt::DisplayRole).isValid());
 }
 
+void QmlAddressBookTests::pickerReceivingIsItsOwn()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookTests::pickerReceivingIsItsOwn");
+    BookFixture f([](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "one", true);
+        wallet.fill(Std(2), "two", true);
+        wallet.fill(Std(3), "three", false);
+        wallet.fill(Std(4), "four", false);
+    });
+    AddressListModel& list = *f.adapter.pickerReceiving();
+    QCOMPARE(Addresses(list), (QStringList{Address(1), Address(2)}));
+
+    // Its search and its order change no other list.
+    list.setFilterText(QStringLiteral("two"));
+    QCOMPARE(f.adapter.receiving()->count(), 2);
+    QCOMPARE(f.adapter.sending()->count(), 2);
+    QCOMPARE(f.adapter.picker()->count(), 2);
+    QCOMPARE(Addresses(list), QStringList{Address(2)});
+    list.setFilterText(QString());
+    list.sortBy(0, false);
+    QCOMPARE(Labels(list), (QStringList{QStringLiteral("two"), QStringLiteral("one")}));
+    QCOMPARE(Labels(*f.adapter.receiving()), (QStringList{QStringLiteral("one"), QStringLiteral("two")}));
+    QCOMPARE(Labels(*f.adapter.sending()), (QStringList{QStringLiteral("four"), QStringLiteral("three")}));
+    QCOMPARE(Labels(*f.adapter.picker()), (QStringList{QStringLiteral("four"), QStringLiteral("three")}));
+
+    // And theirs do not change it.
+    for (AddressListModel* other : {f.adapter.receiving(), f.adapter.sending(), f.adapter.picker()}) {
+        other->setFilterText(QStringLiteral("nothing"));
+        other->sortBy(0, true);
+    }
+    QCOMPARE(Labels(list), (QStringList{QStringLiteral("two"), QStringLiteral("one")}));
+
+    f.adapter.detach();
+    QCOMPARE(list.count(), 0);
+}
+
 void QmlAddressBookTests::searchLabelAndAddress()
 {
     qml_test::Watchdog watchdog("QmlAddressBookTests::searchLabelAndAddress");

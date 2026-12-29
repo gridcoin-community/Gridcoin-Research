@@ -13,8 +13,9 @@
 #include <memory>
 #include <string>
 
-//! The receive and favourites pages, the address dialog and the row's menu, bound
-//! to AddressBook over a scripted wallet. It runs no event loop.
+//! The receive and favourites pages, the address dialog, the row's menu and the
+//! address picker with the send page, bound to AddressBook over a scripted
+//! wallet. It runs no event loop.
 class QmlAddressBookQmlTests : public QObject
 {
     Q_OBJECT
@@ -43,6 +44,16 @@ private Q_SLOTS:
     void pageReopensUnfiltered();
     void firstEntryIsSelected();
     void deleteAsksFirst();
+    void pickerFillsTheRow();
+    void pickerSearchIsItsOwn();
+    void pickerSorts();
+    void pickerKeysAfterAChange();
+    void pickerOpensAtTheTop();
+    void pickAfterAPaymentLink_data();
+    void pickAfterAPaymentLink();
+    void savedLabelFollowsThePick();
+    void pickerWhileSending();
+    void pickerShowsTheListItIsGiven();
 
 private:
     // Suite-wide QSettings redirect (see initTestCase) and what it replaced.

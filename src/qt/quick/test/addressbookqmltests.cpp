@@ -10,12 +10,14 @@
 #include "qmltestutil.h"
 
 #include <chainparams.h>
+#include <interfaces/wallet.h>
 #include <qt/quick/addressbookadapter.h>
 #include <qt/quick/addresslistmodel.h>
 #include <qt/quick/clipboard.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/sendadapter.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/test/modelfakes.h>
 #include <util.h>
@@ -42,6 +44,7 @@
 #include <QThreadPool>
 #include <QUrl>
 #include <QVariant>
+#include <QVariantMap>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -51,6 +54,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -247,8 +251,9 @@ std::unique_ptr<qt_test::QmlFakeWallet> Filled(const Fill& fill)
 //! holds, over a front end with its models attached. The page is behind a
 //! Loader, so a test can destroy it and make it again as a tab switch does.
 struct PageFixture {
-    //! `page` is the page's type, "ReceiveView" or "FavoritesView"; `fill`
-    //! prepares the wallet before the address table reads it.
+    //! `page` is the page's type, "ReceiveView", "FavoritesView" or
+    //! "SendView"; `fill` prepares the wallet before the address table reads
+    //! it.
     PageFixture(const char* page, const Fill& fill) : harness(Filled(fill))
     {
         fe.attachModels(harness.bundle());
@@ -1476,4 +1481,635 @@ void QmlAddressBookQmlTests::deleteAsksFirst()
     f.wallet.delAddressBook(Std(3));
     QVERIFY(qml_test::PumpUntil([&] { return model.count() == 0 && !CurrentItem(list); }, qml_test::WAIT_BOUND));
     QVERIFY(!Enabled(remove));
+}
+
+void QmlAddressBookQmlTests::pickerFillsTheRow()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerFillsTheRow");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "Alice", false);
+        wallet.fill(Std(2), "Bob", false);
+        wallet.fill(Std(3), "mine", true);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QVERIFY(f.activate());
+    QVERIFY(f.fe.provider().sendAdapter().addRecipient());
+    QObject* rows = f.item("recipientList");
+    QQuickItem* row0 = Delegate(rows, 0);
+    QQuickItem* row1 = Delegate(rows, 1);
+    QVERIFY(row0);
+    QVERIFY(row1);
+    QObject* recipient0 = Child(row0, "recipientField");
+    QObject* recipient1 = Child(row1, "recipientField");
+    QObject* amount0 = Child(row0, "amountField");
+    QObject* amount1 = Child(row1, "amountField");
+    QVERIFY(recipient0);
+    QVERIFY(recipient1);
+    QVERIFY(amount0);
+    QVERIFY(amount1);
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QObject* ok = Child(picker, "pickerOk");
+    QVERIFY(list);
+    QVERIFY(ok);
+
+    // From the second row, with OK.
+    QVERIFY(Click(Child(row1, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(list->property("count").toInt(), 2);
+    QVERIFY2(!Enabled(ok), "OK can be used with nothing selected");
+    QQuickItem* entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QQuickItem* neighbour = Delegate(list, 1);
+    QVERIFY(neighbour);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+    QVERIFY(entry->property("selected").toBool());
+    QVERIFY(!neighbour->property("selected").toBool());
+    QVERIFY(Visible(picker));
+    QCOMPARE(Text(recipient1), QString());
+    QVERIFY(Click(ok));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient1), Address(1));
+    QCOMPARE(Text(recipient0), QString());
+    QVERIFY2(qml_test::PumpUntil([&] { return HasFocus(amount1); }, qml_test::WAIT_BOUND), "the amount does not have the focus");
+
+    // From the first row, with a double click.
+    QVERIFY(Click(Child(row0, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    entry = Delegate(list, 1);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry, Qt::LeftButton, true));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient0), Address(2));
+    QCOMPARE(Text(recipient1), Address(1));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(amount0); }, qml_test::WAIT_BOUND));
+
+    // With the keyboard alone: type a search, move to the entry, Return.
+    QObject* search = Child(picker, "pickerSearch");
+    QVERIFY(search);
+    QVERIFY(Click(Child(row1, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(search); }, qml_test::WAIT_BOUND));
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(f.window.get());
+    for (const char key : {'b', 'o', 'b'}) QTest::keyClick(window, key);
+    QCOMPARE(Text(search), QStringLiteral("bob"));
+    QCOMPARE(Addresses(*f.adapter.picker()), QStringList{Address(2)});
+    QTest::keyClick(window, Qt::Key_Return);
+    QVERIFY2(Visible(picker), "Return closed the picker with nothing selected");
+    QTest::keyClick(window, Qt::Key_Down);
+    QVERIFY(Enabled(ok));
+    QTest::keyClick(window, Qt::Key_Return);
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient1), Address(2));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(amount1); }, qml_test::WAIT_BOUND));
+
+    // Up moves back, and the keypad's Enter picks too.
+    QVERIFY(Click(Child(row1, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(search); }, qml_test::WAIT_BOUND));
+    for (const Qt::Key key : {Qt::Key_Down, Qt::Key_Down, Qt::Key_Up, Qt::Key_Enter}) QTest::keyClick(window, key);
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient1), Address(1));
+
+    // Escape picks nothing.
+    QVERIFY(Click(Child(row0, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient0), Address(2));
+
+    // Nor does Cancel.
+    QVERIFY(Click(Child(row0, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+    QVERIFY(Click(Child(picker, "pickerCancel")));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient0), Address(2));
+}
+
+void QmlAddressBookQmlTests::pickerSearchIsItsOwn()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerSearchIsItsOwn");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "Alice", false);
+        wallet.fill(Std(2), "Bob", false);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* open = Child(row, "recipientPicker");
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QObject* search = Child(picker, "pickerSearch");
+    QObject* ok = Child(picker, "pickerOk");
+    QVERIFY(list);
+    QVERIFY(search);
+    QVERIFY(ok);
+
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(picker->property("title").toString(), QStringLiteral("Address Book"));
+    QVERIFY2(picker->property("modal").toBool(), "the page behind the picker can be used");
+    QVERIFY2(OpenAfterClickOutside(f, picker), "a click outside closed the picker");
+    QQuickItem* entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+
+    // The favourites page shows this list's count.
+    QVERIFY(search->setProperty("text", QStringLiteral("alice")));
+    QCOMPARE(f.adapter.sending()->count(), 2);
+    QCOMPARE(list->property("count").toInt(), 1);
+    // The selected entry is still listed; the next search hides it, and
+    // nothing takes its place.
+    QVERIFY(Enabled(ok));
+    QVERIFY(search->setProperty("text", QStringLiteral("bob")));
+    QCOMPARE(list->property("count").toInt(), 1);
+    QVERIFY2(!Enabled(ok), "an entry nobody selected can be picked");
+    // Listed again, it is not selected again.
+    QVERIFY(search->setProperty("text", QString()));
+    QCOMPARE(list->property("count").toInt(), 2);
+    QVERIFY(!Enabled(ok));
+    QVERIFY(search->setProperty("text", QStringLiteral("bob")));
+
+    QVERIFY(Click(Child(picker, "pickerCancel")));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(Child(row, "recipientField")), QString());
+
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(Text(search), QString());
+    QCOMPARE(list->property("count").toInt(), 2);
+    QVERIFY(!Enabled(ok));
+
+    // The selected entry is deleted elsewhere: the view moves to its
+    // neighbour, which nobody selected.
+    entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+    f.wallet.delAddressBook(Std(1));
+    QVERIFY(qml_test::PumpUntil(
+        [&] { return Text(Child(Delegate(list, 0), "labelText")) == QStringLiteral("Bob"); }, qml_test::WAIT_BOUND));
+    QVERIFY2(!Enabled(ok), "the neighbour of a deleted entry can be picked");
+
+    // The list outlives the page: a new picker does not start with its search.
+    QVERIFY(search->setProperty("text", QStringLiteral("nothing")));
+    QCOMPARE(f.adapter.picker()->count(), 0);
+    QVERIFY(Click(Child(picker, "pickerCancel")));
+    QVERIFY(f.closed(picker));
+    QVERIFY(f.closePage());
+    QVERIFY(f.openPage());
+    row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    picker = f.item("addressPicker");
+    QVERIFY(Click(Child(row, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(Text(Child(picker, "pickerSearch")), QString());
+    QCOMPARE(f.adapter.picker()->count(), 1);
+}
+
+void QmlAddressBookQmlTests::pickerSorts()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerSorts");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "b-work", false);
+        wallet.fill(Std(2), "c-home", false);
+        wallet.fill(Std(3), "a-work", false);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QVERIFY(f.activate());
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* open = Child(row, "recipientPicker");
+    QObject* recipient = Child(row, "recipientField");
+    QObject* picker = f.item("addressPicker");
+    QQuickItem* list = qobject_cast<QQuickItem*>(Child(picker, "pickerList"));
+    QObject* search = Child(picker, "pickerSearch");
+    QObject* ok = Child(picker, "pickerOk");
+    QVERIFY(list);
+    QVERIFY(search);
+    const AddressListModel& model = *f.adapter.picker();
+    const QStringList addresses{Address(1), Address(2), Address(3)};
+    const QStringList labels{QStringLiteral("a-work"), QStringLiteral("b-work"), QStringLiteral("c-home")};
+
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    const std::vector<QQuickItem*> cells = HeaderCells(list->parentItem());
+    QCOMPARE(cells.size(), std::size_t(2));
+    QCOMPARE(Labels(model), labels);
+    QQuickItem* entry = Delegate(list, model.rowOf(Address(1)));
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+
+    // The selected entry moves, and stays selected.
+    QVERIFY(MouseClick(cells[1]));
+    QVERIFY(qml_test::PumpUntil([&] { return Active(cells[1]); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Addresses(model), Sorted(addresses, Ascending(cells[1])));
+    QVERIFY(model.rowOf(Address(1)) != 1);
+    QCOMPARE(Labels(*f.adapter.sending()), labels);
+    // The view applies a change of its model only when it is laid out.
+    QMetaObject::invokeMethod(list, "forceLayout");
+    qml_test::PumpFor(50ms);
+    QVERIFY2(Enabled(ok), "the sort lost the selection");
+    QVERIFY(Click(ok));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient), Address(1));
+
+    // The next opening starts with the first order, and shows it.
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(Labels(model), labels);
+    QVERIFY(Active(cells[0]));
+    QVERIFY(Ascending(cells[0]));
+
+    // A search that hides the selected entry leaves none selected, so Down
+    // goes to the first one.
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(search); }, qml_test::WAIT_BOUND));
+    entry = Delegate(list, 2);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Enabled(ok));
+    QVERIFY(search->setProperty("text", QStringLiteral("-work")));
+    QCOMPARE(model.count(), 2);
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(f.window.get());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Return);
+    QVERIFY(f.closed(picker));
+    QCOMPARE(Text(recipient), Address(3));
+}
+
+void QmlAddressBookQmlTests::pickerKeysAfterAChange()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerKeysAfterAChange");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "Alice", false);
+        wallet.fill(Std(2), "Bob", false);
+        wallet.fill(Std(3), "Carol", false);
+        wallet.fill(Std(4), "Dave", false);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QVERIFY(f.activate());
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QObject* search = Child(picker, "pickerSearch");
+    QVERIFY(list);
+    QVERIFY(search);
+    const AddressListModel& model = *f.adapter.picker();
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(f.window.get());
+    // The address of the selected row, or empty.
+    const auto selected = [&] {
+        QObject* item = picker->property("selectedRow").value<QObject*>();
+        return item ? item->property("entryAddress").toString() : QString();
+    };
+    // Waits until the list, and the view on it, have the entry in this row.
+    const auto listed = [&](int address, int at, const char* label) {
+        return qml_test::PumpUntil(
+            [&] {
+                return model.rowOf(Address(address)) == at &&
+                       Text(Child(Delegate(list, at), "labelText")) == QLatin1String(label);
+            },
+            qml_test::WAIT_BOUND);
+    };
+
+    QVERIFY(Click(Child(row, "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(search); }, qml_test::WAIT_BOUND));
+    QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(selected(), Address(1));
+
+    // The selected entry gets another label elsewhere, and is the last one
+    // now: Down stays on it.
+    f.wallet.setAddressBook(Std(1), "Zed");
+    QVERIFY(listed(1, 3, "Zed"));
+    QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(selected(), Address(1));
+
+    // The first one again: Up stays on it.
+    f.wallet.setAddressBook(Std(1), "Alice");
+    QVERIFY(listed(1, 0, "Alice"));
+    QTest::keyClick(window, Qt::Key_Up);
+    QCOMPARE(selected(), Address(1));
+
+    // Deleted elsewhere: Down goes to the first entry, as after an opening.
+    f.wallet.delAddressBook(Std(1));
+    QVERIFY(listed(2, 0, "Bob"));
+    QCOMPARE(model.count(), 3);
+    QCOMPARE(selected(), QString());
+    QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(selected(), Address(2));
+
+    // Up selects nothing then, as after an opening.
+    f.wallet.delAddressBook(Std(2));
+    QVERIFY(listed(3, 0, "Carol"));
+    QCOMPARE(model.count(), 2);
+    QTest::keyClick(window, Qt::Key_Up);
+    QCOMPARE(selected(), QString());
+}
+
+void QmlAddressBookQmlTests::pickerOpensAtTheTop()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerOpensAtTheTop");
+    // More entries than the list has room for, labelled in the order of their
+    // addresses' numbers.
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        for (unsigned char i = 1; i <= 60; ++i) wallet.fill(Std(i), QString::number(100 + i).toStdString(), false);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QVERIFY(f.activate());
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* open = Child(row, "recipientPicker");
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QObject* search = Child(picker, "pickerSearch");
+    QVERIFY(list);
+    QVERIFY(search);
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(f.window.get());
+
+    // The keyboard's row stays in sight.
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    QVERIFY(qml_test::PumpUntil([&] { return HasFocus(search); }, qml_test::WAIT_BOUND));
+    for (int i = 0; i < 40; ++i) QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(CurrentAddress(list, *f.adapter.picker()), Address(40));
+    QVERIFY(qml_test::PumpUntil([&] { return CurrentRowInSight(list); }, qml_test::WAIT_BOUND));
+    QVERIFY(list->property("contentY").toDouble() > list->property("originY").toDouble());
+
+    // The next opening shows the first entries, and none is selected.
+    QVERIFY(Click(Child(picker, "pickerCancel")));
+    QVERIFY(f.closed(picker));
+    QVERIFY(Click(open));
+    QVERIFY(f.opened(picker));
+    QMetaObject::invokeMethod(list, "forceLayout");
+    qml_test::PumpFor(50ms);
+    QCOMPARE(list->property("contentY").toDouble(), list->property("originY").toDouble());
+    QCOMPARE(CurrentAddress(list, *f.adapter.picker()), QString());
+}
+
+void QmlAddressBookQmlTests::pickAfterAPaymentLink_data()
+{
+    QTest::addColumn<QString>("saved");
+    QTest::addColumn<QString>("shown");
+    QTest::newRow("entry with a label") << QStringLiteral("Alice") << QStringLiteral("Alice");
+    QTest::newRow("entry without one") << QString() << QStringLiteral("Shop");
+}
+
+void QmlAddressBookQmlTests::pickAfterAPaymentLink()
+{
+    QFETCH(QString, saved);
+    QFETCH(QString, shown);
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickAfterAPaymentLink");
+    QString link; // outlives the adapter that reads it
+    PageFixture f("SendView", [&saved](AddressFakeWallet& wallet) { wallet.fill(Std(1), saved.toStdString(), false); });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QObject* recipients = f.item("recipientList");
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QVERIFY(list);
+    SendAdapter& send = f.fe.provider().sendAdapter();
+    send.setUriSource([&link] { return std::exchange(link, QString()); }, [](const QString&) {});
+
+    QVERIFY(Click(Child(Delegate(recipients, 0), "recipientPicker")));
+    QVERIFY(f.opened(picker));
+    QVERIFY(MouseClick(Delegate(list, 0)));
+
+    // The link fills the empty recipient behind the picker, which stays open
+    // with its selection.
+    link = QStringLiteral("gridcoin:") + Address(3) + QStringLiteral("?amount=7&label=Shop");
+    send.claimPendingUri();
+    QCOMPARE(recipients->property("count").toInt(), 1);
+    QQuickItem* row = Delegate(recipients, 0);
+    QVERIFY(row);
+    QCOMPARE(Text(Child(row, "recipientField")), Address(3));
+    QCOMPARE(Text(Child(row, "labelField")), QStringLiteral("Shop"));
+    const QString amount = Text(Child(row, "amountField"));
+    QCOMPARE(amount, QStringLiteral("7.00"));
+    QVERIFY(Visible(picker));
+
+    // The pick replaces the address, and the label if the entry has one.
+    QVERIFY(Click(Child(picker, "pickerOk")));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(recipients->property("count").toInt(), 1);
+    QCOMPARE(Text(Child(row, "recipientField")), Address(1));
+    QCOMPARE(Text(Child(row, "labelField")), shown);
+    QCOMPARE(Text(Child(row, "amountField")), amount);
+}
+
+void QmlAddressBookQmlTests::savedLabelFollowsThePick()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::savedLabelFollowsThePick");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "Alice", false);
+        wallet.fill(Std(2), "Bob", false);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* label = Child(row, "labelField");
+    QObject* amount = Child(row, "amountField");
+    QVERIFY(label);
+    QVERIFY(amount);
+    QObject* open = Child(row, "recipientPicker");
+    QObject* picker = f.item("addressPicker");
+    QObject* list = Child(picker, "pickerList");
+    QObject* ok = Child(picker, "pickerOk");
+    QVERIFY(list);
+
+    // Alice is the first entry, Bob the second. Each pick replaces the label
+    // of the one before it.
+    const QStringList names{QStringLiteral("Alice"), QStringLiteral("Bob"), QStringLiteral("Alice")};
+    for (const QString& name : names) {
+        QVERIFY(Click(open));
+        QVERIFY(f.opened(picker));
+        QQuickItem* entry = Delegate(list, name == QLatin1String("Alice") ? 0 : 1);
+        QVERIFY(entry);
+        QCOMPARE(Text(Child(entry, "labelText")), name);
+        QVERIFY(MouseClick(entry));
+        QVERIFY(Click(ok));
+        QVERIFY(f.closed(picker));
+        QCOMPARE(Text(label), name);
+    }
+
+    // The label is the address's, not one that was typed: it goes with it.
+    QVERIFY(f.fe.provider().sendAdapter().updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(3)}}));
+    QCOMPARE(Text(label), QString());
+    QVERIFY(f.fe.provider().sendAdapter().updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)}}));
+    QCOMPARE(Text(label), QStringLiteral("Alice"));
+
+    // The wallet gets the label the field shows.
+    QVERIFY(amount->setProperty("text", QStringLiteral("1")));
+    interfaces::SendCoinsResult sent;
+    sent.status = interfaces::SendCoinsStatus::OK;
+    sent.txid_hex = "abcdef0123456789";
+    f.wallet.scriptSend({sent});
+    SendAdapter& send = f.fe.provider().sendAdapter();
+    QSignalSpy send_finished(&send, &SendAdapter::finished);
+    QVERIFY(Click(f.item("sendButton")));
+    QObject* prompt = Child(f.window.get(), "sendConfirmPrompt");
+    QVERIFY(f.opened(prompt));
+    QVERIFY(Click(Child(prompt, "promptYes")));
+    QVERIFY(qml_test::PumpUntil([&] { return send_finished.count() == 1; }, qml_test::WAIT_BOUND));
+    // The wallet is called on the serial lane, so a second call is counted too.
+    QVERIFY(SerialProbe(f.fe.callRunner()));
+    QCOMPARE(send_finished.count(), 1);
+    QCOMPARE(send_finished.at(0).at(1).value<SendAdapter::Outcome>(), SendAdapter::Sent);
+    int sends = 0;
+    for (const qt_test::ScriptedWallet::Call& call : f.wallet.log()) {
+        if (call.method != qt_test::ScriptedWallet::Method::SendCoins) continue;
+        ++sends;
+        QCOMPARE(call.recipients.size(), std::size_t(1));
+        QCOMPARE(call.recipients[0].address, Std(1));
+        QCOMPARE(call.recipients[0].label, std::string("Alice"));
+    }
+    QCOMPARE(sends, 1);
+}
+
+void QmlAddressBookQmlTests::pickerWhileSending()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerWhileSending");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) { wallet.fill(Std(1), "Alice", false); });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    SendAdapter& send = f.fe.provider().sendAdapter();
+    QVERIFY(send.updateRecipient(0, QVariantMap{{QStringLiteral("recipient"), Address(1)},
+                                                {QStringLiteral("amount"), QStringLiteral("1")}}));
+    QQuickItem* row = Delegate(f.item("recipientList"), 0);
+    QVERIFY(row);
+    QObject* open = Child(row, "recipientPicker");
+    QVERIFY(Enabled(open));
+
+    QVERIFY(Click(f.item("sendButton")));
+    QObject* prompt = Child(f.window.get(), "sendConfirmPrompt");
+    QVERIFY(f.opened(prompt));
+    QVERIFY(send.busy());
+    QVERIFY2(!Enabled(open), "a recipient can be picked during a send");
+    QVERIFY(Click(Child(prompt, "promptNo")));
+    QVERIFY(qml_test::PumpUntil([&] { return !send.busy(); }, qml_test::WAIT_BOUND));
+    QVERIFY(Enabled(open));
+}
+
+void QmlAddressBookQmlTests::pickerShowsTheListItIsGiven()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookQmlTests::pickerShowsTheListItIsGiven");
+    PageFixture f("SendView", [](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "<b>mine</b>", true);
+        wallet.fill(Std(2), "zwei", true);
+        wallet.fill(Std(3), "Alice", false);
+        wallet.fill(Std(4), "", true);
+    });
+    QVERIFY2(f.window, qPrintable(f.errors));
+    QVERIFY(f.shown());
+    QQmlComponent component(&f.engine);
+    component.setData("import QtQuick\nimport Gridcoin.App\nimport Gridcoin.Qml\n"
+                      "Item {\n"
+                      "    width: 900\n"
+                      "    height: 700\n"
+                      "    id: holder\n"
+                      "    property int picks: 0\n"
+                      "    property string pickedAddress\n"
+                      "    property string pickedLabel\n"
+                      "    property bool openAtPick: true\n"
+                      "    AddressPicker {\n"
+                      "        id: given\n"
+                      "        objectName: \"given\"\n"
+                      "        list: AddressBook.pickerReceiving\n"
+                      "        onPicked: (address, label) => {\n"
+                      "            holder.picks += 1\n"
+                      "            holder.pickedAddress = address\n"
+                      "            holder.pickedLabel = label\n"
+                      "            holder.openAtPick = given.opened\n"
+                      "        }\n"
+                      "    }\n"
+                      "}\n",
+                      QUrl(QStringLiteral("qrc:/qmltest/pickerwrapper.qml")));
+    std::unique_ptr<QObject> holder(component.create());
+    QVERIFY2(holder, qPrintable(component.errorString()));
+    QQuickItem* holder_item = qobject_cast<QQuickItem*>(holder.get());
+    QVERIFY(holder_item);
+    holder_item->setParentItem(qobject_cast<QQuickWindow*>(f.window.get())->contentItem());
+
+    QObject* picker = Child(holder.get(), "given");
+    QVERIFY(picker);
+    QObject* list = Child(picker, "pickerList");
+    QObject* search = Child(picker, "pickerSearch");
+    QVERIFY(list);
+    QVERIFY(search);
+    // A search that was left in that list goes with the opening.
+    f.adapter.pickerReceiving()->setFilterText(QStringLiteral("zwei"));
+    QCOMPARE(f.adapter.pickerReceiving()->count(), 1);
+    QVERIFY(QMetaObject::invokeMethod(picker, "open"));
+    QVERIFY(f.opened(picker));
+    QCOMPARE(list->property("count").toInt(), 3);
+    const AddressListModel& model = *f.adapter.pickerReceiving();
+    QQuickItem* entry = Delegate(list, model.rowOf(Address(1)));
+    QVERIFY(entry);
+    QObject* label = Child(entry, "labelText");
+    QVERIFY(label);
+    QCOMPARE(Text(label), QStringLiteral("<b>mine</b>"));
+    QCOMPARE(label->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+    QObject* address = Child(entry, "addressText");
+    QVERIFY(address);
+    QCOMPARE(Text(address), Address(1));
+    QCOMPARE(address->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+
+    // The header sorts that list.
+    const QStringList by_label{Address(4), Address(1), Address(2)};
+    QCOMPARE(Addresses(model), by_label);
+    const std::vector<QQuickItem*> cells = HeaderCells(qobject_cast<QQuickItem*>(list)->parentItem());
+    QCOMPARE(cells.size(), std::size_t(2));
+    QVERIFY(MouseClick(cells[1]));
+    QVERIFY(qml_test::PumpUntil([&] { return Active(cells[1]); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Addresses(model), Sorted(by_label, Ascending(cells[1])));
+
+    QVERIFY(search->setProperty("text", QStringLiteral("zwei")));
+    QCOMPARE(f.adapter.pickerReceiving()->count(), 1);
+    QCOMPARE(f.adapter.receiving()->count(), 3);
+    QCOMPARE(f.adapter.sending()->count(), 1);
+    QCOMPARE(f.adapter.picker()->count(), 1);
+
+    // The label it gives is the one saved.
+    QVERIFY(search->setProperty("text", QStringLiteral("mine")));
+    entry = Delegate(list, 0);
+    QVERIFY(entry);
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Click(Child(picker, "pickerOk")));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(holder->property("picks").toInt(), 1);
+    QCOMPARE(holder->property("pickedAddress").toString(), Address(1));
+    QCOMPARE(holder->property("pickedLabel").toString(), QStringLiteral("<b>mine</b>"));
+    // It had closed before it gave them.
+    QVERIFY(!holder->property("openAtPick").toBool());
+
+    // An entry without one shows a text for it, and gives none.
+    QVERIFY(QMetaObject::invokeMethod(picker, "open"));
+    QVERIFY(f.opened(picker));
+    // In the first order again.
+    QCOMPARE(Addresses(model), by_label);
+    entry = Delegate(list, model.rowOf(Address(4)));
+    QVERIFY(entry);
+    QCOMPARE(Text(Child(entry, "labelText")), QStringLiteral("(no label)"));
+    QVERIFY(MouseClick(entry));
+    QVERIFY(Click(Child(picker, "pickerOk")));
+    QVERIFY(f.closed(picker));
+    QCOMPARE(holder->property("pickedAddress").toString(), Address(4));
+    QCOMPARE(holder->property("pickedLabel").toString(), QString());
 }

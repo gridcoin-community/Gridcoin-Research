@@ -297,7 +297,8 @@ every other request, but for the passphrase check, which is `WalletOps`', and a 
 | `marker` | property, constant | As for `Shell`. |
 | `busy` | property, bool | A change runs. A request for another one returns 0 meanwhile. |
 | `receiving`, `sending` | properties, constant, address lists | The receiving and the sending entries. |
-| `picker` | property, constant, address list | The sending entries again, with a search and an order of its own. |
+| `picker` | property, constant, address list | The sending entries again, with a search and an order of its own, for `AddressPicker.qml`. |
+| `pickerReceiving` | property, constant, address list | The receiving entries again, in the same way, for a picker whose `list` is set to it. |
 | `Outcome` | enum | `Done` (the wallet was called: it does not say whether its database took the change), `Unchanged` (nothing differed), `Invalid`, `Duplicate`, `NotMine`, `Cancelled` (the passphrase prompt, or an abandoned new address that needed one), `Busy` (another wallet operation or passphrase prompt is open) or `Failed`. |
 | `requestNewReceiving(label)` | invokable | Draws a new receiving address and books it with the label, also an empty one. It asks for the passphrase, through `WalletOps`, only when the key pool is empty and the wallet needs one to fill it. `Busy` while `WalletOps` is busy. |
 | `requestAddExisting(label, address)` | invokable | Books an address of this wallet that is not in the book. |
@@ -316,7 +317,7 @@ Each request returns an id from 1, or 0 when unattached, when the runner, closed
 `address` and `accessibleText`; the properties `filterText` (a search in the label as the table shows it and in the
 address, without regard to case) and `count` (the entries listed); and the invokables `sortBy(column, ascending)`, with
 column 0 the label and 1 the address, and `rowOf(address)`, -1 when it is not listed. The lists outlive a page, so a page
-resets the search and the order when it is made.
+resets the search and the order when it is made, and `AddressPicker.qml` resets its list's each time it opens.
 
 `WalletBackup` (singleton): saves the wallet file and the configuration file, or the settings file when the core runs as
 another account, as `BitcoinGUI::backupWallet` does. An existing file is never replaced. Lane: serial for the core's
@@ -785,7 +786,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
-  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
+  the unlock dialog (`UnlockDialog.qml`) and the new `AddressMenu.qml`, `AddressPicker.qml`, `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
   `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`), the debug window
