@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
+#include "addressbookqmltests.h"
+#include "addressbooktests.h"
 #include "backuptests.h"
 #include "bridgetests.h"
 #include "callrunnertests.h"
@@ -28,8 +30,10 @@
 #include <logging.h>
 
 #include <QTest>
+#include <QThreadPool>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 
@@ -63,6 +67,12 @@ int main(int argc, char* argv[])
         return 1;
     }
     qml_test::QmlTestApplication app(argc, argv);
+
+    // Qt 6.4.2 may paint a large area on threads of the global pool, and the GUI
+    // thread waits for them; newer versions have another pool for that. With one
+    // CPU the global pool has one thread, and a test may hold it in a call.
+    QThreadPool* pool = QThreadPool::globalInstance();
+    pool->setMaxThreadCount(std::max(pool->maxThreadCount(), 2));
 
     // SendAdapter::setChainHeight reaches Params() through
     // GetMessageContractDisableHeight, and the wiring classes emit
@@ -133,6 +143,12 @@ int main(int argc, char* argv[])
 
     QmlDebugWindowWiringTests test20;
     if (QTest::qExec(&test20) != 0) fInvalid = true;
+
+    QmlAddressBookTests test21;
+    if (QTest::qExec(&test21) != 0) fInvalid = true;
+
+    QmlAddressBookQmlTests test22;
+    if (QTest::qExec(&test22) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
