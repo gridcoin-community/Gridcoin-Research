@@ -144,6 +144,66 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
     return false;
 }
 
+namespace {
+//! Read a count of the multisignature template of a script address: the opcode of a number from 1 to
+//! 16, or a push of the one byte 17 to 20.
+bool ReadKeyIdMultisigCount(const opcodetype opcode, const std::vector<unsigned char>& data, int& count_out)
+{
+    if (opcode >= OP_1 && opcode <= OP_16) {
+        count_out = CScript::DecodeOP_N(opcode);
+
+        return true;
+    }
+
+    if (opcode == 0x01 && data.size() == 1 && data[0] > 16 && data[0] <= MAX_KEY_IDS_PER_MULTISIG) {
+        count_out = data[0];
+
+        return true;
+    }
+
+    return false;
+}
+} // anonymous namespace
+
+bool MatchKeyIdMultisig(const CScript& script, int& required_out, std::vector<uint256>& key_ids_out)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    int required = 0;
+    int count = 0;
+    std::vector<uint256> key_ids;
+
+    if (!script.GetOp(pc, opcode, data) || !ReadKeyIdMultisigCount(opcode, data, required)) {
+        return false;
+    }
+
+    // The identifiers, each a push of 32 bytes by the opcode that pushes 32, up to the count that
+    // follows them.
+    while (script.GetOp(pc, opcode, data) && opcode == uint256::size() && data.size() == uint256::size()) {
+        key_ids.emplace_back(data);
+    }
+
+    // The loop ended on the item after the last identifier: the count of them, which is read as no
+    // more than MAX_KEY_IDS_PER_MULTISIG and so bounds the identifiers.
+    if (!ReadKeyIdMultisigCount(opcode, data, count)) {
+        return false;
+    }
+
+    if (key_ids.empty() || static_cast<size_t>(count) != key_ids.size() || required > count) {
+        return false;
+    }
+
+    if (!script.GetOp(pc, opcode, data) || opcode != OP_CHECKMULTISIG || pc != script.end()) {
+        return false;
+    }
+
+    required_out = required;
+    key_ids_out = std::move(key_ids);
+
+    return true;
+}
+
 int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned char> >& vSolutions)
 {
     switch (t)

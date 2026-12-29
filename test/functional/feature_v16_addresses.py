@@ -12,8 +12,8 @@ The wallet's send to one is refused by the pool and leaves the wallet's coins as
 one, made by hand, decodes with its address and is not standard, so the pool refuses it and no peer sees it.
 
 When the next block is the first of version 16 the wallet pays the addresses, peers relay the payments, the first
-version 16 block holds them, and the address book takes them. Nothing spends such an output yet: that comes with the
-transaction form that carries post-quantum signatures.
+version 16 block holds them, and the address book takes them. Such an output is spent by a version 3 transaction
+with a signature section (feature_v16_transaction_form.py). A spend with none is refused.
 """
 
 from decimal import Decimal
@@ -189,13 +189,15 @@ class V16AddressesTest(V15ChainMixin, GridcoinTestFramework):
                 assert_equal(output["scriptPubKey"]["addresses"], [address])
                 assert_equal(output["value"], Decimal("1"))
 
-        self.log.info("Nothing spends such an output yet: the spend is not standard")
+        self.log.info("A spend of such an output with no signature section is refused")
         output = self.output_with_script(node0.getrawtransaction(sent[TWO_PART], 1), FORMS[0][2])
         spend = node0.createrawtransaction(
             [{"txid": sent[TWO_PART], "vout": output["n"]}], {node0.getnewaddress(): 0.99}
         )
         assert not node0.signrawtransactionwithwallet(spend)["complete"]
-        with node0.assert_debug_log(expected_msgs=["AcceptToMemoryPool : nonstandard transaction input"]):
+        with node0.assert_debug_log(
+            expected_msgs=["signature section refused: bad-txns-new-form-input-no-sigsection"]
+        ):
             assert_raises_rpc_error(-22, "TX rejected", node0.sendrawtransaction, spend)
         assert_equal(node0.getrawmempool(), [])
 

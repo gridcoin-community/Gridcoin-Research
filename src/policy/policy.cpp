@@ -32,10 +32,46 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
     return whichType != TX_NONSTANDARD;
 }
 
+bool AreShownScriptsStandard(const TxSignatureSection& section)
+{
+    for (const TxShownAddress& shown : section.addresses) {
+        const TxShownScriptAddress* const script = shown.Script();
+
+        if (script == nullptr) {
+            continue;
+        }
+
+        int required;
+        std::vector<uint256> key_ids;
+
+        // A multisignature takes no argument: its signers are entries of the section.
+        if (MatchKeyIdMultisig(script->script, required, key_ids)) {
+            if (!script->arguments.empty()) {
+                return false;
+            }
+
+            continue;
+        }
+
+        const int expected = HTLCKeyIdArgsExpected(script->script, script->arguments);
+
+        if (expected < 0 || script->arguments.size() != static_cast<size_t>(expected)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     std::string reason = "";
-    if (tx.nVersion > CTransaction::CURRENT_VERSION)
+
+    // The version relay passes follows the next block, the first that can hold this transaction: no
+    // more than 2 while that block is below version 16, and 3 from it.
+    const int highest_version = IsV16Enabled(nBestHeight + 1) ? TX_SIGSECTION_VERSION : CTransaction::CURRENT_VERSION;
+
+    if (tx.nVersion > highest_version)
         return false;
 
     // Treat non-final transactions as non-standard to prevent a specific type
@@ -67,9 +103,21 @@ bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     // almost as much to process as they cost the sender in fees, because
     // computing signature hashes is O(ninputs*txsize). Limiting transactions
     // to MAX_STANDARD_TX_SIZE mitigates CPU exhaustion attacks.
-    unsigned int sz = GetSerializeSize(tx, SER_NETWORK, CTransaction::CURRENT_VERSION);
+    //
+    // The base part is held to MAX_STANDARD_TX_SIZE. For a transaction with no signature section that is
+    // the whole transaction, as before. A section has its own bound, and relay passes what it shows for a
+    // script address only where that is a known template.
+    unsigned int sz = GetSerializeSize(tx, SER_NETWORK | SER_SKIPSIGSECTION, CTransaction::CURRENT_VERSION);
     if (sz >= MAX_STANDARD_TX_SIZE)
         return false;
+
+    if (tx.sig_section.has_value()) {
+        if (GetSigSectionSize(tx) > MAX_STANDARD_TX_SIGSECTION_SIZE)
+            return false;
+
+        if (!AreShownScriptsStandard(*tx.sig_section))
+            return false;
+    }
 
     for (auto const& txin : tx.vin)
     {
@@ -98,7 +146,7 @@ bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
             return false;
         // An output to an address of a post-quantum form is standard from block version 16, by the rules of
         // the next block, which is the first that can hold this transaction.
-        if ((whichType == TX_TWO_PART_ADDRESS || whichType == TX_SCRIPT_ADDRESS) && !IsV16Enabled(nBestHeight + 1))
+        if (IsPostQuantumOutputType(whichType) && !IsV16Enabled(nBestHeight + 1))
             return false;
         if (whichType == TX_NULL_DATA)
             nDataOut++;
@@ -130,7 +178,7 @@ bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 // expensive-to-check-upon-redemption script like:
 //   DUP CHECKSIG DROP ... repeated 100 times... OP_1
 //
-bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs)
+bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs, const bool v16_rules)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
@@ -145,6 +193,19 @@ bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs)
         const CScript& prevScript = prev.scriptPubKey;
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
+
+        // A coin at an address of a post-quantum form is spent from block version 16 by an input with
+        // an empty script, and the signature section satisfies it. ConnectInputs() judges the section,
+        // and IsStandardTx() what it shows. Below that version a spend of such a coin is not standard,
+        // as before.
+        if (IsPostQuantumOutputType(whichType))
+        {
+            if (!v16_rules || !tx.vin[i].scriptSig.empty())
+                return false;
+
+            continue;
+        }
+
         int nArgsExpected = ScriptSigArgsExpected(whichType, vSolutions);
         if (nArgsExpected < 0)
             return false;

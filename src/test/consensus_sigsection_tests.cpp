@@ -636,6 +636,50 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
     BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << OP_CODESEPARATOR << IdBytes(keys.a.id) << OP_CHECKSIG, {Entry(keys.a, {0})})), "");
 }
 
+// The hash time-locked contract that relay passes for a script address, run by the script engine. The
+// receiver claims with the secret, and the sender takes the coin back once the transaction's lock time
+// has reached the timeout. Each party is named by its key's identifier, and its signature is an entry.
+BOOST_AUTO_TEST_CASE(the_key_identifier_contract_is_claimed_with_the_secret_and_refunded_after_its_time)
+{
+    const Keys& keys = TestKeys();
+    const Bytes secret = Filled(32, 0x70);
+    Bytes hash(32);
+    CSHA256().Write(secret.data(), secret.size()).Finalize(hash.data());
+
+    const int64_t timeout = 600000;
+    const CScript script = CreateHTLCKeyIdScript(hash, keys.a.id, keys.b.id, timeout);
+    const unsigned int flags = SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_MINIMALDATA;
+
+    const auto refusal = [&](std::vector<Bytes> arguments, std::vector<TxSignatureEntry> entries, const uint32_t lock_time,
+                             const unsigned int script_flags) {
+        Spend spend = Spend({ScriptCoin(script)}).Show(ShowScript(script, std::move(arguments))).Sign(std::move(entries));
+        spend.tx.nLockTime = lock_time;
+        spend.tx.vin[0].nSequence = 0;
+
+        return Refusal(spend, GATE, Schemes(), script_flags);
+    };
+
+    BOOST_REQUIRE_EQUAL(HTLCKeyIdArgsExpected(script, {secret, Bytes{1}}), 2);
+    BOOST_REQUIRE_EQUAL(HTLCKeyIdArgsExpected(script, {Bytes{}}), 1);
+
+    // The claim: the secret, the selector of the claim branch, and the receiver's entry. No lock time is asked.
+    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "");
+    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {Entry(keys.b, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Filled(32, 0x71), Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Filled(31, 0x70), Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+
+    // The refund: the selector of the refund branch and the sender's entry, from the timeout on.
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout, flags), "");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout + 1, flags), "");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout - 1, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.a, {0})}, timeout, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {}, timeout, flags), "bad-txns-sigsection-script-input");
+
+    // The time lock is the block's script flag: the script engine reads the lock time only under it.
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout - 1, NO_FLAGS), "");
+}
+
 // The multisignature check is true when the number of identifiers that have an entry listing the
 // input is exactly the number required.
 BOOST_AUTO_TEST_CASE(a_multisignature_takes_exactly_the_number_of_entries_required)

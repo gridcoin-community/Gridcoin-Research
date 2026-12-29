@@ -2615,7 +2615,7 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
         }
 
         // Check for non-standard pay-to-script-hash in inputs. Every network applies the check.
-        if (!AreInputsStandard(tx, mapInputs))
+        if (!AreInputsStandard(tx, mapInputs, IsV16Enabled(nBestHeight + 1)))
             return state.Invalid(error("AcceptToMemoryPool : nonstandard transaction input"),
                                  "bad-txns-nonstandard-inputs");
 
