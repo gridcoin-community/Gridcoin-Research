@@ -1689,8 +1689,10 @@ UniValue consolidatemsunspent(const UniValue& params)
         if (!Solver(CSDest, WhichType, vSolutions))
             throw JSONRPCError(RPC_WALLET_ERROR, "Solver failed to get solutions for CScript() of Gridcoin Address");
 
-        // Get the CScript subscript aka redeemScript from wallet which requires CScriptID supplied by vSolutions[0]
-        if (!pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), CSDestSubscript))
+        // Get the CScript subscript aka redeemScript from wallet which requires CScriptID supplied by vSolutions[0].
+        // Only a script-hash address has one, and only its solution is a script's 20-byte hash.
+        if (WhichType != TX_SCRIPTHASH
+            || !pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), CSDestSubscript))
             throw JSONRPCError(RPC_WALLET_ERROR, "Failed to retrieve redeemScript from wallet.");
 
         // Set the redeemScript size in bytes.

@@ -279,6 +279,20 @@ private:
                 EncodeDestination(scriptId));
         }
 
+        void operator()(const TwoPartAddressHash& hash, const COutput& output) const
+        {
+            // An address claim is signed with an elliptic-curve key.
+            LogPrint(LogFlags::VOTE, "  skipped two-part address: %s",
+                EncodeDestination(hash));
+        }
+
+        void operator()(const ScriptAddressHash& hash, const COutput& output) const
+        {
+            // An address claim is signed with an elliptic-curve key.
+            LogPrint(LogFlags::VOTE, "  skipped script address: %s",
+                EncodeDestination(hash));
+        }
+
     private:
         const CWallet& m_wallet;        //!< Holds the keys for the address claims.
         OutputAddressMap& m_by_address; //!< Outputs grouped by address.

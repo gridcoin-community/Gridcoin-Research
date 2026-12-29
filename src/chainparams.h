@@ -90,6 +90,8 @@ public:
     /** Return the network string */
     std::string NetworkIDString() const { return strNetworkID; }
     const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
+    //! The prefix of this chain's Bech32m address strings (the addresses of the two post-quantum forms).
+    const std::string& Bech32HRP() const { return bech32_hrp; }
     const CCheckpointData& Checkpoints() const { return checkpointData; }
     //! EXPERIMENTAL. The signature schemes of this chain and the heights their
     //! rules take effect at, as the chain's own parameters give them: the
@@ -110,6 +112,7 @@ protected:
     int nDefaultPort;
     uint64_t m_assumed_blockchain_size;
     std::vector<unsigned char> base58Prefixes[MAX_BASE58_TYPES];
+    std::string bech32_hrp;
     std::string strNetworkID;
     // CBlock genesis;
     bool m_is_test_chain;

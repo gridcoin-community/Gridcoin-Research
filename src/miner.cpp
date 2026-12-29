@@ -1233,6 +1233,15 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
                 continue;
             }
 
+            // Before block version 16 a coinstake with an output to an address of a post-quantum form is refused,
+            // and the stake with it.
+            if (blocknew.nVersion < 16 && IsPostQuantumDestination(address))
+            {
+                LogPrintf("WARN: SplitCoinStakeOutput: ignoring sidestake to %s until block version 16.",
+                          EncodeDestination(address));
+                continue;
+            }
+
             // Do not process a distribution that would result in an output less than 1 CENT. This will flow back into
             // the coinstake below. Prevents dust build-up. For mandatory sidestakes, dust elimination is handled by
             // the shared spec (ComputeEligibleMandatorySidestakes) above — this check applies to voluntary sidestakes

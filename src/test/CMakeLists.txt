@@ -228,6 +228,7 @@ add_executable(test_gridcoin
     sdnotify_tests.cpp
     scheduler_tests.cpp
     script_p2sh_tests.cpp
+    script_standard_tests.cpp
     gridcoin/connectinputs_tests.cpp
     rpc_allowlist_tests.cpp
     rpc_bind_policy_tests.cpp

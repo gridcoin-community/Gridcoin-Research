@@ -2,6 +2,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
+#include "chain.h"
 #include "key.h"
 #include "key_io.h"
 #include "primitives/transaction.h"
@@ -51,6 +52,35 @@ bool ReloadEntry(const CTxDestination& dest, CAddressBookData& out)
     out = mi->second;
     return true;
 }
+
+//! The shared wallet's entry for an address as it is in memory, or a default one when it has none.
+CAddressBookData BookedEntry(const CTxDestination& dest)
+{
+    LOCK(pwalletMain->cs_wallet);
+    const auto it = pwalletMain->mapAddressBook.find(dest);
+    return it == pwalletMain->mapAddressBook.end() ? CAddressBookData() : it->second;
+}
+
+//! The arguments of a command, as the server hands them over.
+UniValue ArgArray(const std::vector<std::string>& args)
+{
+    UniValue v(UniValue::VARR);
+    for (const std::string& a : args) {
+        v.push_back(a);
+    }
+    return v;
+}
+
+//! The two post-quantum address forms, with made-up hashes.
+std::vector<CTxDestination> PostQuantumDestinations()
+{
+    return {
+        TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51))),
+        ScriptAddressHash(uint256(std::vector<unsigned char>(32, 0x52))),
+    };
+}
+
+constexpr int V16_TEST_HEIGHT = 4'300'000;
 } // namespace
 
 // Suite-level guard: loading a wallet through CWalletDB can force -rescan,
@@ -86,6 +116,168 @@ BOOST_AUTO_TEST_CASE(name_and_purpose_roundtrip)
     BOOST_REQUIRE(ReloadEntry(dest, reloaded));
     BOOST_CHECK_EQUAL(reloaded.name, "alice");
     BOOST_CHECK_EQUAL(reloaded.purpose, "receive");
+}
+
+// The address book takes an address of a post-quantum form from block version 16: when the next block is of that
+// version, and not before. A release that does not know the form reads such a record as an entry with no address,
+// which it shows as an empty row and cannot remove, so below the gate nothing is booked: no entry, no record, no
+// notification, and the two commands that take the address from a person say why. A key-hash address is booked as
+// ever.
+BOOST_AUTO_TEST_CASE(a_post_quantum_address_is_booked_from_v16_and_not_before)
+{
+    grc_test::StateGuard state_guard; // the tip's height and its copy
+
+    // The connection ends with the case, also when a failed requirement leaves it early.
+    int notifications = 0;
+    const boost::signals2::scoped_connection conn = pwalletMain->NotifyAddressBookChanged.connect(
+        [&](CWallet*, const CTxDestination&, const std::string&, bool, const std::string&, ChangeType) {
+            ++notifications;
+        });
+
+    const auto check_not_booked = [&](const CTxDestination& dest, const int tip) {
+        g_tip_height.store(tip);
+        notifications = 0;
+
+        BOOST_CHECK_MESSAGE(!CWallet::CanBookAddress(dest), "tip " << tip);
+        BOOST_CHECK_MESSAGE(!pwalletMain->SetAddressBookName(dest, "carol"), "tip " << tip);
+        BOOST_CHECK_MESSAGE(!pwalletMain->SetAddressBookPurpose(dest, "send"), "tip " << tip);
+
+        for (const auto& command : {&setlabel, &setaccount}) {
+            try {
+                (*command)(ArgArray({EncodeDestination(dest), "carol"}));
+                BOOST_ERROR("the command booked the address with tip " << tip);
+            } catch (const UniValue& error) {
+                BOOST_CHECK_EQUAL(error["code"].get_int(), static_cast<int>(RPC_WALLET_ERROR));
+                BOOST_CHECK_EQUAL(error["message"].get_str(),
+                                  "An address of this form can be booked once this node's chain reaches block version 16");
+            }
+        }
+
+        BOOST_CHECK_EQUAL(notifications, 0);
+        BOOST_CHECK(WITH_LOCK(pwalletMain->cs_wallet, return pwalletMain->mapAddressBook.count(dest)) == 0);
+
+        CAddressBookData reloaded;
+        BOOST_CHECK_MESSAGE(!ReloadEntry(dest, reloaded), "tip " << tip);
+    };
+
+    // No height is set for version 16: no tip is at the gate.
+    for (const CTxDestination& dest : PostQuantumDestinations()) {
+        for (const int tip : {-1, 0, V16_TEST_HEIGHT - 1, V16_TEST_HEIGHT, 2'000'000'000}) {
+            check_not_booked(dest, tip);
+        }
+    }
+
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    for (const CTxDestination& dest : PostQuantumDestinations()) {
+        // The next block is the last below the gate.
+        for (const int tip : {-1, 0, V16_TEST_HEIGHT - 2}) {
+            check_not_booked(dest, tip);
+        }
+
+        // A key-hash address is booked there as ever.
+        const CTxDestination key_hash = NewDestination();
+        BOOST_CHECK(CWallet::CanBookAddress(key_hash));
+        BOOST_CHECK(pwalletMain->SetAddressBookName(key_hash, "dave"));
+        BOOST_CHECK(pwalletMain->DelAddressBookName(key_hash));
+
+        // The next block is the first of version 16.
+        g_tip_height.store(V16_TEST_HEIGHT - 1);
+        notifications = 0;
+
+        BOOST_CHECK(CWallet::CanBookAddress(dest));
+        BOOST_CHECK(pwalletMain->SetAddressBookName(dest, "carol"));
+        BOOST_CHECK(pwalletMain->SetAddressBookPurpose(dest, "send"));
+        BOOST_CHECK_EQUAL(notifications, 2);
+
+        // A failed check here goes on to the removal below, so that nothing is left in the shared wallet.
+        CAddressBookData reloaded;
+        BOOST_CHECK(ReloadEntry(dest, reloaded));
+        BOOST_CHECK_EQUAL(reloaded.name, "carol");
+        BOOST_CHECK_EQUAL(reloaded.purpose, "send");
+
+        BOOST_CHECK_NO_THROW(setlabel(ArgArray({EncodeDestination(dest), "erin"})));
+        BOOST_CHECK(ReloadEntry(dest, reloaded));
+        BOOST_CHECK_EQUAL(reloaded.name, "erin");
+
+        BOOST_CHECK(pwalletMain->DelAddressBookName(dest));
+    }
+}
+
+// A wallet file that holds an entry of a post-quantum form is read whatever the tip is, as when a node syncs
+// anew after the chain has passed the gate: the entry loads under the address it was written for. A record loads
+// under one key, so it does not load as an entry with no address. Below the gate the entry is not written again,
+// and it can be removed.
+BOOST_AUTO_TEST_CASE(a_post_quantum_entry_is_read_back_whatever_the_tip_is)
+{
+    grc_test::StateGuard state_guard; // the tip's height and its copy
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    // A failed check goes on to the removal at the end, so that nothing is left in the shared wallet.
+    for (const CTxDestination& dest : PostQuantumDestinations()) {
+        // Booked when the next block is version 16.
+        g_tip_height.store(V16_TEST_HEIGHT - 1);
+        BOOST_CHECK(pwalletMain->SetAddressBookName(dest, "carol"));
+        BOOST_CHECK(pwalletMain->SetAddressBookPurpose(dest, "send"));
+
+        for (const int tip : {-1, 0, V16_TEST_HEIGHT - 2, V16_TEST_HEIGHT - 1}) {
+            g_tip_height.store(tip);
+
+            CAddressBookData reloaded;
+            BOOST_CHECK_MESSAGE(ReloadEntry(dest, reloaded), "tip " << tip);
+            BOOST_CHECK_EQUAL(reloaded.name, "carol");
+            BOOST_CHECK_EQUAL(reloaded.purpose, "send");
+        }
+
+        // Below the gate the entry keeps its label and its purpose, and neither is written again.
+        g_tip_height.store(V16_TEST_HEIGHT - 2);
+        BOOST_CHECK(!pwalletMain->SetAddressBookName(dest, "mallory"));
+        BOOST_CHECK(!pwalletMain->SetAddressBookPurpose(dest, "receive"));
+
+        CAddressBookData kept;
+        BOOST_CHECK(ReloadEntry(dest, kept));
+        BOOST_CHECK_EQUAL(kept.name, "carol");
+        BOOST_CHECK_EQUAL(kept.purpose, "send");
+        BOOST_CHECK_EQUAL(BookedEntry(dest).name, "carol");
+        BOOST_CHECK_EQUAL(BookedEntry(dest).purpose, "send");
+
+        // It can be removed there.
+        BOOST_CHECK(pwalletMain->DelAddressBookName(dest));
+
+        CAddressBookData removed;
+        BOOST_CHECK(!ReloadEntry(dest, removed));
+    }
+}
+
+// migratelabels leaves an entry that the address book does not take now for a later run, and does not count it.
+// Such an entry is in the book of a node whose tip is below the gate while the chain is past it.
+BOOST_AUTO_TEST_CASE(migratelabels_leaves_a_post_quantum_entry_below_the_gate)
+{
+    grc_test::StateGuard state_guard; // the tip's height and its copy
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    // Every other entry of the shared wallet is given its purpose first, so that the counts below are this case's.
+    g_tip_height.store(V16_TEST_HEIGHT - 1);
+    migratelabels(UniValue(UniValue::VARR));
+
+    const CTxDestination dest = PostQuantumDestinations().front();
+
+    // Booked at the gate with a name alone, as the graphical wallet and a send book one: its purpose is "unknown".
+    BOOST_CHECK(pwalletMain->SetAddressBookName(dest, "carol"));
+    BOOST_CHECK_EQUAL(BookedEntry(dest).name, "carol");
+    BOOST_CHECK_EQUAL(BookedEntry(dest).purpose, "unknown");
+
+    // The next block is the last below the gate.
+    g_tip_height.store(V16_TEST_HEIGHT - 2);
+    BOOST_CHECK_EQUAL(migratelabels(UniValue(UniValue::VARR))["updated"].get_int(), 0);
+    BOOST_CHECK_EQUAL(BookedEntry(dest).purpose, "unknown");
+
+    // The next block is the first of version 16.
+    g_tip_height.store(V16_TEST_HEIGHT - 1);
+    BOOST_CHECK_EQUAL(migratelabels(UniValue(UniValue::VARR))["updated"].get_int(), 1);
+    BOOST_CHECK_EQUAL(BookedEntry(dest).purpose, "send");
+
+    BOOST_CHECK(pwalletMain->DelAddressBookName(dest));
 }
 
 // Backward compat: a wallet that has only a legacy "name" record (no "purpose") loads with
@@ -165,15 +357,6 @@ BOOST_AUTO_TEST_CASE(notify_carries_purpose)
 // ----- Phase B: label RPC surface -----
 
 namespace {
-UniValue ArgArray(const std::vector<std::string>& args)
-{
-    UniValue v(UniValue::VARR);
-    for (const std::string& a : args) {
-        v.push_back(a);
-    }
-    return v;
-}
-
 bool LabelsContain(const UniValue& arr, const std::string& want)
 {
     for (size_t i = 0; i < arr.size(); ++i) {

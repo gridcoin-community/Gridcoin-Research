@@ -748,6 +748,24 @@ public:
     bool BlockValidate(const ContractContext& ctx, int& DoS) const override EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //!
+    //! \brief Determine whether a sidestake entry in a block at a height can name a destination: an address of a
+    //! post-quantum form from block version 16, and any other at every height. This is the one statement of the
+    //! rule, for the command that builds a sidestake contract, for the memory pool and for a block.
+    //!
+    //! \param destination The destination the entry names.
+    //! \param height      The height of the block.
+    //!
+    static bool DestinationFitsHeight(const CTxDestination& destination, const int height);
+
+    //!
+    //! \brief Determine whether a sidestake contract names a destination that a block at a height can hold.
+    //!
+    //! \param contract The contract to check. A contract that is not a version 3+ sidestake contract passes.
+    //! \param height   The height of the block.
+    //!
+    static bool DestinationFitsHeight(const Contract& contract, const int height);
+
+    //!
     //! \brief Add a sidestake entry to the registry from contract data. For the sidestake registry
     //! both Add and Delete actually call a common helper function AddDelete, because the action
     //! is actually symmetric to both.

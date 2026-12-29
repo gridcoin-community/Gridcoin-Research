@@ -354,6 +354,9 @@ BASE_SCRIPTS = [
     # feature_v16_gate.py: a block's version below the v16 gate and from it; a node with no v16 height refuses the
     # first block at the gate; a v16 height below the v15 height is refused at startup.
     'feature_v16_gate.py',
+    # feature_v16_addresses.py: the two address forms of block version 16; the node reads the strings at any height,
+    # and books one, and pays, relays and mines an output to one, only when the next block is version 16.
+    'feature_v16_addresses.py',
     # feature_reorg_conflicted.py: a wallet transaction conflicted by a block
     # stops being conflicted when that block is disconnected, provided whatever
     # took its outpoint went with the block; also the refused, descendant and

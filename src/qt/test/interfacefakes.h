@@ -737,6 +737,12 @@ public:
     //! The thread the last passphrase call ran on, written before m_waiting.
     std::atomic<std::thread::id> m_call_thread{};
 
+    //! A small address book, by address. An address in m_refused_addresses is not booked, as the wallet does
+    //! with an address it does not take yet. m_deleted_addresses lists the removals asked for, in order.
+    std::map<std::string, std::string> m_address_book;
+    std::set<std::string> m_refused_addresses;
+    std::vector<std::string> m_deleted_addresses;
+
     //! What getUnbookedReceiveAddresses() answers. Set before the call.
     std::vector<std::string> m_unbooked;
     std::atomic<int> m_unbooked_calls{0};
@@ -840,10 +846,23 @@ public:
         return interfaces::MessageVerifyStatus::RecoverFailed;
     }
     std::vector<interfaces::WalletAddress> getAddresses() override { return {}; }
-    bool getAddressLabel(const std::string& /*address*/, std::string& /*label_out*/) override { return false; }
+    bool getAddressLabel(const std::string& address, std::string& label_out) override
+    {
+        const auto it = m_address_book.find(address);
+        if (it == m_address_book.end()) return false;
+        label_out = it->second;
+        return true;
+    }
     bool isMine(const std::string& /*address*/) override { return false; }
-    void setAddressBook(const std::string& /*address*/, const std::string& /*label*/) override {}
-    bool delAddressBook(const std::string& /*address*/) override { return false; }
+    void setAddressBook(const std::string& address, const std::string& label) override
+    {
+        if (m_refused_addresses.count(address) == 0) m_address_book[address] = label;
+    }
+    bool delAddressBook(const std::string& address) override
+    {
+        m_deleted_addresses.push_back(address);
+        return m_address_book.erase(address) > 0;
+    }
     bool getNewReceiveAddress(std::string& /*address_out*/) override { return false; }
     bool getNewReceiveAddressWithLabel(const std::string& /*label*/, std::string& /*address_out*/) override
     {

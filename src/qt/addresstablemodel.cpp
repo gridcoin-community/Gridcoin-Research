@@ -269,9 +269,23 @@ bool AddressTableModel::setData(const QModelIndex &index, const QVariant &value,
             // Double-check that we're not overwriting a receiving address
             else if(rec->type == AddressTableEntry::Sending)
             {
-                // Remove old entry, add new entry with new address
-                walletModel->wallet().delAddressBook(rec->address.toStdString());
-                walletModel->wallet().setAddressBook(value.toString().toStdString(), rec->label.toStdString());
+                // Add the new entry first, and remove the old one only when the wallet holds the new one. The
+                // wallet may refuse to book an address, and setAddressBook() does not say so: removing first
+                // would lose the entry and its label.
+                const std::string old_address = rec->address.toStdString();
+                const std::string new_address = value.toString().toStdString();
+                const std::string label = rec->label.toStdString();
+
+                walletModel->wallet().setAddressBook(new_address, label);
+
+                std::string booked_label;
+                if (!walletModel->wallet().getAddressLabel(new_address, booked_label))
+                {
+                    editStatus = INVALID_ADDRESS;
+                    return false;
+                }
+
+                walletModel->wallet().delAddressBook(old_address);
             }
             break;
         }
@@ -407,8 +421,17 @@ QString AddressTableModel::addRow(const QString &type, const QString &label, con
         return QString();
     }
 
-    // Add entry
+    // Add entry. The wallet may refuse to book an address, and setAddressBook() does not say so: the entry is
+    // added only when the wallet holds it afterwards.
     walletModel->wallet().setAddressBook(strAddress, strLabel);
+
+    std::string booked_label;
+    if (!walletModel->wallet().getAddressLabel(strAddress, booked_label))
+    {
+        editStatus = INVALID_ADDRESS;
+        return QString();
+    }
+
     return QString::fromStdString(strAddress);
 }
 

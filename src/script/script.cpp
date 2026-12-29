@@ -13,6 +13,41 @@ using namespace std;
 
 CScriptID::CScriptID(const CScript& in) : BaseHash(Hash160(in)) {}
 
+namespace {
+//! Each address hash is a tagged hash under a tag string of its own, over the network's name first.
+const char TWO_PART_ADDRESS_TAG[] = "Gridcoin/address/two-part";
+const char SCRIPT_ADDRESS_TAG[] = "Gridcoin/address/script";
+
+uint256 HashTwoPartAddress(const sigscheme::NetworkName& network, const uint256& owner_key_id, const uint256& staker_part)
+{
+    CHashWriter writer = TaggedHash(TWO_PART_ADDRESS_TAG);
+    writer.write(MakeByteSpan(network));
+    writer.write(MakeByteSpan(owner_key_id));
+    writer.write(MakeByteSpan(staker_part));
+
+    return writer.GetSHA256();
+}
+
+uint256 HashScriptAddress(const sigscheme::NetworkName& network, const CScript& script)
+{
+    CHashWriter writer = TaggedHash(SCRIPT_ADDRESS_TAG);
+    writer.write(MakeByteSpan(network));
+    writer.write(MakeByteSpan(script));
+
+    return writer.GetSHA256();
+}
+} // anonymous namespace
+
+TwoPartAddressHash::TwoPartAddressHash(const sigscheme::NetworkName& network,
+                                       const uint256& owner_key_id,
+                                       const uint256& staker_part)
+    : BaseHash(HashTwoPartAddress(network, owner_key_id, staker_part))
+{}
+
+ScriptAddressHash::ScriptAddressHash(const sigscheme::NetworkName& network, const CScript& script)
+    : BaseHash(HashScriptAddress(network, script))
+{}
+
 const char* GetTxnOutputType(txnouttype t)
 {
     switch (t)
@@ -23,6 +58,8 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_SCRIPTHASH: return "scripthash";
     case TX_MULTISIG: return "multisig";
     case TX_NULL_DATA: return "nulldata";
+    case TX_TWO_PART_ADDRESS: return "twopartaddress";
+    case TX_SCRIPT_ADDRESS: return "scriptaddress";
     }
     return nullptr;
 }
@@ -283,6 +320,18 @@ public:
         *script << OP_HASH160 << scriptID << OP_EQUAL;
         return true;
     }
+
+    bool operator()(const TwoPartAddressHash &hash) const {
+        script->clear();
+        *script << OP_1 << hash;
+        return true;
+    }
+
+    bool operator()(const ScriptAddressHash &hash) const {
+        script->clear();
+        *script << OP_2 << hash;
+        return true;
+    }
 };
 
 void CScript::SetDestination(const CTxDestination& dest)
@@ -302,4 +351,8 @@ void CScript::SetMultisig(int nRequired, const std::vector<CPubKey>& keys)
 
 bool IsValidDestination(const CTxDestination& dest) {
     return dest.index() != 0;
+}
+
+bool IsPostQuantumDestination(const CTxDestination& dest) {
+    return std::holds_alternative<TwoPartAddressHash>(dest) || std::holds_alternative<ScriptAddressHash>(dest);
 }

@@ -75,6 +75,95 @@ CTransaction MakeTestCoinstake(
 BOOST_AUTO_TEST_SUITE(block_rewards_tests)
 
 // =============================================================================
+// Outputs to addresses of the post-quantum forms
+// =============================================================================
+
+// Before block version 16 a coinstake output of a post-quantum shape has no destination, as it has none to a node
+// that does not know the shape, so the coinstake is refused. From version 16 such an output after the coinstake's
+// own is a sidestake like any other.
+BOOST_AUTO_TEST_CASE(validate_post_quantum_output_is_a_destination_from_v16)
+{
+    const CTxDestination coinstake_dest = MakeTestDest(1);
+    const CAmount total_owed = 100 * COIN;
+    const std::vector<GRC::SideStake_ptr> no_mandatory;
+
+    const std::vector<CTxDestination> new_forms = {
+        TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51))),
+        ScriptAddressHash(uint256(std::vector<unsigned char>(32, 0x52))),
+    };
+
+    for (const CTxDestination& dest : new_forms) {
+        const CTransaction coinstake = MakeTestCoinstake(coinstake_dest, 90 * COIN, {{dest, 5 * COIN}});
+
+        for (const int version : {13, 15}) {
+            const GRC::BlockRewardRules rules(nullptr, version, 0);
+            std::string error;
+
+            BOOST_CHECK(!rules.ValidateMandatorySidestakeOutputs(
+                coinstake, coinstake_dest, total_owed, 3, error, no_mandatory));
+            BOOST_CHECK_EQUAL(error, "Coinstake vout[2] has invalid destination");
+        }
+
+        const GRC::BlockRewardRules rules(nullptr, 16, 0);
+        std::string error;
+
+        BOOST_CHECK_MESSAGE(
+            rules.ValidateMandatorySidestakeOutputs(coinstake, coinstake_dest, total_owed, 3, error, no_mandatory),
+            "Expected pass but got: " + error);
+    }
+
+    // What a node that does not know the two shapes makes of them is what every node makes of a script that no
+    // version knows: here OP_3 and 32 bytes, which is refused on both sides of the gate.
+    CMutableTransaction unknown_shape(MakeTestCoinstake(coinstake_dest, 90 * COIN, {}));
+    unknown_shape.vout.emplace_back(5 * COIN, CScript() << OP_3 << std::vector<unsigned char>(32, 0x53));
+
+    // An output to an elliptic-curve address passes on both sides.
+    const CTransaction elliptic_curve = MakeTestCoinstake(coinstake_dest, 90 * COIN, {{MakeTestDest(2), 5 * COIN}});
+
+    for (const int version : {15, 16}) {
+        const GRC::BlockRewardRules rules(nullptr, version, 0);
+        std::string error;
+
+        BOOST_CHECK(!rules.ValidateMandatorySidestakeOutputs(
+            CTransaction(unknown_shape), coinstake_dest, total_owed, 3, error, no_mandatory));
+        BOOST_CHECK_EQUAL(error, "Coinstake vout[2] has invalid destination");
+
+        error.clear();
+        BOOST_CHECK_MESSAGE(
+            rules.ValidateMandatorySidestakeOutputs(elliptic_curve, coinstake_dest, total_owed, 3, error, no_mandatory),
+            "Expected pass but got: " + error);
+    }
+}
+
+// From version 16 a mandatory sidestake to an address of a post-quantum form is matched by its output as any
+// other is, and is missed where the output is absent.
+BOOST_AUTO_TEST_CASE(validate_mandatory_sidestake_to_post_quantum_address_at_v16)
+{
+    const GRC::BlockRewardRules rules(nullptr, 16, 0);
+
+    const CTxDestination coinstake_dest = MakeTestDest(1);
+    const CTxDestination ss_dest = TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51)));
+    const GRC::Allocation mandatory_alloc(0.10);
+    const CAmount total_owed = 100 * COIN;
+    const CAmount mandatory_required = (mandatory_alloc * total_owed).ToCAmount();
+
+    const std::vector<GRC::SideStake_ptr> active = {MakeTestMandatorySideStake(ss_dest, mandatory_alloc)};
+
+    const CTransaction paid = MakeTestCoinstake(coinstake_dest, 90 * COIN, {{ss_dest, mandatory_required}});
+    std::string error;
+    BOOST_CHECK_MESSAGE(
+        rules.ValidateMandatorySidestakeOutputs(paid, coinstake_dest, total_owed, 3, error, active),
+        "Expected pass but got: " + error);
+
+    // The same amount to the script address of the same 32 bytes is another destination.
+    const CTxDestination other_kind = ScriptAddressHash(uint256(std::vector<unsigned char>(32, 0x51)));
+    const CTransaction unpaid = MakeTestCoinstake(coinstake_dest, 90 * COIN, {{other_kind, mandatory_required}});
+    error.clear();
+    BOOST_CHECK(!rules.ValidateMandatorySidestakeOutputs(unpaid, coinstake_dest, total_owed, 3, error, active));
+    BOOST_CHECK(!error.empty());
+}
+
+// =============================================================================
 // ComputeEligibleMandatorySidestakes — golden spec tests
 // =============================================================================
 

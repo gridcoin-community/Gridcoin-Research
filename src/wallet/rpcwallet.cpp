@@ -630,6 +630,8 @@ UniValue setaccount(const UniValue& params)
     CTxDestination address = DecodeDestination(params[0].get_str());
     if (!IsValidDestination(address))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Gridcoin address");
+    if (!CWallet::CanBookAddress(address))
+        throw JSONRPCError(RPC_WALLET_ERROR, "An address of this form can be booked once this node's chain reaches block version 16");
 
     string strAccount;
     if (params.size() > 1)
@@ -744,6 +746,8 @@ UniValue setlabel(const UniValue& params)
     CTxDestination dest = DecodeDestination(params[0].get_str());
     if (!IsValidDestination(dest))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Gridcoin address");
+    if (!CWallet::CanBookAddress(dest))
+        throw JSONRPCError(RPC_WALLET_ERROR, "An address of this form can be booked once this node's chain reaches block version 16");
 
     string strLabel = LabelFromValue(params[1]);
 
@@ -900,10 +904,12 @@ UniValue migratelabels(const UniValue& params)
     // and avoids redundant work.
     vector<CTxDestination> vUpdate;
     int nExamined = 0;
+    // An entry the address book does not take now (CWallet::CanBookAddress()) is left for a later run, and is
+    // not counted as updated.
     for (auto const& entry : pwalletMain->mapAddressBook)
     {
         ++nExamined;
-        if (entry.second.purpose == "unknown")
+        if (entry.second.purpose == "unknown" && CWallet::CanBookAddress(entry.first))
             vUpdate.push_back(entry.first);
     }
 
@@ -4390,6 +4396,10 @@ public:
             obj.pushKV("sigsrequired", nRequired);
         return obj;
     }
+
+    // The wallet holds no key of a post-quantum algorithm yet, so it has no detail to give.
+    UniValue operator()(const TwoPartAddressHash &hash) const { return UniValue(UniValue::VOBJ); }
+    UniValue operator()(const ScriptAddressHash &hash) const { return UniValue(UniValue::VOBJ); }
 };
 
 static const RPCHelpMan validateaddress_help{

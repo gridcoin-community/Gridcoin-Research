@@ -1002,6 +1002,17 @@ bool SideStakeRegistry::ValidateAtHeight(const Contract& contract, const int hei
         return false;
     }
 
+    // An entry can name an address of a post-quantum form from version 16. Before it such an entry is refused, as a
+    // node that does not know the form refuses it: that node finds no destination where the form's place is named
+    // (and reads what follows from the wrong offset, since it does not step over the 32 bytes). The memory pool
+    // asks DestinationFitsHeight() itself before it comes here, and gives that refusal no score.
+    if (!DestinationFitsHeight(contract, height)) {
+        DoS = 25;
+        error("%s: SideStake entry contract names an address of a post-quantum form before block version 16",
+              __func__);
+        return false;
+    }
+
     Allocation allocation = payload->m_entry.m_allocation;
 
     // From version 15 a new mandatory allocation must be positive and in basis points: its reduced denominator
@@ -1047,6 +1058,20 @@ bool SideStakeRegistry::ValidateAtHeight(const Contract& contract, const int hei
     }
 
     return true;
+}
+
+bool SideStakeRegistry::DestinationFitsHeight(const CTxDestination& destination, const int height)
+{
+    return IsV16Enabled(height) || !IsPostQuantumDestination(destination);
+}
+
+bool SideStakeRegistry::DestinationFitsHeight(const Contract& contract, const int height)
+{
+    if (contract.m_type != ContractType::SIDESTAKE || contract.m_version < 3) {
+        return true;
+    }
+
+    return DestinationFitsHeight(contract.SharePayloadAs<SideStakePayload>()->m_entry.m_destination, height);
 }
 
 bool SideStakeRegistry::BlockValidate(const ContractContext& ctx, int& DoS) const EXCLUSIVE_LOCKS_REQUIRED(cs_main)

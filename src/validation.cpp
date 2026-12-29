@@ -16,6 +16,7 @@
 #include "gridcoin/mrc.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "gridcoin/sidestake.h"
 #include "gridcoin/staking/chain_trust.h"
 #include "gridcoin/staking/reward.h"
 #include "gridcoin/voting/payloads.h"
@@ -2313,6 +2314,17 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
         if (!GRC::BeaconRegistry::PayloadVersionFitsHeight(contract, nBestHeight + 1)) {
             return state.Invalid(error("%s: beacon payload of a version the next block does not carry", __func__),
                                  "bad-beacon-version");
+        }
+    }
+
+    // A sidestake entry names an address of a post-quantum form from block version 16, by the rules of the block
+    // it would be mined in. SideStakeRegistry::BlockValidate requires this of a block. The refusal depends on this
+    // node's height and carries no misbehaviour score.
+    for (const auto& contract : tx.GetContracts()) {
+        if (!GRC::SideStakeRegistry::DestinationFitsHeight(contract, nBestHeight + 1)) {
+            return state.Invalid(error("%s: sidestake entry names an address of a post-quantum form before block "
+                                       "version 16", __func__),
+                                 "bad-sidestake-destination");
         }
     }
 

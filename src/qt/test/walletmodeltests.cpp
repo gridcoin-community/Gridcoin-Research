@@ -4,8 +4,10 @@
 
 #include "qt/test/walletmodeltests.h"
 
+#include "chainparams.h"
 #include "interfaces/wallet_coin_channel.h"
 #include "interfaces/wallet_coin_source.h"
+#include "key_io.h"
 #include "qt/addresstablemodel.h"
 #include "qt/coinselectionmodel.h"
 #include "qt/editaddressdialog.h"
@@ -299,4 +301,92 @@ void WalletModelTests::addExistingListIsReadOnTheModalWorker()
     QCOMPARE(list->itemText(1), QStringLiteral("address b"));
     QCOMPARE(fixture.wallet.m_unbooked_calls.load(), 1);
     QVERIFY(fixture.wallet.m_unbooked_thread.load() == worker_thread);
+}
+
+// An edit of a sending entry's address books the new address first and removes the old entry only when the wallet
+// holds the new one. The wallet refuses to book an address of a post-quantum form before block version 16, and its
+// setAddressBook() has no result: the entry and its label then stay as they were. Removing first lost both.
+void WalletModelTests::anAddressEditKeepsTheEntryWhenTheWalletRefusesTheNewAddress()
+{
+    // The Qt test main selects no chain, and an address string is its network's.
+    SelectParams(CBaseChainParams::MAIN);
+
+    const std::string old_address = EncodeDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x61))));
+    const std::string refused_address
+        = EncodeDestination(TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x62))));
+    const std::string taken_address = EncodeDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x63))));
+
+    ModelOverFakeCoins fixture;
+    fixture.wallet.m_address_book[old_address] = "exchange";
+    fixture.wallet.m_refused_addresses.insert(refused_address);
+
+    AddressTableModel* const table = fixture.model->getAddressTableModel();
+    QVERIFY(table);
+    table->updateEntry(QString::fromStdString(old_address), QStringLiteral("exchange"), false, CT_NEW);
+    QCOMPARE(table->rowCount(QModelIndex()), 1);
+
+    const QModelIndex cell = table->index(0, AddressTableModel::Address, QModelIndex());
+    QVERIFY(cell.isValid());
+
+    // The model's own check takes the string as an address, so the refusal that follows is the wallet's.
+    QVERIFY(fixture.model->validateAddress(QString::fromStdString(refused_address)));
+
+    // The wallet does not take the new address: nothing is removed, and the edit is refused.
+    QVERIFY(!table->setData(cell, QString::fromStdString(refused_address), Qt::EditRole));
+    QVERIFY(table->getEditStatus() == AddressTableModel::INVALID_ADDRESS);
+    QVERIFY(fixture.wallet.m_deleted_addresses.empty());
+    QCOMPARE(fixture.wallet.m_address_book.size(), size_t{1});
+    QVERIFY(fixture.wallet.m_address_book.count(old_address) == 1);
+    QVERIFY(fixture.wallet.m_address_book[old_address] == "exchange");
+
+    // The wallet takes the new address: the entry moves with its label.
+    QVERIFY(table->setData(cell, QString::fromStdString(taken_address), Qt::EditRole));
+    QVERIFY(table->getEditStatus() == AddressTableModel::OK);
+    QVERIFY(fixture.wallet.m_deleted_addresses == std::vector<std::string>{old_address});
+    QCOMPARE(fixture.wallet.m_address_book.size(), size_t{1});
+    QVERIFY(fixture.wallet.m_address_book.count(taken_address) == 1);
+    QVERIFY(fixture.wallet.m_address_book[taken_address] == "exchange");
+}
+
+// A new sending address is added only when the wallet holds it afterwards. The wallet refuses to book an address of a
+// post-quantum form before block version 16, and its setAddressBook() has no result: the add is then refused with
+// the status of an address that is not valid, and answers no address. From block version 16 the wallet takes the
+// same address, and the add answers it.
+void WalletModelTests::aNewSendingAddressIsRefusedWhenTheWalletDoesNotBookIt()
+{
+    // The Qt test main selects no chain, and an address string is its network's.
+    SelectParams(CBaseChainParams::MAIN);
+
+    const QString new_form_address = QString::fromStdString(
+        EncodeDestination(TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x64)))));
+    const QString key_address = QString::fromStdString(
+        EncodeDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x65)))));
+
+    ModelOverFakeCoins fixture;
+    fixture.wallet.m_refused_addresses.insert(new_form_address.toStdString());
+
+    AddressTableModel* const table = fixture.model->getAddressTableModel();
+    QVERIFY(table);
+
+    // The model's own check takes the string as an address, so the refusal that follows is the wallet's.
+    QVERIFY(fixture.model->validateAddress(new_form_address));
+
+    // The wallet does not take the address: the add answers nothing and says why.
+    QVERIFY(table->addRow(AddressTableModel::Send, QStringLiteral("cold"), new_form_address).isEmpty());
+    QVERIFY(table->getEditStatus() == AddressTableModel::INVALID_ADDRESS);
+    QVERIFY(fixture.wallet.m_address_book.empty());
+
+    // A key's address is taken while the new form is refused.
+    QCOMPARE(table->addRow(AddressTableModel::Send, QStringLiteral("exchange"), key_address), key_address);
+    QVERIFY(table->getEditStatus() == AddressTableModel::OK);
+    QCOMPARE(fixture.wallet.m_address_book.size(), size_t{1});
+    QVERIFY(fixture.wallet.m_address_book[key_address.toStdString()] == "exchange");
+
+    // The wallet takes the new form, as it does from block version 16: the same add answers the address.
+    fixture.wallet.m_refused_addresses.clear();
+
+    QCOMPARE(table->addRow(AddressTableModel::Send, QStringLiteral("cold"), new_form_address), new_form_address);
+    QVERIFY(table->getEditStatus() == AddressTableModel::OK);
+    QCOMPARE(fixture.wallet.m_address_book.size(), size_t{2});
+    QVERIFY(fixture.wallet.m_address_book[new_form_address.toStdString()] == "cold");
 }

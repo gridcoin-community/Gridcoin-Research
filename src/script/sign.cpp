@@ -94,6 +94,11 @@ static bool SignStep(const SigningProvider& provider,
     case TX_NULL_DATA:
         return false;
 
+    case TX_TWO_PART_ADDRESS:
+    case TX_SCRIPT_ADDRESS:
+        // Not spent by an input script.
+        return false;
+
     case TX_PUBKEY:
         keyID = CPubKey(vSolutions[0]).GetID();
         {
@@ -287,6 +292,8 @@ static CScript CombineSignatures(CScript scriptPubKey, const CTransaction& txTo,
     {
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
+    case TX_TWO_PART_ADDRESS:
+    case TX_SCRIPT_ADDRESS:
         // Don't know anything about this, assume bigger one is correct:
         if (sigs1.size() >= sigs2.size())
             return PushAll(sigs1);
