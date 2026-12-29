@@ -4,6 +4,7 @@
 
 #include <validation.h>
 #include <chainparams.h>
+#include <clientversion.h>
 #include <policy/policy.h>
 #include <gridcoin/superblock.h>
 #include <gridcoin/contract/contract.h>
@@ -857,6 +858,32 @@ BOOST_AUTO_TEST_CASE(a_superblock_over_its_own_bound_is_refused_under_v15_rules)
 
     CBlock block = BlockOf(15, {CoinbaseWithClaim(&oversize), OrdinaryTx(1, nullptr)});
     BOOST_CHECK(!CheckBlockSizeOnly(block));
+}
+
+//!
+//! A block's two measures are its whole: what is measured without the superblock, and the superblock, leave
+//! no byte of the block uncounted and count none twice. So the largest block there can be is the two bounds
+//! together, which is the size a reader with no height at hand takes a block up to.
+//!
+BOOST_AUTO_TEST_CASE(a_blocks_two_measures_are_its_whole_and_their_bounds_are_the_largest_block)
+{
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE, 5000000u);
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE, MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE);
+
+    const GRC::Superblock superblock = SuperblockOfAtLeast(MAX_BLOCK_SIZE + 1);
+    const CBlock block = BlockOf(15, {CoinbaseWithClaim(&superblock), OrdinaryTx(1, nullptr),
+                                      OrdinaryTx(2, nullptr)});
+
+    const size_t whole = ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
+    const size_t without_superblock = ::GetSerializeSize(block, SER_NETWORK | SER_SKIPSUPERBLOCK, PROTOCOL_VERSION);
+    const size_t superblock_size = ::GetSerializeSize(block.GetSuperblock(), SER_NETWORK, PROTOCOL_VERSION);
+
+    BOOST_REQUIRE_GT(superblock_size, MAX_BLOCK_SIZE);
+    BOOST_CHECK_EQUAL(whole, without_superblock + superblock_size);
+
+    // A block is written to a block data file in as many bytes as it is sent in, and that is the size its
+    // record gives.
+    BOOST_CHECK_EQUAL(::GetSerializeSize(block, SER_DISK, CLIENT_VERSION), whole);
 }
 
 //!

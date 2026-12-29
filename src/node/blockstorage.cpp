@@ -299,6 +299,14 @@ FILE* AppendBlockFile(unsigned int& nFileRet)
     }
 }
 
+//! Whether the size in a block record can be a block's: more than nothing, and no more than the largest block of
+//! any version. A reader of block files has no height at hand, so it cannot hold a record to the bounds of the
+//! block's own version. Whether the block is valid is for validation to say.
+static bool IsBlockRecordSize(const unsigned int size)
+{
+    return size > 0 && size <= MAX_BLOCK_SERIALIZED_SIZE;
+}
+
 bool LoadExternalBlockFile(FILE* fileIn, size_t file_size, unsigned int percent_start, unsigned int percent_end)
 {
     int64_t nStart = GetTimeMillis();
@@ -361,7 +369,7 @@ bool LoadExternalBlockFile(FILE* fileIn, size_t file_size, unsigned int percent_
                 CBlock block;
                 try {
                     blkdat >> nSize;
-                    if (nSize > 0 && nSize <= MAX_BLOCK_SIZE) blkdat >> block;
+                    if (IsBlockRecordSize(nSize)) blkdat >> block;
                 } catch (const std::bad_alloc&) {
                     // Running out of memory says nothing about the record, so it ends the load like a read error.
                     throw;
@@ -374,7 +382,7 @@ bool LoadExternalBlockFile(FILE* fileIn, size_t file_size, unsigned int percent_
                     LogPrintf("WARN: %s: Skipping the block record at offset %u: %s", __func__, nPos, e.what());
                     continue;
                 }
-                if (nSize > 0 && nSize <= MAX_BLOCK_SIZE)
+                if (IsBlockRecordSize(nSize))
                 {
                     // The scan for the next block starts at the earlier of two ends: where the size in the block's
                     // record says the block ends, and where reading the block ended. Bitcoin Core does not read a block
@@ -474,7 +482,7 @@ bool ReadFirstExternalBlock(const fs::path& path, CBlock& block)
 
         unsigned int nSize = 0;
         blkdat >> nSize;
-        if (nSize == 0 || nSize > MAX_BLOCK_SIZE) return false;
+        if (!IsBlockRecordSize(nSize)) return false;
         blkdat >> block;
     } catch (const std::exception&) {
         return false;
