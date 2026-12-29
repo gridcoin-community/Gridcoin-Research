@@ -17,16 +17,14 @@ with a signature section (feature_v16_transaction_form.py). A spend with none is
 """
 
 from decimal import Decimal
-from io import BytesIO
 
-from test_framework.messages import CTransaction
+from test_framework.pq import script_address_script, two_part_script
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.v15_chain import V15_HEIGHT_ARGS, V15ChainMixin
 
 V15_HEIGHT = 10
 V16_HEIGHT = 24
-COIN = 100000000
 
 # The regtest vectors of the unit suite key_io_tests: the address of an owner key and a staking key, and the address
 # of a script, each with the hash its output carries.
@@ -38,8 +36,8 @@ SCRIPT_ADDRESS_HASH = "8276a52f10dea34553b6ebdd052c9177dc3b7ab96856b94c0bb9fab06
 MAINNET_TWO_PART = "grc1ppy5sutcw4tracelzh4ykkyzk9ux94gz4faarur699cu495f7ys7qaaaash"
 
 FORMS = (
-    (TWO_PART, "twopartaddress", "5120" + TWO_PART_HASH),
-    (SCRIPT_ADDRESS, "scriptaddress", "5220" + SCRIPT_ADDRESS_HASH),
+    (TWO_PART, "twopartaddress", two_part_script(bytes.fromhex(TWO_PART_HASH)).hex()),
+    (SCRIPT_ADDRESS, "scriptaddress", script_address_script(bytes.fromhex(SCRIPT_ADDRESS_HASH)).hex()),
 )
 
 NOT_BOOKED = "An address of this form can be booked once this node's chain reaches block version 16"
@@ -65,32 +63,6 @@ class V16AddressesTest(V15ChainMixin, GridcoinTestFramework):
         outputs = [out for out in decoded["vout"] if out["scriptPubKey"]["hex"] == script_hex]
         assert_equal(len(outputs), 1)
         return outputs[0]
-
-    def raw_payment_to_script(self, script_hex, amount):
-        """A signed transaction of node0 that pays `amount` to the script, with the rest less a fee back to node0.
-
-        It is made for one of node0's own addresses, and the script of that output is then put in by hand, so the
-        script is the test's own and not what the node makes of an address string.
-        """
-        node0 = self.nodes[0]
-        utxo = max(
-            (u for u in node0.listunspent(1) if u["confirmations"] <= node0.getblockcount()),
-            key=lambda u: u["amount"],
-        )
-        change = utxo["amount"] - Decimal(str(amount)) - Decimal("0.01")
-        raw = node0.createrawtransaction(
-            [{"txid": utxo["txid"], "vout": utxo["vout"]}],
-            {node0.getnewaddress(): amount, node0.getnewaddress(): float(change)},
-        )
-        tx = CTransaction()
-        tx.deserialize(BytesIO(bytes.fromhex(raw)))
-        paying = [out for out in tx.vout if out.nValue == int(Decimal(str(amount)) * COIN)]
-        assert_equal(len(paying), 1)
-        paying[0].scriptPubKey = bytes.fromhex(script_hex)
-
-        signed = node0.signrawtransactionwithwallet(tx.serialize().hex())
-        assert signed["complete"], signed
-        return signed["hex"]
 
     def check_strings_are_addresses(self):
         """The strings are addresses of this network, and not the wallet's. So it is at every height."""
@@ -122,7 +94,7 @@ class V16AddressesTest(V15ChainMixin, GridcoinTestFramework):
                 assert_raises_rpc_error(-4, "The transaction was rejected", node0.sendtoaddress, address, 1.0)
 
             # The node makes the address's script from the string, and the script decodes with the address.
-            signed_hex = self.raw_payment_to_script(script_hex, 1.0)
+            signed_hex = self.raw_payment_to_script(bytes.fromhex(script_hex), 1.0)
             output = self.output_with_script(node0.decoderawtransaction(signed_hex), script_hex)
             assert_equal(output["scriptPubKey"]["type"], kind)
             assert_equal(output["scriptPubKey"]["addresses"], [address])
@@ -164,7 +136,7 @@ class V16AddressesTest(V15ChainMixin, GridcoinTestFramework):
         sent = {}
         for address, _, _ in FORMS:
             sent[address] = node0.sendtoaddress(address, 1.0)
-        raw_txid = node0.sendrawtransaction(self.raw_payment_to_script(FORMS[0][2], 2.0))
+        raw_txid = node0.sendrawtransaction(self.raw_payment_to_script(bytes.fromhex(FORMS[0][2]), 2.0))
 
         self.sync_mempools(flush_scheduler=False)
         assert_equal(sorted(node1.getrawmempool()), sorted(list(sent.values()) + [raw_txid]))

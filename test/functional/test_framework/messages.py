@@ -36,6 +36,8 @@ import copy
 import hashlib
 import struct
 import time
+import unittest
+from io import BytesIO
 
 MAX_LOCATOR_SZ = 101
 MAX_BLOCK_BASE_SIZE = 1000000
@@ -415,6 +417,105 @@ class GridcoinContract:
             % (self.version, self.ctype, self.action, repr(self.body))
 
 
+# The version of a transaction that may be written with a signature section
+# (src/primitives/transaction.h), and the lengths of a key and of a signature
+# by an entry's algorithm tag (src/sigscheme.h): 1 is SLH-DSA-SHA2-128s, 2 is
+# ML-DSA-44. An entry writes neither length: the tag fixes both.
+TX_SIGSECTION_VERSION = 3
+SIGSECTION_KEY_AND_SIGNATURE_SIZES = {1: (32, 7856), 2: (1312, 2420)}
+
+
+class TxShownTwoPartAddress:
+    """A two-part address as a signature section shows it: the identifier of
+    the owner's key and the staker part (zero where there is no staker)."""
+    KIND = 1
+
+    def __init__(self, owner_key_id=bytes(32), staker_part=bytes(32)):
+        self.owner_key_id = owner_key_id
+        self.staker_part = staker_part
+
+    def deserialize(self, f):
+        self.owner_key_id = f.read(32)
+        self.staker_part = f.read(32)
+
+    def serialize(self):
+        assert len(self.owner_key_id) == 32 and len(self.staker_part) == 32
+        return self.owner_key_id + self.staker_part
+
+
+class TxShownScriptAddress:
+    """A script address as a signature section shows it: the script, and the
+    arguments it is run with."""
+    KIND = 2
+
+    def __init__(self, script=b"", arguments=None):
+        self.script = script
+        self.arguments = arguments if arguments is not None else []
+
+    def deserialize(self, f):
+        self.script = deser_string(f)
+        self.arguments = [deser_string(f) for _ in range(deser_compact_size(f))]
+
+    def serialize(self):
+        r = ser_string(self.script)
+        r += ser_compact_size(len(self.arguments))
+        for argument in self.arguments:
+            r += ser_string(argument)
+        return r
+
+
+class TxSignatureEntry:
+    """One key's entry in a signature section: the algorithm's tag, the key,
+    the positions of the inputs it signs for, and the signature."""
+
+    def __init__(self, algorithm=1, public_key=b"", inputs=None, signature=b""):
+        self.algorithm = algorithm
+        self.public_key = public_key
+        self.inputs = inputs if inputs is not None else []
+        self.signature = signature
+
+    def deserialize(self, f):
+        self.algorithm = struct.unpack("<B", f.read(1))[0]
+        key_size, signature_size = SIGSECTION_KEY_AND_SIGNATURE_SIZES[self.algorithm]
+        self.public_key = f.read(key_size)
+        self.inputs = [deser_compact_size(f) for _ in range(deser_compact_size(f))]
+        self.signature = f.read(signature_size)
+
+    def serialize(self):
+        r = struct.pack("<B", self.algorithm)
+        r += self.public_key
+        r += ser_compact_size(len(self.inputs))
+        for position in self.inputs:
+            r += ser_compact_size(position)
+        r += self.signature
+        return r
+
+
+class TxSignatureSection:
+    """The signature section of a version 3 transaction: the addresses shown,
+    then the entries (src/primitives/sigsection.h)."""
+
+    def __init__(self, addresses=None, entries=None):
+        self.addresses = addresses if addresses is not None else []
+        self.entries = entries if entries is not None else []
+
+    def deserialize(self, f):
+        self.addresses = []
+        for _ in range(deser_compact_size(f)):
+            kind = struct.unpack("<B", f.read(1))[0]
+            address = {1: TxShownTwoPartAddress, 2: TxShownScriptAddress}[kind]()
+            address.deserialize(f)
+            self.addresses.append(address)
+        self.entries = deser_vector(f, TxSignatureEntry)
+
+    def serialize(self):
+        r = ser_compact_size(len(self.addresses))
+        for address in self.addresses:
+            r += struct.pack("<B", address.KIND) + address.serialize()
+        r += ser_vector(self.entries)
+        return r
+
+
 class CTransaction:
     """A Gridcoin transaction.
 
@@ -422,6 +523,13 @@ class CTransaction:
     nVersion>=2 a vector of contracts (empty for ordinary payments, a `claim`
     contract for coinbase/coinstake), else the legacy hashBoinc string for
     nVersion==1. No witness data.
+
+    A version 3 transaction may hold a signature section (sig_section). It is
+    then written with the two bytes 00 01 where the count of inputs would be,
+    and with the section after the contracts. Read without those two bytes it
+    is a version 3 transaction with none. serialize_base() gives the bytes
+    without the two bytes and the section: the base part, which a block's
+    body is measured by.
     """
 
     def __init__(self, tx=None):
@@ -433,6 +541,7 @@ class CTransaction:
             self.nLockTime = 0
             self.hashBoinc = b""
             self.vContracts = []  # only used for nVersion>=2; empty for payments
+            self.sig_section = None  # a TxSignatureSection, for nVersion==3 only
             self.sha256 = None
             self.hash = None
         else:
@@ -443,6 +552,7 @@ class CTransaction:
             self.nLockTime = tx.nLockTime
             self.hashBoinc = tx.hashBoinc
             self.vContracts = copy.deepcopy(tx.vContracts)
+            self.sig_section = copy.deepcopy(tx.sig_section)
             self.sha256 = tx.sha256
             self.hash = tx.hash
 
@@ -450,19 +560,44 @@ class CTransaction:
         self.nVersion = struct.unpack("<i", f.read(4))[0]
         self.nTime = struct.unpack("<I", f.read(4))[0]
         self.vin = deser_vector(f, CTxIn)
-        self.vout = deser_vector(f, CTxOut)
+        marked = False
+        if self.nVersion == TX_SIGSECTION_VERSION and not self.vin:
+            # No inputs: the next count is the flag of a signature section,
+            # or the count of outputs of a transaction with no inputs.
+            count = deser_compact_size(f)
+            if count == 1:
+                marked = True
+                self.vin = deser_vector(f, CTxIn)
+                self.vout = deser_vector(f, CTxOut)
+            else:
+                self.vout = []
+                for _ in range(count):
+                    out = CTxOut()
+                    out.deserialize(f)
+                    self.vout.append(out)
+        else:
+            self.vout = deser_vector(f, CTxOut)
         self.nLockTime = struct.unpack("<I", f.read(4))[0]
         if self.nVersion >= 2:
             self.vContracts = deser_vector(f, GridcoinContract)
         else:
             self.hashBoinc = deser_string(f)
+        self.sig_section = None
+        if marked:
+            self.sig_section = TxSignatureSection()
+            self.sig_section.deserialize(f)
         self.sha256 = None
         self.hash = None
 
-    def serialize(self):
+    def serialize(self, with_section=True):
+        marked = with_section and self.sig_section is not None
+        if marked:
+            assert self.nVersion == TX_SIGSECTION_VERSION, "only a version 3 transaction is written with a section"
         r = b""
         r += struct.pack("<i", self.nVersion)
         r += struct.pack("<I", self.nTime)
+        if marked:
+            r += b"\x00\x01"
         r += ser_vector(self.vin)
         r += ser_vector(self.vout)
         r += struct.pack("<I", self.nLockTime)
@@ -470,7 +605,13 @@ class CTransaction:
             r += ser_vector(self.vContracts)
         else:
             r += ser_string(self.hashBoinc)
+        if marked:
+            r += self.sig_section.serialize()
         return r
+
+    def serialize_base(self):
+        """The transaction without the marker and the signature section."""
+        return self.serialize(with_section=False)
 
     def rehash(self):
         self.sha256 = None
@@ -978,3 +1119,81 @@ MESSAGEMAP = {
     b"psgt": msg_psgt,
     b"notfound": msg_notfound,
 }
+
+
+class TestFrameworkMessages(unittest.TestCase):
+    """A version 3 transaction with a signature section is written with the
+    two bytes 00 01 before its inputs and the section at its end, and read
+    back as it was written."""
+
+    @staticmethod
+    def spend():
+        tx = CTransaction()
+        tx.nVersion = TX_SIGSECTION_VERSION
+        tx.nTime = 1798500000
+        tx.vin = [CTxIn(COutPoint(7, 1)), CTxIn(COutPoint(8, 0))]
+        tx.vout = [CTxOut(5, b"\x51")]
+        return tx
+
+    def test_a_section_is_written_after_the_marker_and_read_back(self):
+        tx = self.spend()
+        tx.sig_section = TxSignatureSection(
+            addresses=[TxShownTwoPartAddress(bytes([1]) * 32, bytes(32)),
+                       TxShownScriptAddress(b"\x51\x52", [b"", b"\x07\x08"])],
+            entries=[TxSignatureEntry(1, bytes([2]) * 32, [0], bytes([3]) * 7856),
+                     TxSignatureEntry(2, bytes([4]) * 1312, [1, 300], bytes([5]) * 2420)])
+
+        raw = tx.serialize()
+        base = tx.serialize_base()
+
+        # The version, the time, then the marker where a count of inputs would be.
+        self.assertEqual(raw[8:10], b"\x00\x01")
+        self.assertEqual(base[8:9], b"\x02")
+        self.assertEqual(raw[10:2 + len(base)], base[8:])
+
+        section = raw[2 + len(base):]
+        self.assertEqual(section, tx.sig_section.serialize())
+        # Two addresses: 1 + 64 bytes, and 1 + (1 + 2) + (1 + 1 + 1 + 2) bytes. Two entries:
+        # 1 + 32 + (1 + 1) + 7856 bytes, and 1 + 1312 + (1 + 1 + 3) + 2420 bytes.
+        self.assertEqual(len(section), 1 + 65 + 9 + 1 + 7891 + 3738)
+
+        read = CTransaction()
+        read.deserialize(BytesIO(raw))
+        self.assertEqual(read.serialize(), raw)
+        self.assertEqual(read.sig_section.entries[1].inputs, [1, 300])
+        self.assertEqual(read.sig_section.addresses[1].arguments, [b"", b"\x07\x08"])
+        self.assertEqual(read.rehash(), tx.rehash())
+
+    def test_a_transaction_without_a_section_is_written_as_before(self):
+        tx = self.spend()
+        self.assertEqual(tx.serialize(), tx.serialize_base())
+
+        read = CTransaction()
+        read.deserialize(BytesIO(tx.serialize()))
+        self.assertIsNone(read.sig_section)
+        self.assertEqual(read.serialize(), tx.serialize())
+
+        # An empty section is still a section.
+        tx.sig_section = TxSignatureSection()
+        self.assertEqual(len(tx.serialize()), len(tx.serialize_base()) + 4)
+
+    def test_no_inputs_and_one_output_is_read_as_before(self):
+        # The bytes 00 01 in a version 3 transaction begin a section. In any
+        # other version they are no inputs and one output, as they always were.
+        for version in (1, 2):
+            tx = CTransaction()
+            tx.nVersion = version
+            tx.vout = [CTxOut(5, b"\x51")]
+            read = CTransaction()
+            read.deserialize(BytesIO(tx.serialize()))
+            self.assertIsNone(read.sig_section)
+            self.assertEqual((len(read.vin), len(read.vout)), (0, 1))
+
+        # A version 3 transaction with no inputs and two outputs has no marker.
+        tx = CTransaction()
+        tx.nVersion = TX_SIGSECTION_VERSION
+        tx.vout = [CTxOut(5, b"\x51"), CTxOut(6, b"\x52")]
+        read = CTransaction()
+        read.deserialize(BytesIO(tx.serialize()))
+        self.assertIsNone(read.sig_section)
+        self.assertEqual((len(read.vin), len(read.vout)), (0, 2))

@@ -84,6 +84,8 @@ TEST_FRAMEWORK_MODULES = [
     "test_node",
     "port_window",
     "test_framework",
+    "messages",
+    "pq",
 ]
 
 EXTENDED_SCRIPTS = [
@@ -361,6 +363,10 @@ BASE_SCRIPTS = [
     # feature_v16_addresses.py: the two address forms of block version 16; the node reads the strings at any height,
     # and books one, and pays, relays and mines an output to one, only when the next block is version 16.
     'feature_v16_addresses.py',
+    # feature_v16_transaction_form.py: the version 3 transaction and its signature section; below the gate a section
+    # is refused and nothing else changes, and from it a spend of a new-form coin that breaks one rule of the
+    # section is refused for that rule.
+    'feature_v16_transaction_form.py',
     # feature_reorg_conflicted.py: a wallet transaction conflicted by a block
     # stops being conflicted when that block is disconnected, provided whatever
     # took its outpoint went with the block; also the refused, descendant and
