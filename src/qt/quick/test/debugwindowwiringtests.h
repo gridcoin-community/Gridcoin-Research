@@ -8,10 +8,10 @@
 #include <QObject>
 #include <QTest>
 
-//! The debug window bound to Network, DebugInfo and ClientStatus, the footer
-//! icon and the Settings button that open it, and the main window's openWindow(),
-//! from the carried files over a qml_test::ModelHarness. None runs the
-//! application's event loop.
+//! The debug window bound to Network, DebugInfo, Diagnostics and ClientStatus,
+//! the footer icon and the Settings button that open it, the windows its own
+//! buttons open, and the main window's openWindow(), from the carried files over
+//! a qml_test::ModelHarness. None runs the application's event loop.
 class QmlDebugWindowWiringTests : public QObject
 {
     Q_OBJECT
@@ -20,6 +20,15 @@ private Q_SLOTS:
     void cleanup();
     void infoTabShowsAdapters();
     void eventLogButtonOpensLog();
+    void infoButtonsOpenWindows();
+    void longOptionsLabelGivesWay();
+    void childWindowsOutliveTheirTab();
+    void longResultsAreReadable();
+    void diagnosticsRowsInPlace();
+    void diagnosticsTips();
+    void reopenedWindowsKeepTheirState();
+    void childWindowTexts();
+    void childWindowsByKeyboard();
     void closedWindowCountsOnce();
     void peerMenuSurvivesRefresh();
     void peerMenuBanTimes();

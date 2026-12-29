@@ -8,7 +8,7 @@
 #include <QObject>
 #include <QTest>
 
-//! DebugInfo over the real ClientModel, built on fakes by
+//! DebugInfo and Diagnostics over the real ClientModel, built on fakes by
 //! qml_test::ModelHarness. No case loads a root or runs the application's
 //! event loop, and none opens a file: a recorder takes the file URLs.
 class QmlDebugInfoTests : public QObject
@@ -20,7 +20,15 @@ private Q_SLOTS:
     void infoFacts();
     void detachDropsTheRead();
     void scraperLogCapped();
+    void commandLineHelp();
     void debugLogFromCore();
+    void diagnosticsOffGuiThread();
+    void diagnosticsVerdict();
+    void diagnosticsWords();
+    void diagnosticsRunStartsClean();
+    void diagnosticsCutOffByDetach();
+    void diagnosticsRefusedByClosedRunner();
+    void diagnosticsDetachedWithTheClient();
     void debugInfoUnattachedSafe();
 };
 

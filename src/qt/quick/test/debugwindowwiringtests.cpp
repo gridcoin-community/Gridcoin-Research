@@ -15,6 +15,7 @@
 #include <qt/peertablemodel.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/debuginfo.h>
+#include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlengine.h>
@@ -22,6 +23,7 @@
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/shelladapter.h>
 #include <util.h>
+#include <util/string.h>
 #include <util/time.h>
 
 #include <QAbstractItemModel>
@@ -37,6 +39,7 @@
 #include <QIODevice>
 #include <QImage>
 #include <QJSValue>
+#include <QKeySequence>
 #include <QList>
 #include <QMetaMethod>
 #include <QMetaObject>
@@ -44,6 +47,7 @@
 #include <QPointF>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QString>
@@ -76,6 +80,8 @@ using namespace std::chrono_literals;
 //! The carried root, as gridcoinresearch-qml loads it.
 const QUrl ROOT_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/WindowManager.qml")};
 const QUrl WINDOW_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/DebugConsoleWindow.qml")};
+const QUrl DIAGNOSTICS_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/DiagnosticsWindow.qml")};
+const QUrl OPTIONS_URL{QStringLiteral("qrc:/qt/qml/Gridcoin/App/CommandLineOptionsWindow.qml")};
 
 //! Every message Qt's message handler receives while CollectMessage is
 //! installed; the previous handler still gets each message.
@@ -126,10 +132,11 @@ bool Preamble(QmlFrontEnd& fe, qml_test::ModelHarness& harness)
     return true;
 }
 
-//! One debug window of its own, without the root. Declared after the front end,
-//! so it goes first.
+//! One debug window of its own, or the window of another file, without the root.
+//! Declared after the front end, so it goes first.
 struct DebugWindow {
-    explicit DebugWindow(QmlFrontEnd& fe) : object(SetupQmlEngine(engine, fe.provider(), WINDOW_URL)) {}
+    explicit DebugWindow(QmlFrontEnd& fe, const QUrl& url = WINDOW_URL)
+        : object(SetupQmlEngine(engine, fe.provider(), url)) {}
 
     QQuickWindow* window() { return qobject_cast<QQuickWindow*>(object.get()); }
     QObject* child(const char* name)
@@ -271,6 +278,67 @@ QVariantList ListProperty(QObject* object, const char* name)
     return value.toList();
 }
 
+//! The tool tip declared in an item, or null.
+QObject* ToolTipOf(QQuickItem* item)
+{
+    if (!item) return nullptr;
+    for (QObject* child : item->findChildren<QObject*>()) {
+        if (child->inherits("QQuickToolTip")) return child;
+    }
+    return nullptr;
+}
+
+bool IsShown(QObject* object)
+{
+    return object && object->property("visible").toBool();
+}
+
+//! One result for each of the node's tests, all with `status` and no texts.
+std::vector<interfaces::DiagnosticResult> TwelveResults(interfaces::DiagnosticStatus status)
+{
+    std::vector<interfaces::DiagnosticResult> results;
+    for (int id = 0; id < 12; ++id) results.push_back({id, static_cast<int>(status), {}, {}});
+    return results;
+}
+
+//! The value of a QML expression with `object` as its scope and the imports of
+//! the file it comes from; invalid when the expression fails.
+QVariant ValueOf(QObject* object, const char* expression)
+{
+    QQmlExpression reader(QQmlEngine::contextForObject(object), object, QString::fromLatin1(expression));
+    const QVariant value = reader.evaluate();
+    return reader.hasError() ? QVariant() : value;
+}
+
+QColor ColorOf(QObject* object)
+{
+    return object ? object->property("color").value<QColor>() : QColor();
+}
+
+bool IsEnabled(QObject* object)
+{
+    return object && object->property("enabled").toBool();
+}
+
+//! Whether an item's own hover handler has the mouse over the item.
+bool IsHovered(QQuickItem* item)
+{
+    if (!item) return false;
+    for (QObject* child : item->findChildren<QObject*>()) {
+        if (child->inherits("QQuickHoverHandler")) return child->property("hovered").toBool();
+    }
+    return false;
+}
+
+//! Moves the mouse to the centre of an item, with an event on its window.
+bool MoveMouseOver(QQuickItem* item)
+{
+    if (!item || !item->window()) return false;
+    const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+    QTest::mouseMove(item->window(), centre.toPoint());
+    return true;
+}
+
 } // namespace
 
 void QmlDebugWindowWiringTests::cleanup()
@@ -374,6 +442,482 @@ void QmlDebugWindowWiringTests::eventLogButtonOpensLog()
     QCOMPARE(recorder.m_opened, QList<QUrl>{QUrl::fromLocalFile(path)});
     // This node is not on testnet.
     QCOMPARE(Text(debug.child("testNetValue")), QStringLiteral("No"));
+}
+
+void QmlDebugWindowWiringTests::infoButtonsOpenWindows()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    auto* const main = fe.rootObject()->property("mainWindow").value<QObject*>();
+    QVERIFY(main);
+    // The main window is an ancestor of every window it opened.
+    const auto child = [main](const char* name) { return main->findChild<QObject*>(QString::fromLatin1(name)); };
+    QVERIFY(ClickArea(child("connectionIcon")));
+    QVERIFY(ClickArea(child("informationTab")));
+
+    QVERIFY(ClickButton(child("diagnosticsButton")));
+    QObject* const diagnostics = child("diagnosticsWindow");
+    QVERIFY(diagnostics);
+    QVERIFY(diagnostics->property("visible").toBool());
+    QObject* const list = child("diagnosticsList");
+    QVERIFY(list);
+    QCOMPARE(list->property("count").toInt(), 12);
+    QVERIFY(ClickButton(child("diagnosticsTestButton")));
+    QVERIFY(qml_test::PumpUntil([&] { return !fe.provider().diagnostics().running(); }, qml_test::WAIT_BOUND));
+    ReapPool();
+    QCOMPARE(harness.node.m_diagnostics_calls.load(), 1);
+
+    QVERIFY(ClickButton(child("commandLineOptionsButton")));
+    QObject* const options_window = child("commandLineOptionsWindow");
+    QVERIFY(options_window);
+    QVERIFY(options_window->property("visible").toBool());
+    QObject* const options = child("commandLineOptionsText");
+    QVERIFY(options);
+    QCOMPARE(Text(options), fe.provider().debugInfo().commandLineHelpOptions());
+    QCOMPARE(options->property("textFormat").toInt(), int(Qt::PlainText));
+}
+
+void QmlDebugWindowWiringTests::longOptionsLabelGivesWay()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    DebugWindow debug(fe);
+    QQuickWindow* const window = debug.window();
+    QVERIFY(window);
+    window->resize(window->minimumSize());
+    window->show();
+    QVERIFY(qml_test::PumpUntil([&] { return window->contentItem()->width() == window->minimumWidth(); }, qml_test::WAIT_BOUND));
+    auto* const label = qobject_cast<QQuickItem*>(debug.child("commandLineOptionsLabel"));
+    auto* const show = qobject_cast<QQuickItem*>(debug.child("commandLineOptionsButton"));
+    auto* const diagnostics = qobject_cast<QQuickItem*>(debug.child("diagnosticsButton"));
+    QVERIFY(label);
+    QVERIFY(show);
+    QVERIFY(diagnostics);
+    // Longer than each translation of the label.
+    QVERIFY(label->setProperty("text", QStringLiteral("A label longer than translations")));
+    // The three are siblings, so their places compare.
+    QVERIFY2(show->x() + show->width() < diagnostics->x(), "the options button runs into the Diagnostics button");
+    QVERIFY2(label->property("lineCount").toInt() > 1, "the text is too short for this test");
+    QVERIFY2(label->property("contentWidth").toReal() <= label->width(), "the label's text leaves the label");
+    // The panels above end ten pixels over the buttons.
+    QVERIFY2(label->y() > diagnostics->y() - 10, "the label runs into the panel above it");
+}
+
+void QmlDebugWindowWiringTests::childWindowsOutliveTheirTab()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    std::vector<interfaces::DiagnosticResult> results;
+    for (int id = 0; id < 12; ++id) {
+        results.push_back({id, static_cast<int>(interfaces::DiagnosticStatus::PASS), {}, {}});
+    }
+    harness.node.setDiagnostics(results);
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    auto* const main = fe.rootObject()->property("mainWindow").value<QObject*>();
+    QVERIFY(main);
+    // The main window is an ancestor of every window it opened.
+    const auto child = [main](const char* name) { return main->findChild<QObject*>(QString::fromLatin1(name)); };
+    QVERIFY(ClickArea(child("connectionIcon")));
+    const QPointer<QWindow> window = OpenedDebugWindow(main);
+    QVERIFY(window);
+    const QPointer<QObject> debug = window.data();
+    QVERIFY(ClickArea(child("informationTab")));
+    Diagnostics& adapter = fe.provider().diagnostics();
+    const QPointer<QObject> opener = child("diagnosticsButton");
+    QVERIFY(ClickButton(opener));
+    QVERIFY(ClickButton(child("commandLineOptionsButton")));
+    const QPointer<QObject> diagnostics = child("diagnosticsWindow");
+    const QPointer<QObject> options = child("commandLineOptionsWindow");
+    QVERIFY(diagnostics);
+    QVERIFY(options);
+
+    QVERIFY(ClickArea(child("trafficTab")));
+    QVERIFY2(PumpUntilGone(opener), "the Information tab was not destroyed");
+    QVERIFY(diagnostics);
+    QVERIFY(options);
+    QVERIFY(diagnostics->property("visible").toBool());
+    QVERIFY(options->property("visible").toBool());
+    QVERIFY(ClickButton(child("diagnosticsTestButton")));
+    QVERIFY2(adapter.running(), "the Test button did nothing after the tab was changed");
+    QVERIFY(qml_test::PumpUntil([&] { return !adapter.running(); }, qml_test::WAIT_BOUND));
+
+    QVERIFY(window->close());
+    QVERIFY2(PumpUntilGone(debug), "the closed debug window was not destroyed");
+    QVERIFY2(diagnostics, "the diagnostics window went with the debug window");
+    QVERIFY2(options, "the options window went with the debug window");
+    QVERIFY(diagnostics->property("visible").toBool());
+    QVERIFY(options->property("visible").toBool());
+    QVERIFY(ClickButton(child("diagnosticsTestButton")));
+    QVERIFY2(adapter.running(), "the Test button did nothing after the debug window was closed");
+    QVERIFY(qml_test::PumpUntil([&] { return !adapter.running(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(adapter.overallStatus(), Diagnostics::Passed);
+    QCOMPARE(Text(child("diagnosticsOverall")), adapter.overallText());
+    QVERIFY(ClickButton(child("diagnosticsCloseButton")));
+    QVERIFY2(!diagnostics->property("visible").toBool(), "the Close button did nothing after the debug window was closed");
+    QVERIFY(ClickButton(child("commandLineOptionsOkButton")));
+    QVERIFY2(!options->property("visible").toBool(), "the OK button did nothing after the debug window was closed");
+}
+
+void QmlDebugWindowWiringTests::longResultsAreReadable()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    const std::string result = "Warning: a result of about ninety characters, which is longer than its column of the window.";
+    std::vector<interfaces::DiagnosticResult> results;
+    for (int id = 0; id < 12; ++id) {
+        results.push_back({id, static_cast<int>(interfaces::DiagnosticStatus::WARNING), result, {}});
+    }
+    harness.node.setDiagnostics(results);
+    fe.attachModels(harness.bundle());
+    DebugWindow diagnostics(fe, DIAGNOSTICS_URL);
+    QQuickWindow* const window = diagnostics.window();
+    QVERIFY(window);
+    window->resize(window->minimumSize());
+    window->show();
+    QVERIFY(qml_test::PumpUntil([&] { return window->contentItem()->width() == window->minimumWidth(); }, qml_test::WAIT_BOUND));
+    QVERIFY(fe.provider().diagnostics().run() != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return !fe.provider().diagnostics().running(); }, qml_test::WAIT_BOUND));
+
+    QObject* const list = diagnostics.child("diagnosticsList");
+    QVERIFY(list);
+    QVERIFY(qml_test::PumpUntil([&] { return RowAt(list, 1) != nullptr; }, qml_test::WAIT_BOUND));
+    // The rows have their new heights; the list places them at its next frame,
+    // or here.
+    QVERIFY(QMetaObject::invokeMethod(list, "forceLayout"));
+    for (int index = 0; index < 2; ++index) {
+        const QQuickItem* const row = RowAt(list, index);
+        QVERIFY(row);
+        const QQuickItem* const text = ItemWithText(RowAt(list, index), QString::fromStdString(result));
+        QVERIFY(text);
+        QVERIFY2(!text->property("truncated").toBool(), "the result is cut");
+        QVERIFY2(text->property("lineCount").toInt() > 1, "the result is too short for this test");
+        QVERIFY(text->height() >= text->property("contentHeight").toReal());
+        QVERIFY2(text->y() >= 0 && text->y() + text->height() <= row->height(), "the result leaves its row");
+    }
+    QVERIFY2(RowAt(list, 0)->y() + RowAt(list, 0)->height() <= RowAt(list, 1)->y(), "two rows overlap");
+
+    // The arrow keys bring the last row into view.
+    auto* const view = qobject_cast<QQuickItem*>(list);
+    QVERIFY(view);
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    view->forceActiveFocus();
+    const auto view_end = [view] { return view->property("contentY").toReal() + view->height(); };
+    const qreal first_end = view_end();
+    for (int key = 0; key < 11; ++key) QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(list->property("currentIndex").toInt(), 11);
+    QVERIFY2(qml_test::PumpUntil([&] {
+        const QQuickItem* const last = RowAt(list, 11);
+        return last && last->y() + last->height() <= view_end() + 1;
+    }, qml_test::WAIT_BOUND), "the arrow keys do not scroll the list to its last row");
+    QVERIFY2(view_end() > first_end, "the rows fit without scrolling, too few for this test");
+}
+
+void QmlDebugWindowWiringTests::diagnosticsRowsInPlace()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    // By test id: the labels of the Widgets dialog.
+    const char* const labels[] = {
+        "Check total connections",
+        "Check outbound connections",
+        "Verify wallet is synced",
+        "Check client version",
+        "Verify BOINC path",
+        "Verify CPID has RAC",
+        "Verify CPID has active beacon",
+        "Verify CPID is valid",
+        "Verify clock",
+        "Verify outbound port works",
+        "Check difficulty",
+        "Check estimated time to stake ",
+    };
+    auto results = TwelveResults(interfaces::DiagnosticStatus::PASS);
+    for (interfaces::DiagnosticResult& result : results) {
+        result.result_string = "<b>result " + ToString(result.test_id) + "</b>";
+        result.tip_string = "tip " + ToString(result.test_id);
+    }
+    results[1].status = static_cast<int>(interfaces::DiagnosticStatus::WARNING);
+    results[2].status = static_cast<int>(interfaces::DiagnosticStatus::FAIL);
+    results[3].status = static_cast<int>(interfaces::DiagnosticStatus::NONE);
+    harness.node.setDiagnostics(results);
+    fe.attachModels(harness.bundle());
+    DebugWindow diagnostics(fe, DIAGNOSTICS_URL);
+    QQuickWindow* const window = diagnostics.window();
+    QVERIFY(window);
+    window->show();
+    QVERIFY(ValueOf(window, "MMPTheme.theme = MMPTheme.darkTheme").isValid());
+    QObject* const list = diagnostics.child("diagnosticsList");
+    QObject* const overall = diagnostics.child("diagnosticsOverall");
+    QVERIFY(list);
+    QVERIFY(overall);
+    QVERIFY(qml_test::PumpUntil([&] { return RowAt(list, 11) != nullptr; }, qml_test::WAIT_BOUND));
+    QVERIFY(Text(overall).isEmpty());
+
+    QVERIFY(fe.provider().diagnostics().run() != 0);
+    QCOMPARE(Text(overall), QStringLiteral("Testing..."));
+    QCOMPARE(ColorOf(overall), QColor("#b9bbbe"));
+    QVERIFY(qml_test::PumpUntil([&] { return !fe.provider().diagnostics().running(); }, qml_test::WAIT_BOUND));
+    const auto result_item = [&](int id) {
+        return ItemWithText(RowAt(list, id), QString::fromStdString(results[id].result_string));
+    };
+    for (int id = 0; id < 12; ++id) {
+        QQuickItem* const row = RowAt(list, id);
+        QVERIFY2(row, labels[id]);
+        QVERIFY2(ItemWithText(row, QString::fromLatin1(labels[id])), labels[id]);
+        QQuickItem* const result = result_item(id);
+        QVERIFY2(result, labels[id]);
+        QCOMPARE(result->property("textFormat").toInt(), int(Qt::PlainText));
+        QCOMPARE(ValueOf(row, "Accessible.name").toString(),
+                 QString::fromLatin1(labels[id]) + QLatin1Char(' ') + Text(result));
+        QCOMPARE(ValueOf(row, "Accessible.description").toString(), QString::fromStdString(results[id].tip_string));
+    }
+
+    QCOMPARE(ColorOf(result_item(0)), QColor("#2ac940"));
+    QCOMPARE(ColorOf(result_item(1)), QColor("#f5a623"));
+    QCOMPARE(ColorOf(result_item(2)), QColor("#ed5144"));
+    QCOMPARE(ColorOf(result_item(3)), QColor("#b9bbbe"));
+    QCOMPARE(Text(overall), QStringLiteral("Failed"));
+    QCOMPARE(ColorOf(overall), QColor("#ed5144"));
+    QVERIFY(ValueOf(window, "MMPTheme.theme = MMPTheme.lightTheme").isValid());
+    QCOMPARE(ColorOf(result_item(1)), QColor("#b36b00"));
+    QCOMPARE(ColorOf(result_item(3)), QColor("#5c5f65"));
+}
+
+void QmlDebugWindowWiringTests::diagnosticsTips()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    auto results = TwelveResults(interfaces::DiagnosticStatus::PASS);
+    results[8].status = static_cast<int>(interfaces::DiagnosticStatus::WARNING);
+    results[8].tip_string = "<b>A tip</b> of more than one line: it explains the result, and it says what the user can do "
+                            "about it, in one or two sentences that do not fit beside each other.";
+    harness.node.setDiagnostics(results);
+    fe.attachModels(harness.bundle());
+    Diagnostics& adapter = fe.provider().diagnostics();
+    DebugWindow diagnostics(fe, DIAGNOSTICS_URL);
+    QQuickWindow* const window = diagnostics.window();
+    QVERIFY(window);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QObject* const list = diagnostics.child("diagnosticsList");
+    auto* const overall = qobject_cast<QQuickItem*>(diagnostics.child("diagnosticsOverall"));
+    QVERIFY(list);
+    QVERIFY(overall);
+    QVERIFY(qml_test::PumpUntil([&] { return RowAt(list, 10) != nullptr && RowAt(list, 10)->y() > 0; }, qml_test::WAIT_BOUND));
+    QObject* const row_tip = ToolTipOf(RowAt(list, 8));
+    QObject* const empty_tip = ToolTipOf(RowAt(list, 10));
+    QObject* const overall_tip = ToolTipOf(overall->parentItem());
+    QVERIFY(row_tip);
+    QVERIFY(empty_tip);
+    QVERIFY(overall_tip);
+
+    // Without a result there is no tip to show.
+    QVERIFY(MoveMouseOver(overall->parentItem()));
+    QVERIFY(qml_test::PumpUntil([&] { return IsHovered(overall->parentItem()); }, qml_test::WAIT_BOUND));
+    qml_test::PumpFor(50ms);
+    QVERIFY2(!IsShown(overall_tip), "an empty tip is shown for the overall result");
+
+    QVERIFY(adapter.run() != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return !adapter.running(); }, qml_test::WAIT_BOUND));
+    QVERIFY(MoveMouseOver(RowAt(list, 8)));
+    QVERIFY2(qml_test::PumpUntil([&] { return IsShown(row_tip); }, qml_test::WAIT_BOUND), "the row's tip is not shown");
+    QCOMPARE(Text(row_tip), QString::fromStdString(results[8].tip_string));
+    auto* const content = row_tip->property("contentItem").value<QQuickItem*>();
+    QVERIFY(content);
+    QCOMPARE(Text(content), Text(row_tip));
+    QCOMPARE(content->property("textFormat").toInt(), int(Qt::PlainText));
+    QVERIFY2(row_tip->property("width").toReal() <= 350, "the tip is not limited in width");
+    QVERIFY(content->property("lineCount").toInt() > 1);
+
+    QVERIFY(MoveMouseOver(RowAt(list, 10)));
+    QVERIFY2(qml_test::PumpUntil([&] { return !IsShown(row_tip); }, qml_test::WAIT_BOUND), "the tip stays when the mouse has gone");
+    QVERIFY(qml_test::PumpUntil([&] { return IsHovered(RowAt(list, 10)); }, qml_test::WAIT_BOUND));
+    qml_test::PumpFor(50ms);
+    QVERIFY2(!IsShown(empty_tip), "an empty tip is shown for a row");
+
+    QVERIFY(MoveMouseOver(overall->parentItem()));
+    QVERIFY2(qml_test::PumpUntil([&] { return IsShown(overall_tip); }, qml_test::WAIT_BOUND), "the overall tip is not shown");
+    QVERIFY(!Text(overall_tip).isEmpty());
+    QCOMPARE(Text(overall_tip), adapter.overallTip());
+}
+
+void QmlDebugWindowWiringTests::reopenedWindowsKeepTheirState()
+{
+    qml_test::Latch latch;
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    // On a failed check the call is let go before the pool is joined.
+    qml_test::ScopeExit release([&latch] { latch.open = true; });
+    harness.node.setDiagnostics(TwelveResults(interfaces::DiagnosticStatus::PASS));
+    harness.node.m_diagnostics_latch = &latch;
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    auto* const main = fe.rootObject()->property("mainWindow").value<QObject*>();
+    QVERIFY(main);
+    // The main window is an ancestor of every window it opened.
+    const auto child = [main](const char* name) { return main->findChild<QObject*>(QString::fromLatin1(name)); };
+    QVERIFY(ClickArea(child("connectionIcon")));
+    QVERIFY(ClickArea(child("informationTab")));
+    Diagnostics& adapter = fe.provider().diagnostics();
+
+    QVERIFY(ClickButton(child("diagnosticsButton")));
+    QPointer<QObject> window = child("diagnosticsWindow");
+    QVERIFY(window);
+    QVERIFY2(!adapter.running(), "opening the window started a run");
+    QVERIFY(Text(child("diagnosticsOverall")).isEmpty());
+    QVERIFY(IsEnabled(child("diagnosticsTestButton")));
+    QVERIFY(ClickButton(child("diagnosticsTestButton")));
+    QVERIFY(adapter.running());
+    QVERIFY2(!IsEnabled(child("diagnosticsTestButton")), "a second run can be asked for while one is going");
+
+    // Closed while the run is going, and opened again: the run goes on.
+    QVERIFY(ClickButton(child("diagnosticsCloseButton")));
+    QVERIFY2(PumpUntilGone(window), "the closed window was not destroyed");
+    QVERIFY(adapter.running());
+    QVERIFY(ClickButton(child("diagnosticsButton")));
+    window = child("diagnosticsWindow");
+    QVERIFY(window);
+    QVERIFY(IsShown(window));
+    QCOMPARE(Text(child("diagnosticsOverall")), QStringLiteral("Testing..."));
+    QVERIFY(!IsEnabled(child("diagnosticsTestButton")));
+    latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return !adapter.running(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Text(child("diagnosticsOverall")), QStringLiteral("Passed"));
+    QVERIFY2(IsEnabled(child("diagnosticsTestButton")), "no further run can be asked for");
+
+    // Opened once more, it shows the last results.
+    QVERIFY(ClickButton(child("diagnosticsCloseButton")));
+    QVERIFY(PumpUntilGone(window));
+    QVERIFY(ClickButton(child("diagnosticsButton")));
+    QCOMPARE(Text(child("diagnosticsOverall")), QStringLiteral("Passed"));
+    QVERIFY(IsEnabled(child("diagnosticsTestButton")));
+    ReapPool();
+    QCOMPARE(harness.node.m_diagnostics_calls.load(), 1);
+
+    for (int time = 0; time < 2; ++time) {
+        QVERIFY(ClickButton(child("commandLineOptionsButton")));
+        window = child("commandLineOptionsWindow");
+        QVERIFY(window);
+        QVERIFY(IsShown(window));
+        QVERIFY(!Text(child("commandLineOptionsText")).isEmpty());
+        QCOMPARE(Text(child("commandLineOptionsText")), fe.provider().debugInfo().commandLineHelpOptions());
+        QVERIFY(ClickButton(child("commandLineOptionsOkButton")));
+        QVERIFY(PumpUntilGone(window));
+    }
+}
+
+void QmlDebugWindowWiringTests::childWindowTexts()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    DebugWindow debug(fe);
+    QVERIFY(debug.window());
+    QCOMPARE(Text(debug.child("diagnosticsButton")), QStringLiteral("Diagnostics"));
+    QCOMPARE(Text(debug.child("commandLineOptionsButton")), QStringLiteral("&Show"));
+    QVERIFY(ItemWithText(debug.window()->contentItem(), QStringLiteral("Command-line options")));
+
+    DebugWindow diagnostics(fe, DIAGNOSTICS_URL);
+    QVERIFY(diagnostics.window());
+    QCOMPARE(diagnostics.window()->title(), QStringLiteral("Diagnostics"));
+    QCOMPARE(Text(diagnostics.child("diagnosticsTestButton")), QStringLiteral("Test"));
+    QCOMPARE(Text(diagnostics.child("diagnosticsCloseButton")), QStringLiteral("Close"));
+    QVERIFY(ItemWithText(diagnostics.window()->contentItem(), QStringLiteral("Overall Result")));
+
+    DebugWindow options(fe, OPTIONS_URL);
+    QVERIFY(options.window());
+    QCOMPARE(options.window()->title(), QStringLiteral("Gridcoin"));
+    QCOMPARE(Text(options.child("commandLineOptionsOkButton")), QStringLiteral("OK"));
+    QQuickItem* const header =
+        ItemWithText(options.window()->contentItem(), fe.provider().debugInfo().commandLineHelpHeader());
+    QVERIFY2(header, "the version and the usage line are not shown");
+    QCOMPARE(header->property("textFormat").toInt(), int(Qt::PlainText));
+    // The options can be copied and not changed.
+    QObject* const text = options.child("commandLineOptionsText");
+    QVERIFY(text);
+    QVERIFY(text->property("readOnly").toBool());
+    QVERIFY(text->property("selectByMouse").toBool());
+}
+
+void QmlDebugWindowWiringTests::childWindowsByKeyboard()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    const QList<QKeySequence> close_keys = QKeySequence::keyBindings(QKeySequence::Close);
+    QVERIFY(!close_keys.isEmpty());
+
+    DebugWindow diagnostics(fe, DIAGNOSTICS_URL);
+    QQuickWindow* const window = diagnostics.window();
+    QVERIFY(window);
+    window->show();
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto* const list = qobject_cast<QQuickItem*>(diagnostics.child("diagnosticsList"));
+    QVERIFY(list);
+    QVERIFY(qml_test::PumpUntil([&] { return RowAt(list, 1) != nullptr; }, qml_test::WAIT_BOUND));
+    // The mark of the current row lies under the row's texts.
+    const auto marked = [list](int index) {
+        QQuickItem* const row = RowAt(list, index);
+        return row && IsShown(row->childItems().value(0));
+    };
+    QVERIFY2(list->property("activeFocusOnTab").toBool(), "the Tab key does not reach the list");
+    QVERIFY(!marked(0));
+    list->forceActiveFocus();
+    QCOMPARE(list->property("currentIndex").toInt(), 0);
+    QVERIFY2(marked(0), "the current row is not marked");
+    QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(list->property("currentIndex").toInt(), 1);
+    QVERIFY(marked(1));
+    QVERIFY(!marked(0));
+    QTest::keySequence(window, close_keys.first());
+    QVERIFY2(!window->isVisible(), "the close key does not close the diagnostics window");
+
+    DebugWindow options(fe, OPTIONS_URL);
+    QVERIFY(options.window());
+    options.window()->show();
+    options.window()->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(options.window()));
+    QTest::keySequence(options.window(), close_keys.first());
+    QVERIFY2(!options.window()->isVisible(), "the close key does not close the options window");
 }
 
 void QmlDebugWindowWiringTests::closedWindowCountsOnce()

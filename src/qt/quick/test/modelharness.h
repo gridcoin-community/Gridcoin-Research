@@ -142,12 +142,13 @@ private:
 //! reads. getTotalBytesRecv counts the GUI thread's calls, which are the client
 //! model's poll, and can throw there as a call does whose connection was lost;
 //! it counts every other thread's, which are the traffic sampler's, apart from
-//! them. The peers, the bans and the core's paths are scripted, and the peer and
-//! ban commands recorded with their thread. The settings reads and writes take
-//! the lock, because the settings adapter reads them on the serial lane; a test
-//! reads the recorded batches through changeCalls(). handleRwSettingsUpdated
-//! keeps its callback, which fireRwSettingsUpdated() calls. With
-//! m_elevation_wallet set, changeSettings reads m_elevated from that wallet.
+//! them. The peers, the bans, the diagnostics and the core's paths are
+//! scripted, and the peer and ban commands recorded with their thread. The
+//! settings reads and writes take the lock, because the settings adapter reads
+//! them on the serial lane; a test reads the recorded batches through
+//! changeCalls(). handleRwSettingsUpdated keeps its callback, which
+//! fireRwSettingsUpdated() calls. With m_elevation_wallet set, changeSettings
+//! reads m_elevated from that wallet.
 //! m_before_change, when set, is called at the start of changeSettings; a test
 //! throws from it, as a call to a node that fails does. m_before_setting_bool
 //! is the same for getSettingBool, on whichever thread calls it.
@@ -195,6 +196,9 @@ public:
     std::atomic<int> m_get_banned_calls{0};
     std::atomic<bool> m_unban_result{false};
     std::atomic<bool> m_disconnect_result{false};
+    Latch* m_diagnostics_latch{nullptr};
+    std::atomic<int> m_diagnostics_calls{0};
+    std::atomic<std::thread::id> m_diagnostics_thread{};
     std::atomic<std::thread::id> m_core_paths_thread{};
 
     void setWarnings(std::string warnings)
@@ -246,6 +250,11 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_banned = std::move(banned);
     }
+    void setDiagnostics(std::vector<interfaces::DiagnosticResult> results)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_diagnostics = std::move(results);
+    }
     //! A copy of the recorded peer and ban commands.
     std::vector<PeerCall> peerCalls() const
     {
@@ -290,6 +299,14 @@ public:
     {
         record({"disconnectNode", node_id, 0, {}, std::this_thread::get_id()});
         return m_disconnect_result;
+    }
+    std::vector<interfaces::DiagnosticResult> runDiagnostics() override
+    {
+        m_diagnostics_thread = std::this_thread::get_id();
+        ++m_diagnostics_calls;
+        if (m_diagnostics_latch) m_diagnostics_latch->wait();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_diagnostics;
     }
     bool isTestNet() override { return m_testnet; }
     bool isMainNet() override { return m_mainnet; }
@@ -393,6 +410,7 @@ private:
     mutable std::mutex m_mutex;
     std::vector<interfaces::PeerInfo> m_peers;
     std::vector<interfaces::BannedNode> m_banned;
+    std::vector<interfaces::DiagnosticResult> m_diagnostics;
     std::vector<PeerCall> m_peer_calls;
     std::string m_warnings;
     std::string m_client_version;
