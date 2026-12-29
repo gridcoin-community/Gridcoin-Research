@@ -89,6 +89,17 @@ bool ReadTxFromDisk(CTransaction& tx, COutPoint prevout);
 //! Defaults to false, so callers with no block context are unaffected.
 bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_rules = false);
 
+//! The rules on how a transaction is written that need no coins.
+//!
+//! Below block version 16 no transaction may be written with a signature section: a release that
+//! does not know the marker reads such bytes as a transaction with no inputs and refuses it. From
+//! block version 16 a transaction's version is 1, 2 or 3, and it is written with a section exactly
+//! when its version is 3.
+//!
+//! \param v16_rules For a transaction in a block, whether the block's version is 16 or more. For the
+//! pool, whether the next block's is.
+bool CheckTransactionForm(const CTransaction& tx, CValidationState& state, bool v16_rules);
+
 //! \brief Check the validity of any contracts contained in the transaction.
 //!
 //! \param tx The transaction to check.

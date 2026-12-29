@@ -69,6 +69,31 @@ BOOST_AUTO_TEST_CASE(serialize_deserialize_roundtrip)
     BOOST_CHECK(psgt2.inputs[0].non_witness_utxo.GetHash() == prevTx.GetHash());
 }
 
+// The unsigned transaction is carried as its base part. A version 3 transaction that has no inputs yet
+// and exactly one output is written in the bytes that a reader of whole transactions takes for the
+// marker of a signature section. Read as a base part it is the transaction that was written.
+BOOST_AUTO_TEST_CASE(an_unsigned_version_3_transaction_with_no_inputs_is_carried_as_its_base_part)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 3;
+    mtx.nTime = 1700000100;
+    mtx.vout.push_back(CTxOut(49 * COIN, P2PKH(MakeKey().GetPubKey().GetID())));
+
+    const PartiallySignedTransaction psgt(mtx);
+    const std::vector<unsigned char> data = SerializePSGT(psgt);
+
+    PartiallySignedTransaction read;
+    std::string error;
+
+    BOOST_REQUIRE_MESSAGE(DecodeRawPSGT(read, EncodeBase64(data.data(), data.size()), error), error);
+    BOOST_CHECK_EQUAL(read.tx.nVersion, 3);
+    BOOST_CHECK(read.tx.vin.empty());
+    BOOST_REQUIRE_EQUAL(read.tx.vout.size(), 1u);
+    BOOST_CHECK(read.tx.vout[0] == mtx.vout[0]);
+    BOOST_CHECK(!read.tx.sig_section.has_value());
+    BOOST_CHECK(SerializePSGT(read) == data);
+}
+
 // ---------------------------------------------------------------------------
 // Test 2: Sign a PSGT input with a keystore.
 // ---------------------------------------------------------------------------

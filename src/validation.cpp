@@ -245,6 +245,38 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_
     return true;
 }
 
+bool CheckTransactionForm(const CTransaction& tx, CValidationState& state, const bool v16_rules)
+{
+    if (!v16_rules) {
+        // The score is the one a release that does not know the marker gives the same bytes where it reads
+        // them: without the marker they are a transaction with no inputs.
+        if (tx.sig_section.has_value()) {
+            return state.DoS(10, error("%s: a signature section below block version 16", __func__),
+                             "bad-txns-sigsection-early");
+        }
+
+        return true;
+    }
+
+    if (tx.nVersion < 1 || tx.nVersion > TX_SIGSECTION_VERSION) {
+        return state.DoS(100, error("%s: transaction version %d", __func__, tx.nVersion), "bad-txns-version");
+    }
+
+    // A coinbase spends no coin, so nothing would ever judge a section it held: it holds none.
+    if (tx.IsCoinBase() && tx.sig_section.has_value()) {
+        return state.DoS(100, error("%s: a coinbase with a signature section", __func__), "bad-cb-sigsection");
+    }
+
+    // A section in a transaction of another version cannot be read or written, so what is left to
+    // refuse is a version 3 transaction written without one.
+    if ((tx.nVersion == TX_SIGSECTION_VERSION) != tx.sig_section.has_value()) {
+        return state.DoS(100, error("%s: a version 3 transaction with no signature section", __func__),
+                         "bad-txns-sigsection-missing");
+    }
+
+    return true;
+}
+
 bool CheckContracts(const CTransaction& tx, CValidationState& state, const MapPrevTx& inputs, int block_height)
 {
     if (tx.nVersion <= 1) {
@@ -1601,6 +1633,10 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
 
     const bool v15_rules = block.nVersion >= 15;
 
+    // As for v15_rules: the block's own version says which rules it is under. AcceptBlock() holds the
+    // version to the height.
+    const bool v16_rules = block.nVersion >= 16;
+
     // A claim rides in the coinbase, and only there.
     //
     // The accounting below takes that as given. It measures the block with
@@ -1691,6 +1727,9 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
     {
         if (!CheckTransaction(tx, state, v15_rules))
             return error("%s: CheckTransaction failed", __func__);
+
+        if (!CheckTransactionForm(tx, state, v16_rules))
+            return error("%s: CheckTransactionForm failed", __func__);
 
         // ppcoin: check transaction timestamp
         if (block.GetBlockTime() < (int64_t)tx.nTime)
@@ -2287,6 +2326,22 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
 
     if (!CheckTransaction(tx, state))
         return error("AcceptToMemoryPool : CheckTransaction failed");
+
+    // The form is judged by the next block's version. While that is below 16 the one refusal is of a transaction
+    // written with a signature section. That refusal depends on this node's height and carries no misbehaviour
+    // score. In a block it keeps its score: there the block's own version decides.
+    const bool v16_form = IsV16Enabled(nBestHeight + 1);
+    CValidationState form_state;
+
+    if (!CheckTransactionForm(tx, form_state, v16_form)) {
+        // The form check has written its own line for this refusal: no second one here.
+        if (!v16_form) {
+            return state.Invalid(false, form_state.GetRejectReason());
+        }
+
+        return state.DoS(form_state.GetDoS(), error("AcceptToMemoryPool : CheckTransactionForm failed"),
+                         form_state.GetRejectReason());
+    }
 
     // Coinbase is only valid in a block, not as a loose transaction
     if (tx.IsCoinBase())

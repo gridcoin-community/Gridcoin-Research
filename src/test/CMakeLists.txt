@@ -64,6 +64,7 @@ add_executable(test_gridcoin
     # The dispatcher over every signature scheme, and the signing guard.
     sigscheme_node_tests.cpp
     sigscheme_tests.cpp
+    sigsection_tests.cpp
     diagnose_tests.cpp
     fees_tests.cpp
     file_transfer_tests.cpp

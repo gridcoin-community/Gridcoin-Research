@@ -181,6 +181,7 @@ enum
     SER_SKIPSIG         = (1 << 16),
     SER_BLOCKHEADERONLY = (1 << 17),
     SER_SKIPSUPERBLOCK  = (1 << 18),
+    SER_SKIPSIGSECTION  = (1 << 19), //!< a transaction is written and read as its base part: no marker, no signature section
 };
 
 //! Convert the reference base type to X, without changing constness or reference type.

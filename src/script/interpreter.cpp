@@ -1095,7 +1095,9 @@ uint256 SignatureHash(CScript scriptCode, const CTransaction& txTo, unsigned int
         LogPrintf("ERROR: SignatureHash() : nIn=%d out of range", nIn);
         return one;
     }
-    CMutableTransaction txTmp(txTo);
+    // A signature in an input's script is over the transaction's base part. It does not cover a
+    // signature section, whose entries are made after it or beside it.
+    CMutableTransaction txTmp = CMutableTransaction::BasePartOf(txTo);
 
     // In case concatenating two scripts ends up with two codeseparators,
     // or an extra one at the end, this prevents all those possible incompatibilities.
