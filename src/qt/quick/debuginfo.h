@@ -50,11 +50,12 @@ private:
 };
 
 //! The QML singleton `DebugInfo`: the facts of the debug window's Information
-//! tab, the scraper log and the debug log button. It is owned by QmlProvider,
-//! which hands QML this instance through create(). The node's version and
-//! debug log path are read at each attach, on the call runner's serial lane; with
-//! a connection to the core the path is the one Shell was told. Everything else
-//! comes from the client model and this process, without a node call.
+//! tab, the scraper log, the command-line options text and the debug log
+//! button. It is owned by QmlProvider, which hands QML this instance through
+//! create(). The node's version and debug log path are read at each attach, on
+//! the call runner's serial lane; with a connection to the core the path is the
+//! one Shell was told. Everything else comes from the client model and this
+//! process, without a node call.
 class DebugInfo : public QObject
 {
     Q_OBJECT
@@ -69,6 +70,8 @@ class DebugInfo : public QObject
     Q_PROPERTY(QString startupTime READ startupTime NOTIFY factsChanged)
     Q_PROPERTY(QString lastBlockTimeText READ lastBlockTimeText NOTIFY lastBlockTimeTextChanged)
     Q_PROPERTY(QAbstractItemModel* scraperLog READ scraperLog CONSTANT)
+    Q_PROPERTY(QString commandLineHelpHeader READ commandLineHelpHeader CONSTANT)
+    Q_PROPERTY(QString commandLineHelpOptions READ commandLineHelpOptions CONSTANT)
 
 public:
     //! `marker` identifies the provider that owns this instance; `shell` tells
@@ -102,6 +105,9 @@ public:
     QString startupTime() const { return m_startup_time; }
     QString lastBlockTimeText() const { return m_last_block_time_text; }
     QAbstractItemModel* scraperLog() { return &m_scraper_log; }
+    //! The two texts of GUIUtil::HelpMessageBox, built at the first read.
+    QString commandLineHelpHeader();
+    QString commandLineHelpOptions();
 
 signals:
     void factsChanged();
@@ -113,6 +119,7 @@ private:
     void deliverNodeFacts(uint64_t epoch, const NodeFacts& facts);
     //! Reads the pushed state; no node call.
     void updateLastBlockTime();
+    void buildCommandLineHelp();
 
     int m_marker;
     ShellAdapter& m_shell;
@@ -132,6 +139,8 @@ private:
     //! The debug log's path as the node told it; empty until then.
     std::string m_node_debug_log;
     ScraperLogModel m_scraper_log;
+    QString m_help_header;
+    QString m_help_options;
 };
 
 static_assert(!std::is_default_constructible_v<DebugInfo>,

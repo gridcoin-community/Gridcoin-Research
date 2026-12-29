@@ -11,6 +11,7 @@
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/shelladapter.h>
+#include <util.h>
 
 #include <openssl/crypto.h>
 
@@ -146,4 +147,27 @@ bool DebugInfo::openDebugLog()
     const std::string& path = info.active ? info.core_paths.debug_log : m_node_debug_log;
     if (path.empty()) return false;
     return OpenCoreFile(m_shell, path, info.core_other_account, QCoreApplication::translate("QObject", "debug log"));
+}
+
+void DebugInfo::buildCommandLineHelp()
+{
+    if (!m_help_header.isEmpty()) return;
+    // GUIUtil::HelpMessageBox's constructor.
+    const auto translate = [](const char* text) { return QCoreApplication::translate("GUIUtil::HelpMessageBox", text); };
+    m_help_header = QStringLiteral("gridcoinresearch ") + translate("version") + QStringLiteral(": ") +
+                    QString::fromStdString(FormatFullVersion()) + QStringLiteral("\n\n") + translate("Usage:") +
+                    QStringLiteral(" gridcoinresearch [") + translate("command-line options") + QStringLiteral("]\n");
+    m_help_options = QString::fromStdString(gArgs.GetHelpMessage());
+}
+
+QString DebugInfo::commandLineHelpHeader()
+{
+    buildCommandLineHelp();
+    return m_help_header;
+}
+
+QString DebugInfo::commandLineHelpOptions()
+{
+    buildCommandLineHelp();
+    return m_help_options;
 }
