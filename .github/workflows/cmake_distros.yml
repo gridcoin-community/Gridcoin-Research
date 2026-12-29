@@ -88,10 +88,11 @@ jobs:
             image: debian:sid
             prep_cmd: "apt-get update && apt-get install -y sudo git"
             build_args: ""
-            # Sid's libssl-dev is OpenSSL 4 while its libcurl is still linked
-            # against OpenSSL 3. Remove this once Debian has rebuilt curl; the
-            # check says so when the warning no longer occurs.
-            allow_warning: '/usr/bin/x86_64-linux-gnu-ld\.bfd: warning: libcrypto\.so\.3, needed by /usr/lib/x86_64-linux-gnu/libcurl\.so, may conflict with libcrypto\.so\.4'
+            # Sid's libssl-dev is OpenSSL 4 while some of its libraries are still
+            # linked against OpenSSL 3. Which one the linker names changes as Debian
+            # rebuilds them: libcurl first, then libldap. Remove this once they are
+            # all rebuilt; the check says so when the warning no longer occurs.
+            allow_warning: '/usr/bin/x86_64-linux-gnu-ld\.bfd: warning: libcrypto\.so\.3, needed by /usr/lib/x86_64-linux-gnu/lib[^ ,/]+, may conflict with libcrypto\.so\.4'
 
           # The oldest toolchain here: GCC 12 and Boost 1.74, the only Boost that
           # takes backup.cpp's Boost 1.74 branch. Ubuntu 22.04 ships the same Boost.
