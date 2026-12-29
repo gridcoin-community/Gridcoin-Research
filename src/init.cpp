@@ -291,13 +291,6 @@ void Shutdown(void* parg)
         threadGroup.interrupt_all();
         threadGroup.join_all();
 
-        // The scheduler thread is now stopped; drain any remaining background
-        // validation-interface callbacks on this thread, then detach the
-        // scheduler from CMainSignals (issue #3030, workstream B).
-        LogPrintf("INFO: %s: Flushing background validation callbacks.", __func__);
-        GetMainSignals().FlushBackgroundCallbacks();
-        GetMainSignals().UnregisterBackgroundSignalScheduler();
-
         LogPrintf("INFO: %s: Flushing wallet database.", __func__);
         bitdb.Flush(false);
 
@@ -314,6 +307,23 @@ void Shutdown(void* parg)
         if (g_stake_miner_thread.joinable()) {
             g_stake_miner_thread.join();
         }
+
+        // Before the wallet database is closed below: a call still running in an
+        // RPC worker can write to the wallet, which would open it again.
+        LogPrintf("INFO: %s: Stopping RPC threads.", __func__);
+        StopRPCThreads();
+
+        // Drain any remaining background validation-interface callbacks on this
+        // thread, then destroy the signals. Nothing holds the signals during a
+        // call, so every thread that can raise one must be stopped first: the
+        // scheduler, the net threads (ThreadMessageHandler accepts transactions
+        // and blocks), the stake miner and the RPC workers, all joined above.
+        // See issue #3649. A call from a multiprocess GUI is the exception: its
+        // connection is closed before Shutdown(), which does not wait for a call
+        // that is still running.
+        LogPrintf("INFO: %s: Flushing background validation callbacks.", __func__);
+        GetMainSignals().FlushBackgroundCallbacks();
+        GetMainSignals().UnregisterBackgroundSignalScheduler();
 
         // Coordinate block-file and block-index DB state before exit so a
         // clean shutdown never leaves the LevelDB index referencing flat-file
@@ -363,9 +373,6 @@ void Shutdown(void* parg)
 
         LogPrintf("INFO: %s: Final flush of wallet database and closing wallet database file.", __func__);
         bitdb.Flush(true);
-
-        LogPrintf("INFO: %s: Stopping RPC threads.", __func__);
-        StopRPCThreads();
 
         // Persist the unbroadcast set -- the node's own transactions that have not
         // yet been seen propagating -- so a restart does not silently drop them.

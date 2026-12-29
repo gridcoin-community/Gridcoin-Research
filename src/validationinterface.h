@@ -126,7 +126,9 @@ public:
 
     /** Register a CScheduler to give callbacks which should run in the background (may only be called once). */
     void RegisterBackgroundSignalScheduler(CScheduler& scheduler);
-    /** Unregister a CScheduler from giving callbacks; any pending background callbacks will be dropped. */
+    /** Unregister a CScheduler from giving callbacks; any pending background callbacks will be dropped.
+     *  This destroys the signals, and the methods below do not guard against that: call it only once
+     *  every thread that can call them has been joined. */
     void UnregisterBackgroundSignalScheduler();
     /** Call any remaining callbacks on the calling thread. */
     void FlushBackgroundCallbacks();

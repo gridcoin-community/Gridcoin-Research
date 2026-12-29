@@ -27,7 +27,7 @@ import socket
 import time
 
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import rpc_port
+from test_framework.util import assert_equal, assert_greater_than, rpc_port
 
 
 class FeatureShutdownTest(GridcoinTestFramework):
@@ -84,8 +84,28 @@ class FeatureShutdownTest(GridcoinTestFramework):
             # asserts a clean (exit code 0) shutdown; a pre-fix binary hangs here.
             node.wait_until_stopped(timeout=60)
             self.log.info("Daemon shut down cleanly with an in-service RPC socket held open")
+            self.check_signals_outlive_threads(node)
         finally:
             raw.close()
+
+    def check_signals_outlive_threads(self, node):
+        """The validation signals go only after every thread that raises them (issue #3649).
+
+        A thread that raises a signal while Shutdown() destroys it reads freed memory. That
+        needs an unlucky moment, so check the order of the shutdown steps in the log instead.
+        """
+        self.log.info("The threads that raise validation signals stop before the signals are destroyed")
+        with open(node.debug_log_path, encoding='utf-8') as log_file:
+            log = log_file.read()
+
+        signals = "INFO: Shutdown: Flushing background validation callbacks."
+        assert_equal(log.count(signals), 1)
+        for stopped in ("ThreadMessageHandler exited", "ThreadStakeMiner exited", "Stop RPC IO service"):
+            assert_equal(log.count(stopped), 1)
+            assert_greater_than(log.index(signals), log.index(stopped))
+
+        # A call still running in an RPC worker can write to the wallet.
+        assert_greater_than(log.index("INFO: Shutdown: Final flush of wallet database"), log.index("Stop RPC IO service"))
 
 
 if __name__ == "__main__":
