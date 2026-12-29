@@ -21,6 +21,19 @@ Rectangle {
         SendCoins.send()
     }
 
+    AddressPicker {
+        id: addressPicker
+        objectName: "addressPicker"
+        // The recipient row it was opened from.
+        property int row: -1
+        // The label is updateRecipient's work.
+        onPicked: (address) => {
+            SendCoins.updateRecipient(addressPicker.row, {"recipient": address})
+            var recipientRow = outputList.itemAtIndex(addressPicker.row)
+            if (recipientRow) recipientRow.focusAmount()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -130,6 +143,8 @@ Rectangle {
                             })
                         }
 
+                        function focusAmount() { transactionAmountEdit.forceActiveFocus() }
+
                         ColumnLayout {
                             id: delegateLayout
                             anchors.fill: parent
@@ -165,7 +180,13 @@ Rectangle {
                                     }
                                     Button {
                                         id: dropdownButton
+                                        objectName: "recipientPicker"
                                         icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_open_menu_light.svg","qrc:/icons/buttons/ic_btn_open_menu_dark.svg")
+                                        enabled: !SendCoins.busy
+                                        onClicked: {
+                                            addressPicker.row = index
+                                            addressPicker.open()
+                                        }
                                     }
                                     Button {
                                         id: clipboardButton
