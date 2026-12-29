@@ -16,7 +16,11 @@
 
 #include <test/test_gridcoin.h>
 
+#include <consensus/consensus.h>
 #include <net_processing.h>
+#include <primitives/sigsection.h>
+#include <primitives/transaction.h>
+#include <sigscheme.h>
 #include <stdexcept>
 #include <stdint.h>
 
@@ -26,6 +30,7 @@ extern unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans) EXCLUSIVE_LOCKS_
 extern std::map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
 extern unsigned int ExpireOrphanTransactions(const int64_t now);
 extern std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_main);
+extern uint64_t nOrphanTransactionsSize GUARDED_BY(cs_main);
 
 // The orphan-tx tests below are single-threaded and drive
 // AddOrphanTx / LimitOrphanTxSize / mapOrphanTransactions directly. All
@@ -320,6 +325,170 @@ BOOST_AUTO_TEST_CASE(DoS_orphan_tx_expiry) NO_THREAD_SAFETY_ANALYSIS
     BOOST_CHECK(mapOrphanTransactionsByPrev.empty());
 
     SetMockTime(0);
+}
+
+namespace {
+//! The bytes a transaction is written in for the network.
+unsigned int WholeSize(const CTransaction& tx)
+{
+    return GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+}
+
+//! A transaction that waits for a parent this node will never see, with one output whose script is
+//! `script_size` bytes. With `entries` above zero it is version 3 and holds a signature section of that
+//! many entries of the hash-based algorithm's lengths. Holding a transaction asks nothing of it but
+//! its form, so nothing here is signed.
+CTransaction WaitingTransaction(const size_t script_size, const unsigned int entries)
+{
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout.n = 0;
+    mtx.vin[0].prevout.hash = InsecureRand256();
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 1 * CENT;
+
+    const std::vector<unsigned char> script_bytes(script_size, OP_NOP);
+    mtx.vout[0].scriptPubKey = CScript(script_bytes.begin(), script_bytes.end());
+
+    if (entries > 0) {
+        const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
+        const sigscheme::Form& form = sigscheme::GetForm(algorithm);
+
+        mtx.nVersion = 3;
+        mtx.sig_section.emplace();
+
+        for (unsigned int i = 0; i < entries; ++i) {
+            TxSignatureEntry entry;
+            entry.algorithm = algorithm;
+            entry.public_key.assign(form.public_key_size, static_cast<unsigned char>(i));
+            entry.inputs = {0};
+            entry.signature.assign(form.signature_size, static_cast<unsigned char>(i));
+
+            mtx.sig_section->entries.push_back(std::move(entry));
+        }
+    }
+
+    return CTransaction(mtx);
+}
+
+//! The sum of the sizes of the transactions held, worked out from the transactions themselves.
+uint64_t HeldBytes() NO_THREAD_SAFETY_ANALYSIS
+{
+    uint64_t total = 0;
+
+    for (const auto& held : mapOrphanTransactions) {
+        total += WholeSize(held.second.tx);
+    }
+
+    return total;
+}
+} // namespace
+
+//! A transaction is held for its parent when its base part is 5,000 bytes or less. For a transaction
+//! with no signature section that is the whole of it, as it always was. A section is not measured
+//! there: it is held with its transaction, and counted in the bytes of all held.
+BOOST_AUTO_TEST_CASE(DoS_orphan_tx_is_held_by_the_size_of_its_base_part) NO_THREAD_SAFETY_ANALYSIS
+{
+    LimitOrphanTxSize(0);
+    BOOST_REQUIRE(mapOrphanTransactions.empty());
+    BOOST_REQUIRE_EQUAL(nOrphanTransactionsSize, 0u);
+
+    BOOST_CHECK_EQUAL(MAX_ORPHAN_TX_BASE_SIZE, 5000u);
+
+    // A script of 300 bytes or more is written with a length of three bytes, so the script's size moves
+    // the transaction's size byte for byte.
+    const size_t script_at_bound = 4000 + (MAX_ORPHAN_TX_BASE_SIZE - WholeSize(WaitingTransaction(4000, 0)));
+
+    const CTransaction plain_at_bound = WaitingTransaction(script_at_bound, 0);
+    const CTransaction plain_over = WaitingTransaction(script_at_bound + 1, 0);
+
+    BOOST_REQUIRE_EQUAL(WholeSize(plain_at_bound), 5000u);
+    BOOST_REQUIRE_EQUAL(WholeSize(plain_over), 5001u);
+
+    BOOST_CHECK(AddOrphanTx(plain_at_bound));
+    BOOST_CHECK(!AddOrphanTx(plain_over));
+    BOOST_CHECK_EQUAL(mapOrphanTransactions.size(), 1u);
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, 5000u);
+
+    // With a section: the base part alone is measured against the 5,000.
+    const size_t v3_script_at_bound = 4000 + (MAX_ORPHAN_TX_BASE_SIZE
+        - (WholeSize(WaitingTransaction(4000, 2)) - GetSigSectionSize(WaitingTransaction(4000, 2))));
+
+    const CTransaction section_at_bound = WaitingTransaction(v3_script_at_bound, 2);
+    const CTransaction section_over = WaitingTransaction(v3_script_at_bound + 1, 2);
+
+    BOOST_REQUIRE_EQUAL(WholeSize(section_at_bound) - GetSigSectionSize(section_at_bound), 5000u);
+    BOOST_REQUIRE_EQUAL(WholeSize(section_over) - GetSigSectionSize(section_over), 5001u);
+    BOOST_REQUIRE_GT(WholeSize(section_at_bound), 20000u);
+
+    BOOST_CHECK(AddOrphanTx(section_at_bound));
+    BOOST_CHECK(!AddOrphanTx(section_over));
+    BOOST_CHECK_EQUAL(mapOrphanTransactions.size(), 2u);
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, 5000u + WholeSize(section_at_bound));
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, HeldBytes());
+
+    // The same transaction is not held, or counted, twice.
+    BOOST_CHECK(!AddOrphanTx(section_at_bound));
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, HeldBytes());
+
+    // What leaves is taken off the count, whichever way it leaves.
+    BOOST_CHECK_EQUAL(LimitOrphanTxSize(1), 1u);
+    BOOST_CHECK_EQUAL(mapOrphanTransactions.size(), 1u);
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, HeldBytes());
+
+    BOOST_CHECK_EQUAL(ExpireOrphanTransactions(GetAdjustedTime() + ORPHAN_TX_EXPIRE_SECONDS + 1), 1u);
+    BOOST_CHECK(mapOrphanTransactions.empty());
+    BOOST_CHECK(mapOrphanTransactionsByPrev.empty());
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, 0u);
+}
+
+//! The bytes of all transactions held are bounded together at 50,000,000: what 10,000 transactions of
+//! 5,000 bytes come to, so transactions with no section are bounded by their count before they reach it,
+//! as they always were. Transactions that bring a section reach it sooner, and then some are let go
+//! until the rest fit.
+BOOST_AUTO_TEST_CASE(DoS_orphan_tx_bytes_are_bounded_together) NO_THREAD_SAFETY_ANALYSIS
+{
+    LimitOrphanTxSize(0);
+    BOOST_REQUIRE(mapOrphanTransactions.empty());
+    BOOST_REQUIRE_EQUAL(nOrphanTransactionsSize, 0u);
+
+    BOOST_CHECK_EQUAL(MAX_ORPHAN_TRANSACTIONS, 10000u);
+    BOOST_CHECK_EQUAL(MAX_ORPHAN_TRANSACTIONS_SIZE, 50000000u);
+
+    // Twenty hash-based entries: the largest section relay passes, near enough.
+    const unsigned int each = WholeSize(WaitingTransaction(100, 20));
+    BOOST_REQUIRE_GT(each, 150000u);
+    BOOST_REQUIRE_LT(each, 165000u);
+
+    const unsigned int fit = MAX_ORPHAN_TRANSACTIONS_SIZE / each;
+
+    for (unsigned int i = 0; i < fit; ++i) {
+        BOOST_REQUIRE(AddOrphanTx(WaitingTransaction(100, 20)));
+    }
+
+    BOOST_REQUIRE_EQUAL(nOrphanTransactionsSize, uint64_t{fit} * each);
+    BOOST_REQUIRE_LE(nOrphanTransactionsSize, MAX_ORPHAN_TRANSACTIONS_SIZE);
+
+    // Within the bound, and far under the count: nothing is let go.
+    BOOST_CHECK_EQUAL(LimitOrphanTxSize(MAX_ORPHAN_TRANSACTIONS), 0u);
+    BOOST_CHECK_EQUAL(mapOrphanTransactions.size(), fit);
+
+    // Three more take the bytes past the bound: three are let go, whichever they are, and the rest fit.
+    for (unsigned int i = 0; i < 3; ++i) {
+        BOOST_REQUIRE(AddOrphanTx(WaitingTransaction(100, 20)));
+    }
+
+    BOOST_REQUIRE_GT(nOrphanTransactionsSize, MAX_ORPHAN_TRANSACTIONS_SIZE);
+
+    BOOST_CHECK_EQUAL(LimitOrphanTxSize(MAX_ORPHAN_TRANSACTIONS), 3u);
+    BOOST_CHECK_EQUAL(mapOrphanTransactions.size(), fit);
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, uint64_t{fit} * each);
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, HeldBytes());
+
+    LimitOrphanTxSize(0);
+    BOOST_CHECK(mapOrphanTransactions.empty());
+    BOOST_CHECK(mapOrphanTransactionsByPrev.empty());
+    BOOST_CHECK_EQUAL(nOrphanTransactionsSize, 0u);
 }
 
 BOOST_AUTO_TEST_CASE(DoS_validation_state)

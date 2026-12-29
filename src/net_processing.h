@@ -53,6 +53,8 @@ void ResendUnbroadcastTransactions();
 struct COrphanTx {
     CTransaction tx;
     int64_t time_received;
+    //! The bytes the transaction is written in for the network, its signature section included.
+    unsigned int size;
 };
 
 //! \brief How long an orphan transaction may sit before it is swept.

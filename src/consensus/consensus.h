@@ -29,6 +29,12 @@ static const unsigned int MAX_STANDARD_TX_SIZE = MAX_BLOCK_SIZE_GEN/5;
 static const unsigned int MAX_BLOCK_SIGOPS = MAX_BLOCK_SIZE/50;
 /** The maximum number of orphan transactions kept in memory */
 static const unsigned int MAX_ORPHAN_TRANSACTIONS = MAX_BLOCK_SIZE/100;
+/** The most bytes of an orphan transaction's base part: the whole of a transaction with no signature section */
+static const unsigned int MAX_ORPHAN_TX_BASE_SIZE = 5000;
+/** The most bytes of all orphan transactions kept in memory, their signature sections included. It is what
+ * MAX_ORPHAN_TRANSACTIONS of the largest base part come to, so transactions with no section are bounded by
+ * their count before they reach it. */
+static const uint64_t MAX_ORPHAN_TRANSACTIONS_SIZE = uint64_t{MAX_ORPHAN_TRANSACTIONS} * MAX_ORPHAN_TX_BASE_SIZE;
 /** The maximum number of entries in an 'inv' protocol message */
 static const unsigned int MAX_INV_SZ = 50000;
 /** Fees smaller than this (in satoshi) are considered zero fee (for transaction creation) */

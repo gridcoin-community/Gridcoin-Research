@@ -253,6 +253,8 @@ void ResendUnbroadcastTransactions()
 
 map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
 map<uint256, set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_main);
+//! The bytes of all the transactions in mapOrphanTransactions (COrphanTx::size).
+uint64_t nOrphanTransactionsSize GUARDED_BY(cs_main) = 0;
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -270,19 +272,24 @@ bool AddOrphanTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     // large transaction with a missing parent then we assume
     // it will rebroadcast it later, after the parent transaction(s)
     // have been mined or received.
-    // MAX_ORPHAN_TRANSACTIONS is MAX_BLOCK_SIZE/100 = 10,000, and each is at
-    // most 5,000 bytes, so the pool is bounded at ~50 MB -- not the 500 MB this
-    // comment claimed before, which was out by a factor of ten.
+    // MAX_ORPHAN_TRANSACTIONS is MAX_BLOCK_SIZE/100 = 10,000. A transaction is held only if its base part, which
+    // for a transaction with no signature section is the whole of it, is at most 5,000 bytes. A section is held
+    // with its transaction and is not measured here: the bytes of all held, sections included, are bounded
+    // together at 50 MB (LimitOrphanTxSize()), which is what 10,000 transactions of 5,000 bytes come to.
 
-    size_t nSize = GetSerializeSize(tx, SER_NETWORK, CTransaction::CURRENT_VERSION);
+    const unsigned int section_size = GetSigSectionSize(tx);
+    const size_t nSize = GetSerializeSize(tx, SER_NETWORK, CTransaction::CURRENT_VERSION) - section_size;
 
-    if (nSize > 5000)
+    if (nSize > MAX_ORPHAN_TX_BASE_SIZE)
     {
         LogPrint(BCLog::LogFlags::MEMPOOL, "ignoring large orphan tx (size: %" PRIszu ", hash: %s)", nSize, hash.ToString().substr(0,10));
         return false;
     }
 
-    mapOrphanTransactions[hash] = COrphanTx { tx, GetAdjustedTime() };
+    const unsigned int whole_size = nSize + section_size;
+
+    mapOrphanTransactions[hash] = COrphanTx { tx, GetAdjustedTime(), whole_size };
+    nOrphanTransactionsSize += whole_size;
     for (auto const& txin : tx.vin)
         mapOrphanTransactionsByPrev[txin.prevout.hash].insert(hash);
 
@@ -301,13 +308,17 @@ void static EraseOrphanTx(uint256 hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         if (mapOrphanTransactionsByPrev[txin.prevout.hash].empty())
             mapOrphanTransactionsByPrev.erase(txin.prevout.hash);
     }
+    nOrphanTransactionsSize -= mapOrphanTransactions[hash].size;
     mapOrphanTransactions.erase(hash);
 }
 
 unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     unsigned int nEvicted = 0;
-    while (mapOrphanTransactions.size() > nMaxOrphans)
+    // The count is bounded as it always was, and with it the bytes of all held, which only transactions
+    // that bring a signature section can take past their bound before the count.
+    while (!mapOrphanTransactions.empty()
+           && (mapOrphanTransactions.size() > nMaxOrphans || nOrphanTransactionsSize > MAX_ORPHAN_TRANSACTIONS_SIZE))
     {
         // Evict a random orphan:
         uint256 randomhash = GetRandHash();
