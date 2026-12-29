@@ -356,3 +356,7 @@ bool IsValidDestination(const CTxDestination& dest) {
 bool IsPostQuantumDestination(const CTxDestination& dest) {
     return std::holds_alternative<TwoPartAddressHash>(dest) || std::holds_alternative<ScriptAddressHash>(dest);
 }
+
+bool IsPostQuantumOutputType(const txnouttype type) {
+    return type == TX_TWO_PART_ADDRESS || type == TX_SCRIPT_ADDRESS;
+}

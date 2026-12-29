@@ -5,6 +5,8 @@
 #include <validation.h>
 #include <chainparams.h>
 #include <clientversion.h>
+#include <consensus/sigsection.h>
+#include <sigscheme.h>
 #include <policy/policy.h>
 #include <gridcoin/superblock.h>
 #include <gridcoin/contract/contract.h>
@@ -1045,6 +1047,330 @@ BOOST_AUTO_TEST_CASE(an_empty_block_is_refused_before_vtx_is_read)
     // Must return false rather than crash. Before the guard was hoisted this
     // dereferenced vtx[0] on an empty vector.
     BOOST_CHECK(!CheckBlock(block, state, 1, false, false, false, false));
+}
+
+namespace {
+//! A hash-based key made from a seed of one repeated byte, with its identifier on the selected chain.
+struct OwnerKey
+{
+    sigscheme::SecretBytes secret;
+    std::vector<unsigned char> pub;
+    uint256 id;
+
+    explicit OwnerKey(const unsigned char seed_byte)
+    {
+        const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
+        const std::vector<unsigned char> seed(sigscheme::GetForm(algorithm).seed_size, seed_byte);
+
+        BOOST_REQUIRE(sigscheme::MakeKey(algorithm, seed, secret, pub));
+
+        const std::optional<uint256> key_id = sigscheme::KeyIdentifier(SignatureSchemes().Network(), algorithm, pub);
+
+        BOOST_REQUIRE(key_id.has_value());
+
+        id = *key_id;
+    }
+};
+
+//! The script of the two-part address of an owner's key with no staker, on the selected chain.
+CScript TwoPartScript(const OwnerKey& owner)
+{
+    const TwoPartAddressHash hash(SignatureSchemes().Network(), owner.id, uint256());
+
+    return CScript() << OP_1 << std::vector<unsigned char>(hash.begin(), hash.end());
+}
+
+//! Make `spender` a version 3 transaction whose section shows the owner's address and holds the
+//! owner's entry for the positions given, signed for the height given over the coins given.
+void SignSection(CMutableTransaction& spender, const std::vector<CTxOut>& coins, const OwnerKey& owner,
+                 std::vector<uint32_t> positions, const int height)
+{
+    const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
+
+    TxShownTwoPartAddress shown;
+    shown.owner_key_id = owner.id;
+
+    TxSignatureEntry entry;
+    entry.algorithm = algorithm;
+    entry.public_key = owner.pub;
+    entry.inputs = std::move(positions);
+    entry.signature.assign(sigscheme::GetForm(algorithm).signature_size, 0);
+
+    spender.nVersion = 3;
+    spender.sig_section.emplace();
+    spender.sig_section->addresses.emplace_back(shown);
+    spender.sig_section->entries.push_back(entry);
+
+    const uint256 payload = sigsection::EntryPayload(sigsection::ComputeTxDigests(CTransaction(spender), coins),
+                                                     entry.inputs);
+
+    BOOST_REQUIRE(SignatureSchemes().Sign(algorithm, sigscheme::Role::OWN, height, sigscheme::SignedKind::TRANSACTION,
+                                          Span<const unsigned char>(payload.begin(), payload.size()), owner.secret,
+                                          owner.pub, spender.sig_section->entries[0].signature)
+                  == sigscheme::SignResult::OK);
+}
+
+//! Connect `tx` on the path the pool takes, at an index of the height given, so that the transaction
+//! is judged for the height after it. Each previous transaction's first output is unspent.
+bool ConnectForPool(const std::vector<CTransaction>& previous, const CTransaction& tx, const int index_height,
+                    CValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CBlockIndex index;
+    index.nHeight = index_height;
+
+    MapPrevTx inputs;
+
+    for (const CTransaction& prev : previous) {
+        CTxIndex txindex;
+        txindex.vSpent.resize(prev.vout.size());
+        inputs[prev.GetHash()] = {txindex, prev};
+    }
+
+    CTxDB txdb("r");
+    std::map<uint256, CTxIndex> test_pool;
+
+    return ConnectInputs(tx, state, txdb, inputs, test_pool, CDiskTxPos(1, 1, 1), &index, /*fBlock=*/false,
+                         /*fMiner=*/false);
+}
+} // namespace
+
+//!
+//! Below the version 16 gate a coin whose script has the shape of a two-part address is what it was:
+//! spendable by anyone before version 15, whose pushes leave a true value on top, and by nobody from
+//! version 15, which holds a spend to one value left on the stack. A signature section changes
+//! neither: below the gate the input connection does not read one, and a transaction that holds one
+//! is refused before it gets here.
+//!
+BOOST_AUTO_TEST_CASE(below_the_v16_gate_a_new_shape_coin_is_judged_by_scripts_as_before)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const OwnerKey owner(0x61);
+
+    CMutableTransaction prev;
+    CMutableTransaction plain;
+    MakeSpend(TwoPartScript(owner), prev, plain);
+
+    // The gate is two blocks after the index, so the transaction is judged one block below it. The
+    // schedule has the algorithm from the gate, which is the height the section is signed for.
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", index_height + 2));
+    BOOST_REQUIRE(!IsV16Enabled(index_height + 1));
+    BOOST_REQUIRE(IsV16Enabled(index_height + 2));
+
+    CMutableTransaction with_section = plain;
+    SignSection(with_section, {CTransaction(prev).vout[0]}, owner, {0}, index_height + 2);
+
+    for (const CMutableTransaction& spender : {plain, with_section}) {
+        {
+            grc_test::V15HeightGuard v15_guard(std::numeric_limits<int>::max());
+            CValidationState state;
+
+            BOOST_CHECK(ConnectForPool({CTransaction(prev)}, CTransaction(spender), index_height, state));
+            BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+        }
+
+        {
+            grc_test::V15HeightGuard v15_guard(0);
+            CValidationState state;
+
+            BOOST_CHECK(!ConnectForPool({CTransaction(prev)}, CTransaction(spender), index_height, state));
+            BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+        }
+    }
+}
+
+//!
+//! From the version 16 gate such a coin is spent by the signature section and by nothing else: an
+//! input with an empty script, the address shown, and the owner's entry, whose signature is verified.
+//!
+BOOST_AUTO_TEST_CASE(from_the_v16_gate_a_new_shape_coin_is_spent_by_its_signature_section)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const int gate = index_height + 1;
+    const OwnerKey owner(0x61);
+    const OwnerKey other(0x62);
+
+    grc_test::V15HeightGuard v15_guard(0);
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+    BOOST_REQUIRE(IsV16Enabled(gate));
+
+    CMutableTransaction prev;
+    CMutableTransaction plain;
+    MakeSpend(TwoPartScript(owner), prev, plain);
+
+    const std::vector<CTransaction> previous = {CTransaction(prev)};
+    const std::vector<CTxOut> coins = {previous[0].vout[0]};
+
+    // With no section: the scripts that judged it below the gate are not asked.
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(plain), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-new-form-input-no-sigsection");
+    }
+
+    // With the owner's entry: accepted, at the cost of one verification.
+    CMutableTransaction good = plain;
+    SignSection(good, coins, owner, {0}, gate);
+
+    {
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(ConnectForPool(previous, CTransaction(good), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 1U);
+    }
+
+    // One bit of the signature changed.
+    {
+        CMutableTransaction bad_signature = good;
+        bad_signature.sig_section->entries[0].signature[1000] ^= 0x01;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(bad_signature), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-signature");
+    }
+
+    // An output changed after signing.
+    {
+        CMutableTransaction other_output = good;
+        other_output.vout[0].nValue -= 1;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(other_output), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-signature");
+    }
+
+    // An entry of a key that is not the owner's, with a signature of that key that verifies: the
+    // section is refused before any signature is verified.
+    {
+        CMutableTransaction by_other = plain;
+        SignSection(by_other, coins, other, {0}, gate);
+        by_other.sig_section->addresses[0] = good.sig_section->addresses[0];
+
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(by_other), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-two-part-input");
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 0U);
+    }
+
+    // A script on the input.
+    {
+        CMutableTransaction with_script = good;
+        with_script.vin[0].scriptSig = CScript() << OP_TRUE;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(with_script), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-new-form-input-script");
+    }
+}
+
+//!
+//! An entry is verified once, however many inputs it signs for, and an input that spends a coin of an
+//! earlier shape in the same transaction is judged by its script as before: its signature is over the
+//! base part and stays good whatever the section holds.
+//!
+BOOST_AUTO_TEST_CASE(from_the_v16_gate_one_entry_serves_its_inputs_beside_an_input_with_a_script)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const int gate = index_height + 1;
+    const OwnerKey owner(0x61);
+    const CKey old_key = FixedKey();
+    const CScript old_script = CScript() << old_key.GetPubKey() << OP_CHECKSIG;
+
+    grc_test::V15HeightGuard v15_guard(0);
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+
+    // Three coins, each the one output of its own transaction: two at the owner's address around one
+    // paid to an elliptic-curve key.
+    std::vector<CTransaction> previous;
+    CMutableTransaction spender;
+    spender.nTime = 1000;
+    spender.vout.resize(1);
+    spender.vout[0].nValue = COIN / 2;
+
+    const std::vector<CScript> scripts = {TwoPartScript(owner), old_script, TwoPartScript(owner)};
+
+    for (size_t i = 0; i < scripts.size(); ++i) {
+        CMutableTransaction prev;
+        prev.nTime = 1000 - static_cast<unsigned int>(i);   // distinct transactions
+        prev.vout.resize(1);
+        prev.vout[0].nValue = 1 * COIN;
+        prev.vout[0].scriptPubKey = scripts[i];
+
+        previous.emplace_back(prev);
+        spender.vin.emplace_back();
+        spender.vin.back().prevout = COutPoint(previous.back().GetHash(), 0);
+    }
+
+    const std::vector<CTxOut> coins = {previous[0].vout[0], previous[1].vout[0], previous[2].vout[0]};
+
+    SignSection(spender, coins, owner, {0, 2}, gate);
+
+    // The elliptic-curve signature is made after the section here, and would be the same before it.
+    const uint256 old_hash = SignatureHash(old_script, CTransaction(spender), 1, SIGHASH_ALL);
+    CMutableTransaction no_section = spender;
+    no_section.nVersion = 3;
+    no_section.sig_section->entries.clear();
+
+    BOOST_CHECK(SignatureHash(old_script, CTransaction(no_section), 1, SIGHASH_ALL) == old_hash);
+
+    std::vector<unsigned char> old_signature;
+    BOOST_REQUIRE(old_key.Sign(old_hash, old_signature));
+    old_signature.push_back(static_cast<unsigned char>(SIGHASH_ALL));
+    spender.vin[1].scriptSig = CScript() << old_signature;
+
+    {
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(ConnectForPool(previous, CTransaction(spender), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+
+        // One for the entry and one for the input with a script.
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 2U);
+    }
+
+    // The elliptic-curve signature broken: the input's script refuses, as it always did.
+    {
+        CMutableTransaction bad_old = spender;
+        std::vector<unsigned char> broken = old_signature;
+        broken[10] ^= 0x01;
+        bad_old.vin[1].scriptSig = CScript() << broken;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(bad_old), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
+
+    // The entry signing for one of its two inputs only.
+    {
+        CMutableTransaction one_listed = spender;
+        one_listed.sig_section.reset();
+        SignSection(one_listed, coins, owner, {0}, gate);
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(one_listed), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-two-part-input");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

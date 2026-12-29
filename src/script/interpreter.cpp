@@ -291,7 +291,7 @@ static bool CheckSequenceVerify(const CScriptNum& nSequence, const CTransaction&
     return true;
 }
 
-bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn)
+bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker* id_checker)
 {
     CScript::const_iterator pc = script.begin();
     CScript::const_iterator pend = script.end();
@@ -934,6 +934,32 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                 case OP_CHECKSIG:
                 case OP_CHECKSIGVERIFY:
                 {
+                    if (id_checker != nullptr)
+                    {
+                        // (key identifier -- bool)
+                        if (stack.size() < 1)
+                            return false;
+
+                        const valtype& vchKeyId = stacktop(-1);
+
+                        if (vchKeyId.size() != uint256::size())
+                            return false;
+
+                        const bool fSuccess = id_checker->EntryListsInput(uint256(vchKeyId));
+
+                        popstack(stack);
+                        stack.push_back(fSuccess ? vchTrue : vchFalse);
+                        if (opcode == OP_CHECKSIGVERIFY)
+                        {
+                            if (fSuccess)
+                                popstack(stack);
+                            else
+                                return false;
+                        }
+
+                        break;
+                    }
+
                     // (sig pubkey -- bool)
                     if (stack.size() < 2)
                         return false;
@@ -989,6 +1015,47 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     int nSigsCount = CScriptNum(stacktop(-i), false).getint();
                     if (nSigsCount < 0 || nSigsCount > nKeysCount)
                         return false;
+
+                    if (id_checker != nullptr)
+                    {
+                        // (num_required [key identifier ...] num_of_identifiers -- bool)
+                        //
+                        // True when the number of identifiers that have an entry listing this
+                        // input is exactly the number required, so a spend by a given set of
+                        // signers has one form: an entry more than required makes it false.
+                        int nEntries = 0;
+
+                        for (int k = 0; k < nKeysCount; k++)
+                        {
+                            const valtype& vchKeyId = stacktop(-ikey-k);
+
+                            if (vchKeyId.size() != uint256::size())
+                                return false;
+
+                            if (id_checker->EntryListsInput(uint256(vchKeyId)))
+                                nEntries++;
+                        }
+
+                        const bool fSuccess = nEntries == nSigsCount;
+
+                        // The count of identifiers, the identifiers and the number required.
+                        // No further item is taken.
+                        while (i-- > 0)
+                            popstack(stack);
+
+                        stack.push_back(fSuccess ? vchTrue : vchFalse);
+
+                        if (opcode == OP_CHECKMULTISIGVERIFY)
+                        {
+                            if (fSuccess)
+                                popstack(stack);
+                            else
+                                return false;
+                        }
+
+                        break;
+                    }
+
                     int isig = ++i;
                     i += nSigsCount;
                     if ((int)stack.size() < i)
@@ -1067,7 +1134,7 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
             }
 
             // Size limits
-            if (stack.size() + altstack.size() > 1000)
+            if (stack.size() + altstack.size() > MAX_STACK_SIZE)
                 return false;
         }
     }
@@ -1338,6 +1405,16 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigne
     }
 
     return true;
+}
+
+bool VerifyScriptAddressScript(const CScript& script, const std::vector<std::vector<unsigned char>>& arguments, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker& id_checker)
+{
+    vector<vector<unsigned char> > stack = arguments;
+
+    if (!EvalScript(stack, script, flags, txTo, nIn, &id_checker))
+        return false;
+
+    return stack.size() == 1 && CastToBool(stack.back());
 }
 
 bool VerifySignature(const CTransaction& txFrom, const CTransaction& txTo, unsigned int flags, unsigned int nIn, int nHashType)

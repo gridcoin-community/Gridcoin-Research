@@ -200,6 +200,14 @@ BOOST_AUTO_TEST_CASE(a_post_quantum_script_gives_its_destination_and_the_destina
     BOOST_CHECK(!IsPostQuantumDestination(CTxDestination(CNoDestination())));
     BOOST_CHECK(!IsPostQuantumDestination(CTxDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x11))))));
     BOOST_CHECK(!IsPostQuantumDestination(CTxDestination(CScriptID(uint160(std::vector<unsigned char>(20, 0x22))))));
+
+    // The same of an output's type.
+    BOOST_CHECK(IsPostQuantumOutputType(TX_TWO_PART_ADDRESS));
+    BOOST_CHECK(IsPostQuantumOutputType(TX_SCRIPT_ADDRESS));
+
+    for (const txnouttype other : {TX_NONSTANDARD, TX_PUBKEY, TX_PUBKEYHASH, TX_SCRIPTHASH, TX_MULTISIG, TX_NULL_DATA}) {
+        BOOST_CHECK_MESSAGE(!IsPostQuantumOutputType(other), "type " << GetTxnOutputType(other));
+    }
 }
 
 // A mandatory sidestake stores a destination as the place of its alternative and then its bytes, so the three

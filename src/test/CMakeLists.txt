@@ -65,6 +65,7 @@ add_executable(test_gridcoin
     sigscheme_node_tests.cpp
     sigscheme_tests.cpp
     sigsection_tests.cpp
+    consensus_sigsection_tests.cpp
     diagnose_tests.cpp
     fees_tests.cpp
     file_transfer_tests.cpp

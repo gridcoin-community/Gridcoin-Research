@@ -49,6 +49,9 @@ static const unsigned int MAX_OP_RETURN_RELAY = 80;      // bytes
 // Maximum script length in bytes
 static const int MAX_SCRIPT_SIZE = 10000;
 
+// The most items the script engine holds on its two stacks together.
+static const unsigned int MAX_STACK_SIZE = 1000;
+
 enum txnouttype
 {
     TX_NONSTANDARD,
@@ -917,5 +920,8 @@ bool IsValidDestination(const CTxDestination& dest);
 
 /** Whether a destination is an address of one of the two post-quantum forms. */
 bool IsPostQuantumDestination(const CTxDestination& dest);
+
+/** Whether an output's type is one of the two post-quantum forms: the output pays to such an address. */
+bool IsPostQuantumOutputType(txnouttype type);
 
 #endif // BITCOIN_SCRIPT_SCRIPT_H

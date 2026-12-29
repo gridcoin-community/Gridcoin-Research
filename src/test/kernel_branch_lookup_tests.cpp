@@ -27,6 +27,7 @@
 #include "node/blockstorage.h"
 #include "node/chainman.h"
 #include "primitives/block.h"
+#include "script/interpreter.h"
 #include "script/sign.h"
 #include "sync.h"
 #include "test/chain_setup.h"
@@ -223,9 +224,10 @@ uint256 InputBlockFor(const uint256& hash, CBlockIndex* pindex_prev) EXCLUSIVE_L
 }
 
 //! A proof-of-stake block on \p pindex_prev, stamped \p time, whose coinstake
-//! spends output \p n of \p tx_from with the premine key.
+//! spends output \p n of \p tx_from with the premine key, or with an empty
+//! input script when \p sign is false.
 CBlock StakeBlockOn(const CBlockIndex* pindex_prev, const CTransaction& tx_from, const uint32_t n,
-                    const uint32_t time, const int version) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+                    const uint32_t time, const int version, const bool sign = true) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     CMutableTransaction coinbase;
     coinbase.nTime = time;
@@ -243,7 +245,10 @@ CBlock StakeBlockOn(const CBlockIndex* pindex_prev, const CTransaction& tx_from,
     coinstake.vout[0].SetEmpty();
     coinstake.vout[1].nValue = tx_from.vout[n].nValue;
     coinstake.vout[1].scriptPubKey = grc_test::PremineScript();
-    BOOST_REQUIRE(SignSignature(grc_test::PremineKeystore(), tx_from, coinstake, 0));
+
+    if (sign) {
+        BOOST_REQUIRE(SignSignature(grc_test::PremineKeystore(), tx_from, coinstake, 0));
+    }
 
     CBlock block;
     block.nVersion = version;
@@ -470,6 +475,64 @@ BOOST_AUTO_TEST_CASE(a_side_branch_stake_passes_the_proof_of_stake_check_from_v1
     BOOST_TEST_MESSAGE(pass_from_v15 << " of " << candidates << " stakes pass from v15, " << pass_below_v15 << " below it");
     BOOST_CHECK_GT(pass_from_v15, 0);
     BOOST_CHECK_EQUAL(pass_below_v15, 0);
+}
+
+// From block version 16 a coin at a two-part or a script address is not a stake kernel yet. The stake check proves
+// that the staker owns the kernel by running the coin's script with the P2SH flag alone, and a script of either
+// shape is true there with an empty input script, whoever offers it. So a block of version 16 staked on such a coin
+// is refused by the stake check itself, before the block is stored. A block of an earlier version is judged as
+// before.
+BOOST_AUTO_TEST_CASE(a_coin_at_a_post_quantum_address_is_not_a_stake_kernel_from_v16)
+{
+    mempool.clear();
+
+    const auto [tx_from, n_from] = UnspentFixtureCoin();
+
+    CMutableTransaction paying(grc_test::CreateSpend(tx_from, n_from, 200000, 3));
+    paying.vout[0].scriptPubKey = CScript() << OP_1 << std::vector<unsigned char>(32, 0x11);
+    paying.vout[1].scriptPubKey = CScript() << OP_2 << std::vector<unsigned char>(32, 0x22);
+    paying.vin[0].scriptSig.clear();
+    BOOST_REQUIRE(SignSignature(grc_test::PremineKeystore(), tx_from, paying, 0));
+
+    const CTransaction tx(paying);
+    HoldInputInWallet(tx);
+    grc_test::AddToMempool(tx, 200000);
+
+    const CBlock holder = MineOne();
+    BOOST_REQUIRE_MESSAGE(BlockHasTx(holder, tx.GetHash()), "the block does not carry the payment");
+
+    LOCK(cs_main);
+
+    CBlockIndex* const pindex = mapBlockIndex.at(holder.GetHash(true));
+    const uint32_t time = GRC::MaskStakeTime(pindex->nTime) + GRC::STAKE_TIMESTAMP_MASK + 1;
+
+    const auto refusal = [&](const uint32_t n, const int version, const bool sign) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        CBlock block = StakeBlockOn(pindex, tx, n, time, version, sign);
+        CTxDB txdb("r");
+        CValidationState state;
+        uint256 proof;
+
+        if (GRC::CheckProofOfStakeV8(txdb, pindex, block, false, state, proof)) {
+            return std::string("accepted");
+        }
+
+        return state.GetRejectReason() + "/" + ToString(state.GetDoS());
+    };
+
+    for (const uint32_t n : {0u, 1u}) {
+        // The premise: with no script at all, the stake check's test of ownership passes for the coin.
+        CMutableTransaction coinstake;
+        coinstake.vin.resize(1);
+        coinstake.vin[0].prevout = COutPoint(tx.GetHash(), n);
+        BOOST_CHECK(VerifySignature(tx, CTransaction(coinstake), SCRIPT_VERIFY_P2SH, 0, 0));
+
+        BOOST_CHECK_EQUAL(refusal(n, 16, false), "bad-cs-new-form-kernel/100");
+        BOOST_CHECK_NE(refusal(n, 15, false), "bad-cs-new-form-kernel/100");
+    }
+
+    // A coin of an earlier shape beside them is a kernel in version 16 as before: whatever the check says of it,
+    // it is not this refusal.
+    BOOST_CHECK_NE(refusal(2, 16, true), "bad-cs-new-form-kernel/100");
 }
 
 BOOST_AUTO_TEST_CASE(an_input_missing_from_the_index_is_searched_for_only_in_the_blocks_own_branch)

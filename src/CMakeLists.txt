@@ -190,6 +190,7 @@ add_library(gridcoin_util STATIC
     clientversion.cpp
     compat/stdin.cpp
     consensus/merkle.cpp
+    consensus/sigsection.cpp
     consensus/tx_verify.cpp
     crypter.cpp
     dbwrapper.cpp

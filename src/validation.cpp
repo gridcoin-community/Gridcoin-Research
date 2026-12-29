@@ -5,6 +5,7 @@
 
 #include "checkpoints.h"
 #include "consensus/merkle.h"
+#include "consensus/sigsection.h"
 #include "consensus/tx_verify.h"
 #include "dbwrapper.h"
 #include "validationinterface.h"
@@ -663,6 +664,55 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
             return RejectSpentInput(tx, txindex.vSpent[prevout.n], fBlock);
         }
 
+        // Signature verification is skipped when connecting blocks (fBlock=true) before the last
+        // blockchain checkpoint: block merkle hashes are still computed and checked, and any change
+        // will be caught at the next checkpoint.
+        const bool verify_signatures = !(fBlock && (nBestHeight < Params().Checkpoints().GetHeight()));
+
+        // From block version 16 a coin at an address of one of the two post-quantum forms is spent by
+        // an input with an empty script, and what satisfies it is the transaction's signature
+        // section. The section is judged here against the coins the transaction spends, after the
+        // inexpensive checks above. Below the gate a coin of such a shape is what it always was, and
+        // its spend is judged by the scripts below like any other.
+        sigsection::InputsResult section_result;
+        const bool v16_rules = IsV16Enabled(script_flag_height);
+
+        if (v16_rules)
+        {
+            std::vector<CTxOut> coins;
+            coins.reserve(tx.vin.size());
+
+            for (const CTxIn& txin : tx.vin)
+            {
+                coins.push_back(inputs[txin.prevout.hash].second.vout[txin.prevout.n]);
+            }
+
+            std::string reason;
+
+            if (!sigsection::CheckInputs(tx, coins, script_flag_height, consensus_flags, SignatureSchemes(),
+                                         section_result, reason))
+            {
+                return state.DoS(100, error("ConnectInputs() : %s signature section refused: %s",
+                                            tx.GetHash().ToString().substr(0,10), reason), reason);
+            }
+
+            // One verification for each entry, however many inputs the entry signs for.
+            if (verify_signatures)
+            {
+                for (const sigsection::EntryCheck& check : section_result.to_verify)
+                {
+                    g_connectinputs_signature_checks.fetch_add(1, std::memory_order_relaxed);
+
+                    if (!sigsection::VerifyEntry(check, script_flag_height, SignatureSchemes()))
+                    {
+                        return state.DoS(100, error("ConnectInputs() : %s signature entry does not verify",
+                                                    tx.GetHash().ToString().substr(0,10)),
+                                         "bad-txns-sigsection-signature");
+                    }
+                }
+            }
+        }
+
         for (unsigned int i = 0; i < tx.vin.size(); i++)
         {
             COutPoint prevout = tx.vin[i].prevout;
@@ -700,8 +750,11 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
             // Skip ECDSA signature verification when connecting blocks (fBlock=true)
             // before the last blockchain checkpoint. This is safe because block merkle hashes are
             // still computed and checked, and any change will be caught at the next checkpoint.
+            //
+            // An input that the signature section satisfied has no script to run here.
+            const bool satisfied_by_section = v16_rules && section_result.new_form[i];
 
-            if (!(fBlock && (nBestHeight < Params().Checkpoints().GetHeight())))
+            if (verify_signatures && !satisfied_by_section)
             {
                 // Counted so the ordering above can be asserted rather than
                 // just asserted about. The whole point of the conflict pre-scan

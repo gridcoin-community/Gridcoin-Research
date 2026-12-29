@@ -7,8 +7,10 @@
 #define BITCOIN_SCRIPT_INTERPRETER_H
 
 #include "script/script.h"
+#include "uint256.h"
 
 #include <cstdint>
+#include <vector>
 
 class CTransaction;
 
@@ -34,7 +36,29 @@ static constexpr int64_t MAX_SIG_CACHE_ENTRIES = MAX_SIG_CACHE_BYTES / SIG_CACHE
 //! file-local to interpreter.cpp.
 int64_t ResolveMaxSigCacheSize();
 
-bool EvalScript(std::vector<std::vector<unsigned char>>& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn);
+//! What the check opcodes ask while the script of a script address runs (block version 16). Such a
+//! script names a key by its 32-byte identifier, and a key's signature is in the transaction's
+//! signature section, verified once for the whole transaction. So a check there verifies nothing: it
+//! asks whether an entry of the key named lists the input the script runs for.
+class KeyIdentifierChecker
+{
+public:
+    virtual ~KeyIdentifierChecker() = default;
+
+    //! Whether a signature entry whose key has the identifier lists the input the script runs for.
+    //! An implementation records that the input used the entry.
+    virtual bool EntryListsInput(const uint256& key_id) = 0;
+};
+
+//! \param id_checker Given only for the script of a script address. The four check opcodes then take
+//! key identifiers and no signatures: OP_CHECKSIG takes one identifier, and OP_CHECKMULTISIG takes the
+//! count of identifiers, the identifiers and the number required, with no further item. Without it
+//! every opcode is what it always was.
+bool EvalScript(std::vector<std::vector<unsigned char>>& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker* id_checker = nullptr);
+
+//! Run the script of a script address for one input: the arguments go on the stack, first to last,
+//! and the script must end with exactly one value on the stack, and that value true.
+bool VerifyScriptAddressScript(const CScript& script, const std::vector<std::vector<unsigned char>>& arguments, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker& id_checker);
 uint256 SignatureHash(CScript scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType);
 bool CheckSig(std::vector<unsigned char> vchSig, std::vector<unsigned char> vchPubKey, CScript scriptCode, const CTransaction& txTo, unsigned int nIn);
 bool CheckSignatureEncoding(const std::vector<unsigned char>& vchSig, unsigned int flags);
