@@ -1373,4 +1373,173 @@ BOOST_AUTO_TEST_CASE(from_the_v16_gate_one_entry_serves_its_inputs_beside_an_inp
     }
 }
 
+namespace {
+//! A version 3 transaction whose signature section, with the two bytes of its marker, is exactly
+//! \p section_size bytes: one script address shown with a script that fills it. The block and
+//! transaction checks measure a section and do not judge it.
+CTransaction TxWithSectionOf(const uint32_t nonce, const size_t section_size)
+{
+    // The marker's two bytes, the count of addresses, the kind, the script's length in five bytes, the
+    // count of arguments and the count of entries.
+    const size_t overhead = 2 + 1 + 1 + 5 + 1 + 1;
+
+    BOOST_REQUIRE_GE(section_size, overhead + 65536);
+
+    const std::vector<unsigned char> filler(section_size - overhead, 0x61);
+
+    TxShownScriptAddress shown;
+    shown.script = CScript(filler.begin(), filler.end());
+
+    CMutableTransaction tx(OrdinaryTx(nonce, nullptr));
+    tx.nVersion = 3;
+    tx.sig_section.emplace();
+    tx.sig_section->addresses.emplace_back(shown);
+
+    BOOST_REQUIRE_EQUAL(::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION)
+                            - ::GetSerializeSize(tx, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION),
+                        section_size);
+
+    return CTransaction(tx);
+}
+
+//! What CheckBlock() says of a block with the contextual checks off: an empty string where it passes,
+//! the reject reason where it gives one, and "refused" where it gives none.
+std::string BlockRefusal(CBlock& block)
+{
+    CValidationState state;
+
+    LOCK(cs_main);
+
+    if (CheckBlock(block, state, 1000, false, false, false)) {
+        return "";
+    }
+
+    return state.GetRejectReason().empty() ? "refused" : state.GetRejectReason();
+}
+} // namespace
+
+//!
+//! From version 16 a block has two measures beside its superblock's. Its body, the block without its
+//! transactions' signature sections, is held to MAX_BLOCK_SIZE as a whole block always was. The
+//! sections together, each with the two bytes of its marker, are held to MAX_BLOCK_SIGSECTION_SIZE.
+//! Neither takes room from the other.
+//!
+BOOST_AUTO_TEST_CASE(a_blocks_sections_are_measured_apart_from_its_body_under_v16_rules)
+{
+    // One transaction's section at the bound, and two that reach it together.
+    CBlock one = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE)});
+    CBlock two = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE / 2),
+                              TxWithSectionOf(2, MAX_BLOCK_SIGSECTION_SIZE / 2)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(one), "");
+    BOOST_CHECK_EQUAL(BlockRefusal(two), "");
+    BOOST_CHECK_GT(::GetSerializeSize(one, SER_NETWORK, PROTOCOL_VERSION), 8 * MAX_BLOCK_SIZE);
+    BOOST_CHECK_LT(::GetSerializeSize(one, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION), 1000U);
+
+    // One byte over, in one section and in two.
+    CBlock one_over = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE + 1)});
+    CBlock two_over = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE / 2),
+                                   TxWithSectionOf(2, MAX_BLOCK_SIGSECTION_SIZE / 2 + 1)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(one_over), "bad-blk-sigsection-size");
+    BOOST_CHECK_EQUAL(BlockRefusal(two_over), "bad-blk-sigsection-size");
+
+    // The body at its bound beside sections at theirs: a transaction's output script fills the body.
+    const auto body_size = [](const CBlock& block) {
+        return ::GetSerializeSize(block, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
+    };
+
+    const auto block_with_body_of = [&](const size_t target) {
+        CMutableTransaction filler(OrdinaryTx(7, nullptr));
+        size_t script_size = target;
+        CBlock block;
+
+        // The script's length is written in more bytes as it grows, so the size is approached.
+        for (int round = 0; round < 8; ++round) {
+            const std::vector<unsigned char> script_bytes(script_size, 0x61);
+
+            filler.vout[0].scriptPubKey = CScript(script_bytes.begin(), script_bytes.end());
+            block = BlockOf(16, {CoinbaseWithClaim(nullptr), CTransaction(filler),
+                                 TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE)});
+
+            const size_t size = body_size(block);
+
+            if (size == target) {
+                break;
+            }
+
+            script_size = script_size + target - size;
+        }
+
+        BOOST_REQUIRE_EQUAL(body_size(block), target);
+
+        return block;
+    };
+
+    CBlock full = block_with_body_of(MAX_BLOCK_SIZE);
+    CBlock body_over = block_with_body_of(MAX_BLOCK_SIZE + 1);
+
+    BOOST_CHECK_EQUAL(BlockRefusal(full), "");
+    BOOST_CHECK_EQUAL(::GetSerializeSize(full, SER_NETWORK, PROTOCOL_VERSION), MAX_BLOCK_SIZE + MAX_BLOCK_SIGSECTION_SIZE);
+    BOOST_CHECK_EQUAL(BlockRefusal(body_over), "refused");
+
+    // One version earlier no transaction may hold a section, whatever its size.
+    CBlock v15 = BlockOf(15, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, 100000)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(v15), "bad-txns-sigsection-early");
+
+    // From version 16 the coinbase holds none: it spends no coin, so nothing would judge a section it held.
+    CMutableTransaction coinbase(CoinbaseWithClaim(nullptr));
+    coinbase.nVersion = 3;
+    coinbase.sig_section.emplace();
+
+    CBlock coinbase_with_section = BlockOf(16, {CTransaction(coinbase), OrdinaryTx(1, nullptr)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(coinbase_with_section), "bad-cb-sigsection");
+}
+
+//!
+//! One transaction's section is held to the same bound by the check every transaction passes, and its
+//! base part to the bound a whole transaction always had.
+//!
+BOOST_AUTO_TEST_CASE(a_transactions_section_is_measured_apart_from_its_base_part)
+{
+    {
+        CValidationState state;
+
+        BOOST_CHECK(CheckTransaction(TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE), state));
+    }
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE + 1), state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-size");
+    }
+
+    // A base part over its bound, with a small section and with none.
+    const std::vector<unsigned char> large_script(MAX_BLOCK_SIZE, 0x61);
+
+    CMutableTransaction large(OrdinaryTx(1, nullptr));
+    large.vout[0].scriptPubKey = CScript(large_script.begin(), large_script.end());
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(CTransaction(large), state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
+
+    large.nVersion = 3;
+    large.sig_section.emplace();
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(CTransaction(large), state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

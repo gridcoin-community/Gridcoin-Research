@@ -10,6 +10,10 @@ static const int TALLY_GRANULARITY = BLOCK_GRANULARITY;
 
 /** The maximum allowed size for a serialized block, in bytes (network rule) */
 static const unsigned int MAX_BLOCK_SIZE = 1000000;
+/** The most bytes the signature sections of one block's transactions may take together, each measured with
+ *  the two bytes of its marker (block version 16). One transaction's section is held to the same figure.
+ *  A block's body, which MAX_BLOCK_SIZE bounds, is measured without them. */
+static const unsigned int MAX_BLOCK_SIGSECTION_SIZE = 8000000;
 /** The most bytes a block of any version is written in. From block version 15 a superblock is measured apart from
  *  the rest of its block, each against a bound of its own, so a block can take the two bounds together. The
  *  superblock's bound is GRC::Superblock::MAX_SIZE, and validation.cpp holds this figure to the two. A reader that

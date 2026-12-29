@@ -5,8 +5,11 @@
 #include <vector>
 #include <boost/test/unit_test.hpp>
 
+#include <consensus/tx_verify.h>
+#include <primitives/transaction.h>
 #include <script.h>
 #include <key.h>
+#include <sigscheme.h>
 
 // Helpers:
 static std::vector<unsigned char>
@@ -56,6 +59,49 @@ BOOST_AUTO_TEST_CASE(GetSigOpCount)
     CScript scriptSig2;
     scriptSig2 << OP_1 << dummy << dummy << Serialize(s2);
     BOOST_CHECK_EQUAL(p2sh.GetSigOpCount(scriptSig2), (unsigned int) 3);
+}
+
+// A signature entry counts as one signature operation, however many inputs it signs for. A check opcode
+// inside a script that the section shows for a script address counts nothing, and a transaction with no
+// section is counted as before.
+BOOST_AUTO_TEST_CASE(a_signature_entry_counts_one_and_a_shown_script_counts_nothing)
+{
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.vin.resize(3);
+    tx.vout.emplace_back(COIN, CScript() << std::vector<unsigned char>(33, 0x02) << OP_CHECKSIG);
+    tx.vout.emplace_back(COIN, CScript() << OP_1 << std::vector<unsigned char>(32, 0x07));
+
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(tx)), 1U);
+
+    tx.sig_section.emplace();
+
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(tx)), 1U);
+
+    // A script with twenty checks and a multisignature, shown for an address.
+    TxShownScriptAddress shown;
+
+    for (int i = 0; i < 20; ++i) {
+        shown.script << std::vector<unsigned char>(32, 0x09) << OP_CHECKSIGVERIFY;
+    }
+
+    shown.script << OP_1 << std::vector<unsigned char>(32, 0x09) << OP_1 << OP_CHECKMULTISIG;
+    tx.sig_section->addresses.emplace_back(shown);
+
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(tx)), 1U);
+
+    const sigscheme::Form& form = sigscheme::GetForm(sigscheme::Algorithm::SLH_DSA_SHA2_128S);
+
+    for (unsigned char i = 1; i <= 3; ++i) {
+        TxSignatureEntry entry;
+        entry.algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
+        entry.public_key.assign(form.public_key_size, i);
+        entry.inputs = {0, 1, 2};
+        entry.signature.assign(form.signature_size, i);
+        tx.sig_section->entries.push_back(entry);
+
+        BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(tx)), 1U + i);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

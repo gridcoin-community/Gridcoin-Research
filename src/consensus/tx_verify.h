@@ -13,9 +13,12 @@
 
 class CTransaction;
 
-/** Count ECDSA signature operations the old-fashioned (pre-0.6) way
+/** Count ECDSA signature operations the old-fashioned (pre-0.6) way, and one more for each entry of the
+    transaction's signature section. An entry is verified once, however many inputs it signs for. A check
+    opcode inside the script a section shows for a script address counts nothing: it verifies nothing and
+    looks an entry up. A transaction with no section is counted as it always was.
     @param[in] tx The transaction to count
-    @return number of sigops tx's outputs will produce when spent
+    @return number of sigops tx's outputs will produce when spent, plus the entries of its section
     @see FetchInputs
 */
 unsigned int GetLegacySigOpCount(const CTransaction& tx);

@@ -202,10 +202,21 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_
     // spelled out in CheckBlock(): the height available there is the tip's next
     // height, not necessarily this block's. Defaults to false, so the callers
     // with no block context are unaffected -- only CheckBlock() passes it.
+    //
+    // A signature section is measured apart from the rest: the transaction's base part is held to the
+    // bound a whole transaction always was, and the section to its own. A transaction with no section
+    // is its base part, so nothing changes for it.
     const int serialize_type = v15_rules ? (SER_NETWORK | SER_SKIPSUPERBLOCK) : 0;
+    const size_t base_size = GetSerializeSize(tx, serialize_type | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
 
-    if (GetSerializeSize(tx, serialize_type, PROTOCOL_VERSION) > MAX_BLOCK_SIZE)
+    if (base_size > MAX_BLOCK_SIZE)
         return state.DoS(100, error("CheckTransaction() : size limits failed"));
+
+    if (GetSigSectionSize(tx) > MAX_BLOCK_SIGSECTION_SIZE)
+    {
+        return state.DoS(100, error("CheckTransaction() : signature section size limit failed"),
+                         "bad-txns-sigsection-size");
+    }
 
     // Check for negative or overflow output values (see CVE-2010-5139)
     CAmount nValueOut = 0;
@@ -1723,11 +1734,21 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
         ? (SER_NETWORK | SER_SKIPSUPERBLOCK)
         : 0;
 
+    // The body is the block without its transactions' signature sections, which have a bound of their
+    // own. A block that holds no section is its body, so this is the measure it always had.
+    const size_t body_size = ::GetSerializeSize(block, block_size_type | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
+
     if (block.vtx.size() > MAX_BLOCK_SIZE
-        || ::GetSerializeSize(block, block_size_type, PROTOCOL_VERSION) > MAX_BLOCK_SIZE
+        || body_size > MAX_BLOCK_SIZE
         || ::GetSerializeSize(block.GetSuperblock(), SER_NETWORK, PROTOCOL_VERSION) > GRC::Superblock::MAX_SIZE)
     {
         return state.DoS(100, error("%s: size limits failed", __func__));
+    }
+
+    // The sections of all the block's transactions together, each with the two bytes of its marker.
+    if (::GetSerializeSize(block, block_size_type, PROTOCOL_VERSION) - body_size > MAX_BLOCK_SIGSECTION_SIZE)
+    {
+        return state.DoS(100, error("%s: signature sections size limit failed", __func__), "bad-blk-sigsection-size");
     }
 
     // Check proof of work matches claimed amount
