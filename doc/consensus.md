@@ -1894,6 +1894,9 @@ still arriving.
 | A block at or above the height is version 16, and a block below it is not | `BlockV16Height` | §12.2 |
 | A coinstake output to a two-part address or a script address has a destination | block version 16 | §16.2 |
 | A mandatory sidestake contract may name a two-part address or a script address | `BlockV16Height` | §16.2 |
+| A transaction's version is 1, 2 or 3, and a version 3 transaction is written with a signature section. A coinbase holds none. Below the height a transaction written with one is refused | block version 16 | §16.4 |
+| An input that spends an output of either form of §16.1 has an empty script and is satisfied by the transaction's signature section | `BlockV16Height` | §16.5 |
+| A block's signature sections are measured apart from its body and held to 8,000,000 bytes, and each entry is one signature operation | block version 16 | §16.6 |
 
 ### 16.1 The Two Address Forms
 
@@ -1920,8 +1923,8 @@ network is not an address of another.
   the activation height is in §16.2 and §16.3. No rule below the activation
   height treats an output of either shape as other than a script it does not
   know.
-- Nothing spends an output of either form yet. The transaction form that
-  carries post-quantum signatures is a later stage.
+- An output of either form is spent as §16.5 describes, from the activation
+  height.
 
 > **Source:** `TwoPartAddressHash` and `ScriptAddressHash` in `src/script/script.h` and `src/script/script.cpp`; `Solver()` in `src/script/standard.cpp`; `EncodeDestination()` and `DecodeDestination()` in `src/key_io.cpp`; `Bech32HRP()` in `src/chainparams.h`.
 
@@ -1962,8 +1965,27 @@ missing destination or fails to read the transaction.
 - **Relay.** An output of either shape of §16.1 is standard when the next block
   is version 16, and not before. Until then the mempool refuses a transaction
   with such an output ("tx-nonstandard"). A payment the wallet makes to one is
-  refused there and abandoned, and its inputs are free again. A spend of such
-  an output is not standard at any height yet.
+  refused there and abandoned, and its inputs are free again.
+- **Relay of a version 3 transaction.** The version relay passes is no more
+  than 2 while the next block is below version 16, and no more than 3 from it.
+  A transaction's base part (§16.4) is held to `MAX_STANDARD_TX_SIZE` (100,000
+  bytes), which for a transaction with no signature section is the whole of it,
+  as before. A section is held to 160,000 bytes, its two marker bytes counted.
+  An input that spends an output of either form is standard, with an empty
+  script, when the next block is version 16. What a section shows for a script
+  address is passed only where the script is one of two templates with the
+  arguments that template takes: a multisignature over 1 to 20 key identifiers,
+  and a hash time-locked contract that names its two parties by key identifier.
+  Any other script is valid where §16.5 allows it and waits for a block whose
+  staker takes it.
+- **The fee.** The minimum fee counts every byte of a transaction, a signature
+  section's included. The step by which the fee rises as a block fills reads
+  the block's body, so a section's bytes are left out of that size.
+- **The miner's limits.** `-blockmaxsize` bounds the body the miner builds, as
+  before, measured without signature sections. The sections it takes are bounded
+  apart: 2,000,000 bytes by default, and `-blockmaxsigsectionsize` sets it from
+  nothing to the 8,000,000 of §16.6. The miner judges a transaction's form
+  (§16.4) by the version of the block it builds.
 - **The address book.** The wallet books an address of either form (its label,
   account or purpose) when the next block is version 16, and not before. A
   release that does not know the forms reads such a record as an entry with no
@@ -1980,10 +2002,204 @@ missing destination or fails to read the transaction.
   did.
 - **The signature schedule.** The node's table of signature schemes admits a
   hash-based key (SLH-DSA-SHA2-128s) for an owner and a lattice key (ML-DSA-44)
-  for a staker or a scraper from `BlockV16Height`. No rule verifies a signature
-  of either scheme yet.
+  for a staker or a scraper from `BlockV16Height`. An owner's hash-based
+  signature is verified in a transaction's signature section (§16.5). No rule
+  verifies a lattice signature yet.
 
-> **Source:** `IsStandardTx()` in `src/policy/policy.cpp`; `CWallet::CommitTransaction()` and `CWallet::CanBookAddress()` in `src/wallet/wallet.cpp`; `addkey()` in `src/rpc/blockchain.cpp`; `SplitCoinStakeOutput()` in `src/miner.cpp`; `SignatureSchemes()` in `src/chainparams.cpp`.
+> **Source:** `IsStandardTx()`, `AreInputsStandard()` and `AreShownScriptsStandard()` in `src/policy/policy.cpp`; `MatchKeyIdMultisig()` in `src/script/standard.cpp`; `ParseHTLCKeyIdScript()` in `src/htlc.cpp`; `GetMinFee()` in `src/policy/fees.h`; `CWallet::CommitTransaction()` and `CWallet::CanBookAddress()` in `src/wallet/wallet.cpp`; `addkey()` in `src/rpc/blockchain.cpp`; `SplitCoinStakeOutput()`, `CreateRestOfTheBlock()` and `BlockMaxSigSectionSize()` in `src/miner.cpp`; `SignatureSchemes()` in `src/chainparams.cpp`.
+
+### 16.4 The Version 3 Transaction and Its Signature Section
+
+A transaction that holds a signature section is version 3. It is written as a
+version 2 transaction is, with two additions: the bytes `00 01` between the
+time and the count of inputs, and the section after the contracts.
+
+- **How a reader knows.** A version 3 transaction whose count of inputs reads
+  as zero and is followed by the byte `01` was written with a section. A valid
+  transaction has an input, so no transaction that is valid without a section
+  has those bytes there. The reader looks for them in a version 3 transaction
+  alone. In any other version the same bytes are what they always were, a
+  transaction with no inputs and one output, so every transaction of version 1
+  or 2 is read byte for byte as before. A section held by a transaction that is
+  not version 3 cannot be written.
+- **The section** is a count of addresses and each address shown, then a count
+  of entries and each entry. Counts and positions are compact sizes.
+  - An address begins with a byte for its kind. Kind 1 is a two-part address:
+    the owner key's identifier and the staker part, 32 bytes each (§16.1). Kind
+    2 is a script address: the script with its length, then a count of
+    arguments and each argument with its length. A transaction with another
+    kind cannot be read.
+  - An entry is the algorithm's tag, the public key, the count of the inputs it
+    signs for and each input's position, and the signature. The tag fixes the
+    length of the key and of the signature, so neither is written with a
+    length. A transaction with another tag cannot be read.
+
+| Tag | Algorithm | Key | Signature |
+|---|---|---|---|
+| `0x01` | SLH-DSA-SHA2-128s (FIPS 205) | 32 bytes | 7,856 bytes |
+| `0x02` | ML-DSA-44 (FIPS 204) | 1,312 bytes | 2,420 bytes |
+
+- **The hash and the base part.** A transaction's hash is over the transaction
+  as it is written to be hashed, the two marker bytes and the section included.
+  That is the form the hash has always been over: each contract's payload is
+  in it as that payload is written to be hashed. A transaction's base part is
+  the same transaction without the two marker bytes and without the section. A
+  block's body is measured by base parts (§16.6), and the hash that a
+  signature in an input's script signs leaves the section out.
+
+A transaction's form is judged by the version of its block, and in the mempool
+by the version of the next block.
+
+| Where | Refused | With |
+|---|---|---|
+| Below block version 16 | A transaction written with a signature section | `bad-txns-sigsection-early`: DoS 10 in a block, and no score in the mempool |
+| From block version 16 | A version below 1 or above 3 | DoS 100, `bad-txns-version` |
+| From block version 16 | A coinbase written with a section | DoS 100, `bad-cb-sigsection` |
+| From block version 16 | A version 3 transaction written with no section | DoS 100, `bad-txns-sigsection-missing` |
+
+- **The mempool's refusal below version 16 has no score.** It depends on the
+  node's own height.
+- **A coinbase holds no section.** It spends no output, so the rules of §16.5
+  are never asked of it.
+- **A release that does not know the two marker bytes** reads a transaction
+  written with them as one with no inputs, if it can read the rest of the bytes
+  at all, and refuses it. So both refuse it. In a block this release gives the
+  score such a release gives a transaction with no inputs.
+
+> **Source:** `SerializeTransaction()` and `UnserializeTransaction()` in `src/primitives/transaction.h`; `TxSignatureSection`, `TxShownAddress` and `TxSignatureEntry` in `src/primitives/sigsection.h`; `CheckTransactionForm()` in `src/validation.cpp`, called by `CheckBlock()` and `AcceptToMemoryPool()`; `SignatureHash()` in `src/script/interpreter.cpp`.
+
+### 16.5 Spending an Output of Either Address Form
+
+From `BlockV16Height`, `ConnectInputs()` judges a transaction's signature
+section against the outputs the transaction spends. The height is the block's
+own, and for the mempool the tip's next. Below it an output of either shape is
+a script the rules do not know, judged by the script rules as before, and a
+section is not read (§16.4 has refused it).
+
+The rules, in the order they are judged. Each refusal is DoS 100.
+
+| Rule | Refusal |
+|---|---|
+| An input that spends an output of either form has an empty script | `bad-txns-new-form-input-script` |
+| A transaction with no such input holds no section | `bad-txns-sigsection-no-new-form-input` |
+| A transaction with such an input holds a section | `bad-txns-new-form-input-no-sigsection` |
+| A coinstake does not spend such an output. This holds until a block is signed by the staking key of such an output, which is a later stage. The stake check refuses such a kernel in a block of version 16 before the block is stored (`bad-cs-new-form-kernel`): its own test of ownership runs the output's script with an empty input script, and a script of either form is true there for anyone | `bad-txns-new-form-coinstake` |
+| A script shown is no more than 10,000 bytes, with no more than 1,000 arguments of no more than 520 bytes each | `bad-txns-sigsection-script-size`, `-argument-count`, `-argument-size` |
+| The addresses shown are the distinct addresses of both forms that the inputs spend, each once, in the order of the first input that spends each. Each is of its output's form and hashes (§16.1) to the 32 bytes in that output | `bad-txns-sigsection-address-missing`, `-address-mismatch`, `-address-extra` |
+| The entries are in ascending order of tag and then of key, compared as bytes | `bad-txns-sigsection-entry-order` |
+| An entry's algorithm is one whose keys may own at the height. In this stage that is SLH-DSA-SHA2-128s alone | `bad-txns-sigsection-entry-algorithm` |
+| An entry's key has an identifier, and no two entries share one. The order above is strict, so an entry given twice is refused by it first | `bad-txns-sigsection-entry-key` |
+| An entry lists at least one position, in ascending order with none twice, and each is an input that spends an output of either form | `bad-txns-sigsection-entry-empty`, `-entry-positions`, `-entry-position` |
+| An input at a two-part address is listed by exactly one entry, and that entry's key has the identifier that is the address's owner part | `bad-txns-sigsection-two-part-input` |
+| An input at a script address runs the script shown, with the arguments shown on the stack and the block's script flags, and the script ends with exactly one value, a true one | `bad-txns-sigsection-script-input` |
+| Every position an entry lists was used by that entry's key: as the owner's entry of a two-part input, or by a check in a script | `bad-txns-sigsection-entry-unused` |
+| Each entry's signature verifies | `bad-txns-sigsection-signature` |
+
+**Checks in the script of a script address.** Such a script names a key by its
+32-byte identifier, and a key's signature is in an entry, not on the stack.
+
+- `OP_CHECKSIG` and `OP_CHECKSIGVERIFY` take one identifier and are true when
+  an entry whose key has that identifier lists the input. An item that is not
+  32 bytes fails the script.
+- `OP_CHECKMULTISIG` and `OP_CHECKMULTISIGVERIFY` take the count of
+  identifiers, the identifiers and the number required, and nothing more. They
+  are true when the number of identifiers with such an entry is exactly the
+  number required, so a spend by a given set of signers has one form.
+- A check that finds no entry leaves a false value and the script goes on. A
+  script that reaches a true end whether or not one of its checks is met is
+  valid with that key's entry and without it, so a spend of it has more than
+  one form, and anyone can leave out the entry it does not need. That is the
+  choice of whoever writes such a script. The multisignature check and the two
+  templates relay passes (§16.3) have one valid form for a given set of
+  signers.
+
+**What a key signs.** One signature of an entry covers the whole transaction.
+Three SHA-256 hashes are computed once for the transaction:
+
+1. The base part (§16.4), with every input's script written as empty, in the
+   form a transaction is written in to be hashed.
+2. The outputs the inputs spend, each written as an output is (its value, then
+   its script with its length), in the order of the inputs, with no count
+   before them.
+3. The section's addresses as the section writes them: the count, then each
+   address with its scripts, its arguments and their lengths.
+
+An entry's payload is the tagged hash `Gridcoin/sighash` (§16.1 has the
+construction) over the three hashes, the count of the entry's positions and
+each position, as the section writes them. The network's bytes are not hashed
+here: they are in the tag the key signs. The key signs the 13-byte tag of the
+kind "transaction" (the bytes of `Gridcoin`, the network's four message-start
+bytes, and `0x01`) followed by that payload. So a signature is bound to the
+network, to every input and output, to the amount and the script of each coin
+spent, to every address shown with its script and arguments, and to the inputs
+its entry is for.
+
+Each entry is verified once, however many inputs it signs for.
+
+> **Source:** `ConnectInputs()` in `src/validation.cpp`; `CheckInputs()`, `ComputeTxDigests()`, `EntryPayload()` and `VerifyEntry()` in `src/consensus/sigsection.cpp`; `EvalScript()` and `VerifyScriptAddressScript()` in `src/script/interpreter.cpp`; `Dispatcher::Verify()` in `src/sigscheme.cpp`.
+
+### 16.6 Sizes and Signature Operations
+
+| Measure | How | Bound |
+|---|---|---|
+| A block's body | The block without its superblock and without its transactions' signature sections | `MAX_BLOCK_SIZE`, 1,000,000 bytes, as before |
+| A block's superblock | As before | `GRC::Superblock::MAX_SIZE`, 4,000,000 bytes |
+| A block's signature sections | The sum over its transactions of each one's section, the two marker bytes counted | `MAX_BLOCK_SIGSECTION_SIZE`, 8,000,000 bytes: DoS 100, `bad-blk-sigsection-size` |
+| A transaction | Its base part, and its section | The base part no more than `MAX_BLOCK_SIZE`; the section no more than 8,000,000 bytes: DoS 100, `bad-txns-sigsection-size` |
+
+- A transaction's section size is its whole size less its base part's. For a
+  transaction with no section it is zero, and the transaction is measured as
+  it always was.
+- The three bounds of a block together are the largest block there can be,
+  13,000,000 bytes (`MAX_BLOCK_SERIALIZED_SIZE`).
+- Each entry of a signature section counts as one signature operation toward
+  `MAX_BLOCK_SIGOPS`, however many inputs it signs for. A check in the script
+  of a script address verifies no signature (§16.5) and is not counted.
+
+> **Source:** `CheckTransaction()` and `CheckBlock()` in `src/validation.cpp`; `GetSigSectionSize()` in `src/primitives/transaction.cpp`; `GetLegacySigOpCount()` in `src/consensus/tx_verify.cpp`; `src/consensus/consensus.h`.
+
+### 16.7 Not Consensus, and Not Switched at a Height
+
+These are a node's own limits. The code that applies them has no height at
+hand, so they hold from the day a release with them runs, below block version
+16 as from it. None of them changes which block or transaction is valid.
+
+- **Block data files.** A reader of block data files (`-reindex`, `-loadblock`,
+  `bootstrap.dat`) takes a record whose size is no more than the largest block
+  of §16.6.
+- **The receive limit.** The most bytes of messages that a peer has sent and
+  the node has not yet processed is `-maxreceivebuffer` in thousands of bytes:
+  16,000 by default, and never under 13,100, the largest block and 100,000
+  bytes more. A lower setting is raised, and the startup log says so. A peer
+  over it is not disconnected for that. The node stops reading from it until
+  it has processed enough of what it holds, and still drops it if its socket
+  reports an error meanwhile, or at a timeout. A message that could not
+  complete within the limit is refused at its header, and the peer with it.
+- **Reading while sending.** The node waits to read from a peer while it has
+  something to send it, so that two nodes with much queued for each other do
+  not stop each other below the receive limit. It sends before it reads, and
+  where a send moved bytes and left more to send it does not read from that
+  peer in that pass, as Bitcoin Core does: a peer that is slow to take what it
+  is sent is slowed by the transport. A peer the node sends to in every pass
+  without a break is not read meanwhile, and is dropped at the receive timeout
+  if that lasts 20 minutes, as it was when no peer was read while data was
+  queued for it.
+- **What the limit costs.** Each connection can hold the limit in memory: 2 GB
+  at the default for 125 connections. A message is held in a larger form than
+  it is sent in. An empty argument of a signature section is one byte sent and
+  24 held, so one message of the largest size can take about 0.4 GB while it is
+  read, and more for a moment.
+- **Transactions held for a parent.** A transaction whose parent has not
+  arrived is held if its base part is no more than 5,000 bytes, with its
+  section. At most 10,000 are held, as before, and no more than 50,000,000
+  bytes in all.
+- **Remembered verifications.** An entry that verified is remembered in the
+  signature cache, so an entry verified when its transaction entered the
+  mempool is not verified again in its block. What is remembered is named by
+  the network, the algorithm, the role, the revision of the signature schedule
+  that judged it, the payload, the key and the signature.
+
+> **Source:** `IsBlockRecordSize()` in `src/node/blockstorage.cpp`; `ReceiveFloodSize()` in `src/net.h` and `CNode::UpdateRecvPause()`, `CNode::SocketEventsWanted()` and `CNode::RecvActionFor()` in `src/net.cpp`; `AddOrphanTx()` and `LimitOrphanTxSize()` in `src/net_processing.cpp`; `EntryCacheKey()` in `src/consensus/sigsection.cpp`.
 
 ---
 
