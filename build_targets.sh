@@ -49,6 +49,8 @@ print_help() {
     echo "                      (contrib/devtools/check-build-warnings.sh). CI sets it. Options: true, false."
     echo "                      Default: false. It sees only what the run compiles: rerun after a"
     echo "                      failure with CLEAN_BUILD=main to see every warning again."
+    echo "  ALLOW_WARNING=<regex> With FAIL_ON_WARNINGS=true, accept a known warning: an extended"
+    echo "                      regular expression that must match its whole line. Default: none"
     echo "  EXTRA_CMAKE_ARGS    Pass additional arguments to CMake (e.g. '-DBoost_USE_STATIC_LIBS=ON')"
     echo "  CC=<path>           Override C compiler (also read from the CC environment variable)."
     echo "  CXX=<path>          Override C++ compiler (also read from the CXX environment variable)."
@@ -256,7 +258,11 @@ write_build_state() {
 # depends, whose warnings come from third-party packages.
 run_tree_build() {
     if [ "$FAIL_ON_WARNINGS" = "true" ]; then
-        ./contrib/devtools/check-build-warnings.sh -- "$@"
+        if [ -n "$ALLOW_WARNING" ]; then
+            ./contrib/devtools/check-build-warnings.sh --allow "$ALLOW_WARNING" -- "$@"
+        else
+            ./contrib/devtools/check-build-warnings.sh -- "$@"
+        fi
     else
         "$@"
     fi
@@ -283,6 +289,7 @@ CXX_OVERRIDE="${CXX:-}"
 MANUAL_QT_PATH=""
 DEBUG_LOCKORDER="false"
 FAIL_ON_WARNINGS="false"
+ALLOW_WARNING=""
 EXTRA_ARGS=""
 
 for arg in "$@"; do
@@ -337,6 +344,10 @@ for arg in "$@"; do
             ;;
         FAIL_ON_WARNINGS=*)
             FAIL_ON_WARNINGS="${arg#*=}"
+            shift
+            ;;
+        ALLOW_WARNING=*)
+            ALLOW_WARNING="${arg#*=}"
             shift
             ;;
         EXTRA_CMAKE_ARGS=*)
@@ -468,6 +479,7 @@ echo "Lock Order:   $DEBUG_LOCKORDER"
 echo "Qt6:          $USE_QT6"
 echo "Multiprocess: $ENABLE_MULTIPROCESS"
 echo "Fail on Warn: $FAIL_ON_WARNINGS"
+if [ -n "$ALLOW_WARNING" ]; then  echo "Allowed Warn: $ALLOW_WARNING"; fi
 if [ -n "$MANUAL_QT_PATH" ]; then echo "Manual Qt:    $MANUAL_QT_PATH"; fi
 if [ -n "$EXTRA_ARGS" ]; then     echo "Extra Args:   $EXTRA_ARGS"; fi
 if [ -n "$CC_OVERRIDE" ]; then    echo "C Compiler:   $CC_OVERRIDE"; fi
