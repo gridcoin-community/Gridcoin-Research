@@ -16,7 +16,10 @@
 # ends a capability already granted with one wallet call on the GUI thread.
 # SecurityAdapter::detach(), called next to it, cancels an unlock or a passphrase
 # change still running and does not wait for it either, and
-# WalletBackup::detach() does the same with a backup's copy. The
+# WalletBackup::detach() does the same with a backup's copy.
+# AddressBookAdapter::detach(), called there too, makes a confirmed change the
+# lane never started, with at most three wallet calls on the GUI thread and no
+# prompt. The
 # second is qml_main.cpp's start-up error box, shown before any event loop runs
 # (the first check does not scan qml_main.cpp). The third is
 # SecurityAdapter::confirmEncrypt's wallet encryption, which runs on the GUI

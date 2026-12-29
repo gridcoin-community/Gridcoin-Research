@@ -8,6 +8,7 @@
 #include <memory>
 
 class AboutInfo;
+class AddressBookAdapter;
 class ClientStatus;
 class Clipboard;
 class DebugInfo;
@@ -65,6 +66,7 @@ public:
     NetworkAdapter& network();
     DebugInfo& debugInfo();
     Diagnostics& diagnostics();
+    AddressBookAdapter& addressBook();
     int marker() const;
 
 private:
@@ -87,6 +89,7 @@ private:
     std::unique_ptr<NetworkAdapter> m_network;
     std::unique_ptr<DebugInfo> m_debug_info;
     std::unique_ptr<Diagnostics> m_diagnostics;
+    std::unique_ptr<AddressBookAdapter> m_address_book;
 };
 
 #endif // BITCOIN_QT_QUICK_QMLPROVIDER_H

@@ -54,6 +54,10 @@ qt_add_qml_module(gridcoinqml
         sidestakelistmodel.h
         securityadapter.cpp
         securityadapter.h
+        addresslistmodel.cpp
+        addresslistmodel.h
+        addressbookadapter.cpp
+        addressbookadapter.h
         walletbackup.cpp
         walletbackup.h
         networkadapter.cpp

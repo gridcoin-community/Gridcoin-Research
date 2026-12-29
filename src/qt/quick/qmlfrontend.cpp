@@ -8,6 +8,7 @@
 #include <qt/guilog.h>
 #include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
+#include <qt/quick/addressbookadapter.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
@@ -203,6 +204,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->walletBackup().attach(models.client.node(), models.wallet_interface, *m_runner,
                                       m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
                                       /*folder_only=*/QFileInfo::exists(QStringLiteral("/.flatpak-info")));
+    m_provider->addressBook().attach(models.wallet, *m_runner);
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.
     if (m_bridge) {
@@ -325,8 +327,10 @@ void QmlFrontEnd::detachWallet()
     m_provider->recentTransactions().detach();
     // After the drain, so that no serial call uses the wallet. The gate and the
     // security adapter each cancel a passphrase check, or a change, still
-    // running, and do not wait for it; nor is a backup's copy waited for.
+    // running, and do not wait for it; nor is a backup's copy waited for. The
+    // address book makes a confirmed change that the drained lane never started.
     m_provider->walletOps().detach();
+    m_provider->addressBook().detach();
     m_provider->sendAdapter().detach();
     m_provider->security().detach();
     m_provider->walletBackup().detach();
