@@ -33,6 +33,7 @@ all prior rules unless explicitly changed.
 13. [Coinstake Output Structure Summary](#13-coinstake-output-structure-summary)
 14. [Contract Payload Version Matrix](#14-contract-payload-version-matrix)
 15. [Reward Formula Summary](#15-reward-formula-summary)
+16. [Block Version 16 — Post-Quantum Addresses and Signatures](#16-block-version-16)
 
 ---
 
@@ -1874,6 +1875,115 @@ superblock pays none, each leaves the foundation a share of its fee, and each
 is paid at a different address.
 
 > **Source:** `MRC::ComputeMRCFee()` in `src/gridcoin/mrc.cpp`; parameters `Consensus::Params::InitialMRCFeeFractionPostZeroInterval` and `MRCZeroPaymentInterval` in `src/consensus/params.h`
+
+---
+
+## 16. Block Version 16 — Post-Quantum Addresses and Signatures
+
+**Activation:** Mainnet _not yet activated_, Testnet _not yet activated_
+
+Block version 16 is the gate of the transition to post-quantum signatures. Its
+rules come into the code in stages, and this chapter lists the ones that are
+there. `BlockV16Height` is `std::numeric_limits<int>::max()` on every network,
+and the rules are inactive, until a mandatory release sets it. The chapter
+stands after the summaries so that no section is renumbered while the rules are
+still arriving.
+
+| Rule from the activation height | Gate | Section |
+|---|---|---|
+| A block at or above the height is version 16, and a block below it is not | `BlockV16Height` | §12.2 |
+| A coinstake output to a two-part address or a script address has a destination | block version 16 | §16.2 |
+| A mandatory sidestake contract may name a two-part address or a script address | `BlockV16Height` | §16.2 |
+
+### 16.1 The Two Address Forms
+
+An address of either form carries a 32-byte hash. Each hash is a tagged hash
+(the tag string hashed with SHA-256, that digest twice, then the data, in one
+SHA-256) over the network's four message-start bytes first, so an address of one
+network is not an address of another.
+
+| Form | Tag string | Hashed after the network's bytes | Output script | String |
+|---|---|---|---|---|
+| Two-part address | `Gridcoin/address/two-part` | The owner key's identifier (32 bytes), then the staker part (a staking key's identifier, or 32 zero bytes for no staker) | `OP_1`, then a push of the 32 bytes | `grc1p...` |
+| Script address | `Gridcoin/address/script` | The script's bytes | `OP_2`, then a push of the 32 bytes | `grc1z...` |
+
+- The output script is exactly 34 bytes. `Solver()` gives it the type
+  `TX_TWO_PART_ADDRESS` or `TX_SCRIPT_ADDRESS`. A script of another length,
+  another opcode or another push is not of either type.
+- The string is Bech32m (BIP 350) with the prefix `grc` on mainnet, `tgrc` on
+  testnet and `grcrt` on regtest. The character after the separator is `p` for
+  a two-part address and `z` for a script address. A string decodes as an
+  address only with the node's own network's prefix, one of those two
+  characters, exactly 32 bytes and a Bech32m checksum.
+- The node reads and writes the strings at any height: whether a string is an
+  address does not depend on the tip. What is done with such an address below
+  the activation height is in §16.2 and §16.3. No rule below the activation
+  height treats an output of either shape as other than a script it does not
+  know.
+- Nothing spends an output of either form yet. The transaction form that
+  carries post-quantum signatures is a later stage.
+
+> **Source:** `TwoPartAddressHash` and `ScriptAddressHash` in `src/script/script.h` and `src/script/script.cpp`; `Solver()` in `src/script/standard.cpp`; `EncodeDestination()` and `DecodeDestination()` in `src/key_io.cpp`; `Bech32HRP()` in `src/chainparams.h`.
+
+### 16.2 Coinstake Outputs and Mandatory Sidestakes
+
+**Coinstake outputs.** From block version 13 each output of a coinstake between
+the empty first output and the MRC outputs must have a destination, or the
+block is refused ("Coinstake destination is invalid" for the coinstake's own
+output, "Coinstake vout[n] has invalid destination" for the others). The same
+holds for the foundation's output of MRC fees, from block version 12.
+
+- In a block of version 13 to 15 (12 to 15 for the foundation's output) an
+  output of either shape of §16.1 has no destination, and the block is
+  refused, as a node that does not know the two shapes refuses it. Below those
+  versions the outputs' destinations are not read.
+- In a block of version 16 such an output has its destination. After the
+  coinstake's own output it is a sidestake like any other, and it satisfies a
+  mandatory sidestake to that address. The coinstake's own output still pays
+  the public key that signs the block, and the foundation's output still pays
+  the foundation's address.
+
+**Mandatory sidestake contracts.** A contract whose entry names a two-part
+address or a script address is refused below `BlockV16Height`, whatever its
+action, and is judged by the rules of §11.11 from it. It is judged at the tip's
+next height for the mempool and at the block's height in a block. In a block
+the refusal carries DoS 25. In the mempool it carries no score
+("bad-sidestake-destination"): it depends on the node's own height.
+A node that does not know the two forms refuses such an entry in every case:
+it finds no destination where the form's place is named. It does not step over
+the 32 bytes of the hash, so it reads the rest of the entry, and of the
+transaction, from the wrong offset, and either refuses the entry for its
+missing destination or fails to read the transaction.
+
+> **Source:** `BlockRewardRules::ExtractCoinstakeDestination()` and `ValidateMandatorySidestakeOutputs()` in `src/gridcoin/consensus/block_rewards.cpp`; `SideStakeRegistry::ValidateAtHeight()` and `SideStakeRegistry::DestinationFitsHeight()` in `src/gridcoin/sidestake.cpp`; `AcceptToMemoryPool()` in `src/validation.cpp`.
+
+### 16.3 Not Consensus, Switched at the Same Height
+
+- **Relay.** An output of either shape of §16.1 is standard when the next block
+  is version 16, and not before. Until then the mempool refuses a transaction
+  with such an output ("tx-nonstandard"). A payment the wallet makes to one is
+  refused there and abandoned, and its inputs are free again. A spend of such
+  an output is not standard at any height yet.
+- **The address book.** The wallet books an address of either form (its label,
+  account or purpose) when the next block is version 16, and not before. A
+  release that does not know the forms reads such a record as an entry with no
+  address, which it shows as an empty row and cannot remove, so none is written
+  early. A record that a wallet file already holds is read at any height, and
+  may be removed at any height.
+- **The contract command.** `addkey` refuses to make a mandatory sidestake
+  contract that names an address of either form until the next block is version
+  16, before it builds anything. The mempool would refuse the contract (§16.2),
+  and the wallet would be left with an abandoned transaction whose contract a
+  release that does not know the forms cannot read.
+- **The miner.** Below block version 16 the miner leaves a staker's own
+  sidestake to an address of either form out of the coinstake, and logs that it
+  did.
+- **The signature schedule.** The node's table of signature schemes admits a
+  hash-based key (SLH-DSA-SHA2-128s) for an owner and a lattice key (ML-DSA-44)
+  for a staker or a scraper from `BlockV16Height`. No rule verifies a signature
+  of either scheme yet.
+
+> **Source:** `IsStandardTx()` in `src/policy/policy.cpp`; `CWallet::CommitTransaction()` and `CWallet::CanBookAddress()` in `src/wallet/wallet.cpp`; `addkey()` in `src/rpc/blockchain.cpp`; `SplitCoinStakeOutput()` in `src/miner.cpp`; `SignatureSchemes()` in `src/chainparams.cpp`.
 
 ---
 
