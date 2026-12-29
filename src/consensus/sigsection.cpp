@@ -379,15 +379,49 @@ bool CheckInputs(const CTransaction& tx,
     return true;
 }
 
+std::optional<uint256> EntryCacheKey(const EntryCheck& check, const int height, const sigscheme::Dispatcher& dispatcher)
+{
+    const std::optional<int> revision_height = dispatcher.RevisionHeight(check.algorithm, height);
+
+    if (!revision_height.has_value()) {
+        return std::nullopt;
+    }
+
+    CHashWriter writer = TaggedHash("Gridcoin/cache/entry");
+
+    writer.write(MakeByteSpan(dispatcher.Network()));
+    writer << static_cast<uint8_t>(check.algorithm) << static_cast<uint8_t>(check.role)
+           << static_cast<int32_t>(*revision_height) << check.payload;
+    // The key and the signature, each with its length, so that no two pairs give the same bytes.
+    writer << check.entry->public_key << check.entry->signature;
+
+    return writer.GetSHA256();
+}
+
 bool VerifyEntry(const EntryCheck& check, const int height, const sigscheme::Dispatcher& dispatcher)
 {
-    return dispatcher.Verify(check.algorithm,
-                             check.role,
-                             height,
-                             sigscheme::SignedKind::TRANSACTION,
-                             Span<const unsigned char>(check.payload.begin(), check.payload.size()),
-                             check.entry->public_key,
-                             check.entry->signature);
+    const std::optional<uint256> cache_key = EntryCacheKey(check, height, dispatcher);
+
+    if (cache_key.has_value() && IsRememberedVerified(*cache_key)) {
+        return true;
+    }
+
+    if (!dispatcher.Verify(check.algorithm,
+                           check.role,
+                           height,
+                           sigscheme::SignedKind::TRANSACTION,
+                           Span<const unsigned char>(check.payload.begin(), check.payload.size()),
+                           check.entry->public_key,
+                           check.entry->signature))
+    {
+        return false;
+    }
+
+    if (cache_key.has_value()) {
+        RememberVerified(*cache_key);
+    }
+
+    return true;
 }
 
 } // namespace sigsection

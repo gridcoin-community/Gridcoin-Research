@@ -340,6 +340,11 @@ public:
     //! sign or judge yet, such as a wallet about to give out an address.
     [[nodiscard]] bool MayServe(Algorithm algorithm, Role role, int height) const noexcept;
 
+    //! The height from which the revision that judges the algorithm at the height holds, or nothing where the
+    //! algorithm is not active. A verdict on a signature holds within one revision and no further: a later row
+    //! may bring another handler or other roles. A caller that remembers verdicts keeps this with each.
+    [[nodiscard]] std::optional<int> RevisionHeight(Algorithm algorithm, int height) const noexcept;
+
     //! Whether sig is the signature of a key that serves the role at the
     //! height. The role, the kind and the lengths are checked before any
     //! signature arithmetic runs.

@@ -1243,10 +1243,14 @@ int64_t ResolveMaxSigCacheSize()
 class CSignatureCache
 {
 private:
+    CCriticalSection cs_sigcache;
      // sigdata_type is (signature hash, signature, public key):
     typedef std::tuple<uint256, std::vector<unsigned char>, std::vector<unsigned char> > sigdata_type;
-    std::set< sigdata_type> setValid;
-    CCriticalSection cs_sigcache;
+    std::set< sigdata_type> setValid GUARDED_BY(cs_sigcache);
+    //! Verdicts remembered under one hash each (IsRememberedVerified(), RememberVerified()). They are kept
+    //! apart from the signatures of scripts, so that neither kind can answer for the other, and the two
+    //! kinds together are held to m_max_size.
+    std::set<uint256> m_valid_keys GUARDED_BY(cs_sigcache);
 
     //! Resolved once, at construction, rather than on every insertion.
     //!
@@ -1300,30 +1304,90 @@ public:
         // insert took it one over, and the next call brought it back. One entry
         // over a ceiling expressed as a memory budget is a small lie, but it is
         // a lie the tests and the -maxsigcachesize help text both repeat.
-        while (static_cast<int64_t>(setValid.size()) > m_max_size)
+        while (static_cast<int64_t>(setValid.size() + m_valid_keys.size()) > m_max_size)
         {
-            // Evict a random entry. Random because that helps
-            // foil would-be DoS attackers who might try to pre-generate
-            // and reuse a set of valid signatures just-slightly-greater
-            // than our cache size.
-            std::vector<unsigned char> unused;
-            std::set<sigdata_type>::iterator it =
-                setValid.lower_bound(sigdata_type(randomHash, unused, unused));
-            if (it == setValid.end())
-                it = setValid.begin();
-
-            // erase(it), not erase(*it): the latter copies the tuple -- and so
-            // heap-allocates both of its vectors -- purely to look up the entry
-            // the iterator already names, while holding the lock.
-            setValid.erase(it);
+            EvictOne(randomHash);
         }
     }
+
+    bool HasName(const uint256& key)
+    {
+        LOCK(cs_sigcache);
+
+        return m_valid_keys.count(key) > 0;
+    }
+
+    void AddName(const uint256& key)
+    {
+        if (m_max_size == 0) return;
+
+        // Drawn before the lock is taken, as in Set().
+        const uint256 randomHash = GetRandHash();
+
+        LOCK(cs_sigcache);
+
+        m_valid_keys.insert(key);
+
+        while (static_cast<int64_t>(setValid.size() + m_valid_keys.size()) > m_max_size)
+        {
+            EvictOne(randomHash);
+        }
+    }
+
+private:
+    //! Let one remembered verdict go, from whichever kind holds more, so that neither kind crowds the other
+    //! out. With no verdict of the second kind held this is the eviction the cache always had.
+    void EvictOne(const uint256& randomHash) EXCLUSIVE_LOCKS_REQUIRED(cs_sigcache)
+    {
+        if (m_valid_keys.size() > setValid.size())
+        {
+            std::set<uint256>::iterator it = m_valid_keys.lower_bound(randomHash);
+            if (it == m_valid_keys.end())
+                it = m_valid_keys.begin();
+
+            m_valid_keys.erase(it);
+            return;
+        }
+
+        // Evict a random entry. Random because that helps
+        // foil would-be DoS attackers who might try to pre-generate
+        // and reuse a set of valid signatures just-slightly-greater
+        // than our cache size.
+        std::vector<unsigned char> unused;
+        std::set<sigdata_type>::iterator it =
+            setValid.lower_bound(sigdata_type(randomHash, unused, unused));
+        if (it == setValid.end())
+            it = setValid.begin();
+
+        // erase(it), not erase(*it): the latter copies the tuple -- and so
+        // heap-allocates both of its vectors -- purely to look up the entry
+        // the iterator already names, while holding the lock.
+        setValid.erase(it);
+    }
 };
+
+//! The one cache of the process. It is made at its first use, which is after the settings are read.
+static CSignatureCache& SignatureCache()
+{
+    static CSignatureCache signatureCache;
+
+    return signatureCache;
+}
+
+bool IsRememberedVerified(const uint256& key)
+{
+    return SignatureCache().HasName(key);
+}
+
+void RememberVerified(const uint256& key)
+{
+    SignatureCache().AddName(key);
+}
 
 bool CheckSig(vector<unsigned char> vchSig, vector<unsigned char> vchPubKey, CScript scriptCode,
               const CTransaction& txTo, unsigned int nIn)
 {
-    static CSignatureCache signatureCache;
+    CSignatureCache& signatureCache = SignatureCache();
 
     // Hash type is one byte tacked on to the end of the signature
     if (vchSig.empty())

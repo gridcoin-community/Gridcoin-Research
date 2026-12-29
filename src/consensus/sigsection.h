@@ -10,13 +10,14 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 //! How a transaction's signature section is judged against the coins the transaction spends, from
-//! block version 16. The functions here read no chain and take no lock: a transaction, its coins, a
-//! height and a schedule give one answer. Validation uses them to judge a section and a wallet uses
-//! them to check the section it has built.
+//! block version 16. The rules read no chain: a transaction, its coins, a height, the block's script
+//! flags and a schedule give one answer. VerifyEntry() alone keeps anything, a verdict in the
+//! process's signature cache, under that cache's own lock.
 namespace sigsection {
 
 //! The three hashes that every entry of one transaction signs over, each a single SHA-256. They are
@@ -95,8 +96,18 @@ bool CheckInputs(const CTransaction& tx,
                  InputsResult& result,
                  std::string& reason);
 
-//! Whether the signature of an entry verifies: the costly step, a function of the entry's bytes and
-//! the payload alone.
+//! The hash under which the verdict on an entry is remembered: over everything the verdict depends
+//! on. That is the network, whose name is in what a key signs; the algorithm's tag and the role the
+//! key serves; the height from which the revision that judges the algorithm holds, since a later
+//! revision may judge by other rules; the payload; the key; and the signature. Nothing where the
+//! algorithm has no revision at the height, and then no verdict is remembered. It is a name for a
+//! cache and no part of any rule.
+std::optional<uint256> EntryCacheKey(const EntryCheck& check, int height, const sigscheme::Dispatcher& dispatcher);
+
+//! Whether the signature of an entry verifies: the costly step, a function of the entry's bytes, the
+//! payload, the height and the schedule. A verification that succeeded is remembered in the signature cache under
+//! EntryCacheKey(), so that an entry verified when its transaction entered the pool is not verified
+//! again in its block.
 bool VerifyEntry(const EntryCheck& check, int height, const sigscheme::Dispatcher& dispatcher);
 
 } // namespace sigsection

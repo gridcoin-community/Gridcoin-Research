@@ -20,6 +20,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
+
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -1076,6 +1078,184 @@ BOOST_AUTO_TEST_CASE(an_entrys_list_is_under_its_signature)
     std::swap(moved.tx.sig_section->entries[0].inputs, moved.tx.sig_section->entries[1].inputs);
 
     BOOST_CHECK_EQUAL(count_verifying(moved), 0U);
+}
+
+namespace {
+//! A handler that judges as the hash-based handler does and counts how often it is asked to verify.
+class CountingSlhHandler final : public sigscheme::IHandler
+{
+public:
+    Algorithm GetAlgorithm() const noexcept override { return Algorithm::SLH_DSA_SHA2_128S; }
+
+    bool Sign(const sigscheme::SignedKind kind, const sigscheme::NetworkName& network,
+              const Span<const unsigned char> payload, const Span<const unsigned char> secret,
+              const Span<const unsigned char> random, sigscheme::UnreleasedBytes& sig) const override
+    {
+        return sigscheme::SlhDsaSha2_128sHandler().Sign(kind, network, payload, secret, random, sig);
+    }
+
+    bool Verify(const sigscheme::SignedKind kind, const sigscheme::NetworkName& network,
+                const Span<const unsigned char> payload, const Span<const unsigned char> pub,
+                const Span<const unsigned char> sig) const override
+    {
+        ++m_verifications;
+
+        return sigscheme::SlhDsaSha2_128sHandler().Verify(kind, network, payload, pub, sig);
+    }
+
+    mutable std::atomic<int> m_verifications{0};
+};
+
+//! The schedule of MakeDispatcher() with a second revision of the hash-based algorithm fifty blocks
+//! after the first, both judged by the handler given.
+sigscheme::Dispatcher TwoRevisions(const sigscheme::IHandler& hash_based)
+{
+    std::optional<sigscheme::Dispatcher> dispatcher = sigscheme::Dispatcher::Create(NETWORK, {
+        {Algorithm::ECDSA_SECP256K1, 0, Role::OWN | Role::STAKE | Role::SCRAPER, &sigscheme::EcdsaSecp256k1Handler()},
+        {Algorithm::SLH_DSA_SHA2_128S, GATE, Role::OWN, &hash_based},
+        {Algorithm::SLH_DSA_SHA2_128S, GATE + 50, Role::OWN, &hash_based},
+        {Algorithm::ML_DSA_44, GATE, Role::STAKE | Role::SCRAPER, &sigscheme::MlDsa44Handler()},
+    });
+
+    BOOST_REQUIRE(dispatcher.has_value());
+
+    return *dispatcher;
+}
+} // namespace
+
+// A verdict on an entry is remembered under a hash of everything it depends on: the network, the
+// algorithm and the role, the revision that judged it, the payload, the key and the signature. A
+// change in any one of them is another name, and an algorithm that is not active has none.
+BOOST_AUTO_TEST_CASE(the_name_of_a_remembered_verdict_covers_all_the_verdict_depends_on)
+{
+    const Keys& keys = TestKeys();
+    const TxSignatureEntry entry = Entry(keys.a, {0});
+    const uint256 payload(Filled(32, 0x70));
+    const sigsection::EntryCheck check{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &entry};
+
+    const std::optional<uint256> name = sigsection::EntryCacheKey(check, GATE, Schemes());
+
+    BOOST_REQUIRE(name.has_value());
+
+    // The same entry, in another object, at any height of the same revision.
+    const TxSignatureEntry copy = entry;
+    const sigsection::EntryCheck same{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &copy};
+
+    BOOST_CHECK(sigsection::EntryCacheKey(same, GATE, Schemes()) == name);
+    BOOST_CHECK(sigsection::EntryCacheKey(check, GATE + 1000000, Schemes()) == name);
+
+    // Not active: no name.
+    BOOST_CHECK(!sigsection::EntryCacheKey(check, GATE - 1, Schemes()).has_value());
+
+    // The network.
+    const sigscheme::Dispatcher other_network = MakeDispatcher(OTHER_NETWORK);
+    const std::optional<uint256> elsewhere = sigsection::EntryCacheKey(check, GATE, other_network);
+
+    BOOST_CHECK(elsewhere.has_value() && elsewhere != name);
+
+    // The revision: the same name up to the block before the second row's height, another from it.
+    const sigscheme::Dispatcher two = TwoRevisions(sigscheme::SlhDsaSha2_128sHandler());
+    const std::optional<uint256> later = sigsection::EntryCacheKey(check, GATE + 50, two);
+
+    BOOST_CHECK(sigsection::EntryCacheKey(check, GATE + 49, two) == name);
+    BOOST_CHECK(later.has_value() && later != name);
+    BOOST_CHECK(sigsection::EntryCacheKey(check, GATE + 1000000, two) == later);
+
+    // The role and the algorithm.
+    const sigsection::EntryCheck staking{Algorithm::SLH_DSA_SHA2_128S, Role::STAKE, payload, &entry};
+    const sigsection::EntryCheck lattice{Algorithm::ML_DSA_44, Role::OWN, payload, &entry};
+    const std::optional<uint256> as_staking = sigsection::EntryCacheKey(staking, GATE, Schemes());
+    const std::optional<uint256> as_lattice = sigsection::EntryCacheKey(lattice, GATE, Schemes());
+
+    BOOST_CHECK(as_staking.has_value() && as_staking != name);
+    BOOST_CHECK(as_lattice.has_value() && as_lattice != name && as_lattice != as_staking);
+
+    // One bit of the payload, of the key and of the signature.
+    uint256 other_payload = payload;
+    *other_payload.begin() ^= 0x01;
+    const sigsection::EntryCheck payload_changed{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, other_payload, &entry};
+
+    TxSignatureEntry other_key = entry;
+    other_key.public_key.back() ^= 0x01;
+    const sigsection::EntryCheck key_changed{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &other_key};
+
+    TxSignatureEntry other_signature = entry;
+    other_signature.signature.back() ^= 0x01;
+    const sigsection::EntryCheck signature_changed{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &other_signature};
+
+    const std::optional<uint256> by_payload = sigsection::EntryCacheKey(payload_changed, GATE, Schemes());
+    const std::optional<uint256> by_key = sigsection::EntryCacheKey(key_changed, GATE, Schemes());
+    const std::optional<uint256> by_signature = sigsection::EntryCacheKey(signature_changed, GATE, Schemes());
+
+    BOOST_CHECK(by_payload.has_value() && by_payload != name);
+    BOOST_CHECK(by_key.has_value() && by_key != name);
+    BOOST_CHECK(by_signature.has_value() && by_signature != name);
+    BOOST_CHECK(by_payload != by_key && by_key != by_signature && by_payload != by_signature);
+}
+
+// An entry that verified is not verified again while the revision that judged it holds: the node
+// verifies an entry when its transaction enters the pool and meets it again in a block. The next
+// revision judges it for itself, once. A signature that does not verify is not remembered, and
+// nothing remembered answers for another network, another role or a height where the algorithm is
+// not active.
+BOOST_AUTO_TEST_CASE(a_verified_entry_is_remembered_within_its_revision_and_no_further)
+{
+    const CountingSlhHandler counting;
+    const sigscheme::Dispatcher dispatcher = TwoRevisions(counting);
+    const Keys& keys = TestKeys();
+
+    // A payload no other case signs, so that nothing is remembered for it when the case begins.
+    const uint256 payload(Filled(32, 0xc7));
+    TxSignatureEntry entry = Entry(keys.a, {0});
+
+    BOOST_REQUIRE(dispatcher.Sign(Algorithm::SLH_DSA_SHA2_128S, Role::OWN, GATE, sigscheme::SignedKind::TRANSACTION,
+                                  Span<const unsigned char>(payload.begin(), payload.size()), keys.a.secret,
+                                  keys.a.pub, entry.signature)
+                  == sigscheme::SignResult::OK);
+
+    const sigsection::EntryCheck check{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &entry};
+
+    // Signing verifies before it releases a signature, so the count starts from here.
+    const int before = counting.m_verifications;
+
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 1);
+
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE, dispatcher));
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE + 49, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 1);
+
+    // The second revision.
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE + 50, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 2);
+
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE + 1000, dispatcher));
+    BOOST_CHECK(sigsection::VerifyEntry(check, GATE, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 2);
+
+    // A signature that does not verify is asked of the handler each time.
+    TxSignatureEntry bad = entry;
+    bad.signature[100] ^= 0x01;
+    const sigsection::EntryCheck bad_check{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &bad};
+
+    BOOST_CHECK(!sigsection::VerifyEntry(bad_check, GATE, dispatcher));
+    BOOST_CHECK(!sigsection::VerifyEntry(bad_check, GATE, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 4);
+
+    // Below the first row the algorithm is not active: the verdict is no, whatever is remembered,
+    // and the handler is not asked.
+    BOOST_CHECK(!sigsection::VerifyEntry(check, GATE - 1, dispatcher));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 4);
+
+    // A key of this algorithm does not stake: remembered as an owner's, the entry is still refused
+    // as a staker's.
+    const sigsection::EntryCheck staking{Algorithm::SLH_DSA_SHA2_128S, Role::STAKE, payload, &entry};
+
+    BOOST_CHECK(!sigsection::VerifyEntry(staking, GATE, dispatcher));
+
+    // Another network judges for itself, and these bytes are no signature there.
+    BOOST_CHECK(!sigsection::VerifyEntry(check, GATE, MakeDispatcher(OTHER_NETWORK)));
+    BOOST_CHECK_EQUAL(counting.m_verifications - before, 4);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

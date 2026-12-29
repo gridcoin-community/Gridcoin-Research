@@ -660,6 +660,17 @@ bool Dispatcher::MayServe(const Algorithm algorithm, const Role role, const int 
     return row != nullptr && row->roles.Has(role);
 }
 
+std::optional<int> Dispatcher::RevisionHeight(const Algorithm algorithm, const int height) const noexcept
+{
+    const Revision* const row = Find(algorithm, height);
+
+    if (row == nullptr) {
+        return std::nullopt;
+    }
+
+    return row->from_height;
+}
+
 bool Dispatcher::Verify(const Algorithm algorithm,
                         const Role role,
                         const int height,

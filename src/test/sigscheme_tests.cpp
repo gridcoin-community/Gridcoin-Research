@@ -757,6 +757,16 @@ BOOST_AUTO_TEST_CASE(the_height_selects_the_revision)
     BOOST_CHECK(verify(INT_MAX, made_by_second));
     BOOST_CHECK(verify(150, made_by_first));
 
+    // The height a revision holds from is its row's, at every height the row judges, and an algorithm
+    // that is not active has none.
+    BOOST_CHECK(!dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, 99).has_value());
+    BOOST_CHECK(!dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, INT_MIN).has_value());
+    BOOST_CHECK(dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, 100) == 100);
+    BOOST_CHECK(dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, 199) == 100);
+    BOOST_CHECK(dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, 200) == 200);
+    BOOST_CHECK(dispatcher.RevisionHeight(Algorithm::ECDSA_SECP256K1, INT_MAX) == 200);
+    BOOST_CHECK(!dispatcher.RevisionHeight(Algorithm::ML_DSA_44, 1000000).has_value());
+
     // An algorithm with no row is never active.
     BOOST_CHECK(!dispatcher.IsActive(Algorithm::ML_DSA_44, 1000000));
     BOOST_CHECK(!dispatcher.Verify(Algorithm::ML_DSA_44, Role::OWN, 1000000, SignedKind::BLOCK, PAYLOAD, Filled(1312, 0),

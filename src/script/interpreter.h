@@ -36,6 +36,13 @@ static constexpr int64_t MAX_SIG_CACHE_ENTRIES = MAX_SIG_CACHE_BYTES / SIG_CACHE
 //! file-local to interpreter.cpp.
 int64_t ResolveMaxSigCacheSize();
 
+//! The signature cache also remembers verdicts that are not on a signature in a script. A caller that can
+//! name everything its verdict depends on by one hash remembers a verification that succeeded under that
+//! hash (RememberVerified()) and asks for it later (IsRememberedVerified()). Such verdicts are kept apart
+//! from those on script signatures, and -maxsigcachesize bounds the two kinds together.
+bool IsRememberedVerified(const uint256& key);
+void RememberVerified(const uint256& key);
+
 //! What the check opcodes ask while the script of a script address runs (block version 16). Such a
 //! script names a key by its 32-byte identifier, and a key's signature is in the transaction's
 //! signature section, verified once for the whole transaction. So a check there verifies nothing: it
