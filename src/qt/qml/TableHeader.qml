@@ -13,9 +13,21 @@ Rectangle {
     width: parent.width-2
     radius: parent.radius
     property int currentSortIndex: 0
+    property bool currentAscending: false   //The active column's sort direction
     property alias model: columnHeadersRepeater.model   //A list with each item describing a column header eg. [{text:"", width:100}]
     property alias borderColor: borderBottomRect.color
     signal columnSortOrderChanged(int columnIndex, bool ascending)
+
+    //Shows a sort that was not made by a click
+    function restoreSort(columnIndex, ascending) {
+        currentAscending = ascending
+        currentSortIndex = columnIndex
+        var header = columnHeadersRepeater.itemAt(columnIndex)
+        if (header) {
+            header.ascending = ascending
+        }
+    }
+
     gradient: Gradient {
         GradientStop { position: 0; color: MMPTheme.themeSelect(MMPTheme.cWhite, MMPTheme.cMirage) }
         GradientStop { position: 1; color: MMPTheme.themeSelect(MMPTheme.cLilyWhite, MMPTheme.cMirage) }
@@ -54,12 +66,18 @@ Rectangle {
                 width: modelData.width
                 implicitWidth: headerLabel.implicitWidth+headerArrow.implicitWidth+headerArea.anchors.leftMargin+headerLabel.anchors.leftMargin
                 clip: true
+                Component.onCompleted: {
+                    if (active) {
+                        ascending = tableHeaderRect.currentAscending
+                    }
+                }
                 onClicked: {
                     if (active){
                         ascending = !ascending
                     } else {
                         tableHeaderRect.currentSortIndex = index
                     }
+                    tableHeaderRect.currentAscending = ascending
                     columnSortOrderChanged(index, ascending)
                 }
                 Text {
