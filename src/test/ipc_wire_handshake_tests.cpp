@@ -1894,6 +1894,129 @@ BOOST_AUTO_TEST_CASE(wire_disconnect_runs_slot_hook_before_next_gui)
     server.reset();
 }
 
+// A GUI that quits while a passphrase check it asked for is still running. It
+// drops its wallet, its Init and its connection, and then joins the thread that
+// made the call. The call must end at once with an error wherever the node has
+// got to, and the node's slot hook must leave no capability behind: the front
+// end detaches without waiting for the check, and relies on both.
+BOOST_AUTO_TEST_CASE(wire_a_cut_ends_a_passphrase_check_and_its_capability)
+{
+    using Clock = std::chrono::steady_clock;
+
+    // The four places the cut lands.
+    enum class Cut { DuringTheRefusalDelay, WalletLockHeld, DuringTheCheck, AfterItWasAccepted };
+
+    for (const Cut cut : {Cut::DuringTheRefusalDelay, Cut::WalletLockHeld, Cut::DuringTheCheck, Cut::AfterItWasAccepted}) {
+        BOOST_TEST_CONTEXT("cut " << static_cast<int>(cut)) {
+            grc_test::EncryptedWallet fx;
+            fx.UnlockFor(UnlockScope::StakingOnly);
+
+            SecureString passphrase = grc_test::EncryptedWallet::PASSPHRASE;
+            uint64_t asked = 0;
+
+            if (cut == Cut::DuringTheRefusalDelay) {
+                // The third refusal in a row is held for two seconds.
+                passphrase = "not the passphrase";
+                for (int i = 0; i < 2; ++i) {
+                    BOOST_REQUIRE(!fx.wallet.BeginElevation(passphrase, CapabilityKind::Send));
+                }
+            } else if (cut == Cut::DuringTheCheck) {
+                fx.MakeEveryDerivationLongAndFutile(std::chrono::milliseconds{3000});
+            }
+
+            asked = PassphraseTurnTestPeer::AttemptsAsked(fx.wallet);
+
+            // Before the server, so that they outlive what it runs.
+            std::promise<void> hook_ran;
+            std::promise<void> release_lock;
+
+            UnixSocket sock;
+            auto server = ipc::capnp::MakeCapnpProtocol();
+            interfaces::NodeIdentity id;
+            id.network = "main";
+            server->listen(sock.releaseBoundFd(), "ipc-wire-server",
+                           [&fx, &hook_ran, id, slot = ipc::MakeAttachSlot()](int) -> std::unique_ptr<interfaces::Init> {
+                               return ipc::MakeServeInit(std::make_unique<WalletServingInit>(&fx.wallet), "cookie", id, slot,
+                                                         [&fx, &hook_ran] {
+                                                             fx.wallet.EndIpcElevation({});
+                                                             hook_ran.set_value();
+                                                         });
+                           });
+
+            auto proto = ipc::capnp::MakeCapnpProtocol();
+            auto init = proto->connect(sock.connectClient(), "ipc-wire-client", /*on_disconnect=*/{});
+            BOOST_REQUIRE(init != nullptr);
+            BOOST_REQUIRE(ipc::ClientHandshake(*init, "cookie", "main").ok);
+            std::shared_ptr<interfaces::Wallet> wallet{init->makeWallet()};
+            BOOST_REQUIRE(wallet != nullptr);
+
+            std::thread holder;
+            if (cut == Cut::WalletLockHeld) {
+                std::promise<void> held;
+                holder = std::thread([&fx, &held, released = release_lock.get_future()] {
+                    LOCK(fx.wallet.cs_wallet);
+                    held.set_value();
+                    released.wait_for(std::chrono::seconds{20});
+                });
+                held.get_future().wait();
+            }
+
+            std::atomic<bool> returned{false};
+            bool begun = false;
+            std::string error;
+            std::thread checker([&returned, &begun, &error, wallet, passphrase]() mutable {
+                try {
+                    begun = wallet->beginElevation(passphrase, CapabilityKind::Send);
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                wallet.reset();
+                returned = true;
+            });
+
+            // The call has reached the place the cut is for.
+            const auto there = [&] {
+                switch (cut) {
+                case Cut::DuringTheRefusalDelay: return fx.wallet.FailedUnlockCount() == 3;
+                case Cut::WalletLockHeld:
+                case Cut::DuringTheCheck: return PassphraseTurnTestPeer::AttemptsAsked(fx.wallet) > asked;
+                case Cut::AfterItWasAccepted: return returned.load();
+                }
+                return false;
+            };
+            for (int i = 0; i < 4000 && !there(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds{5});
+            const bool reached = there();
+            const bool returned_before_the_cut = returned.load();
+
+            const auto began = Clock::now();
+            wallet.reset();
+            init.reset();
+            proto.reset();
+            checker.join();
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began);
+
+            const bool hook_seen =
+                hook_ran.get_future().wait_for(std::chrono::seconds{10}) == std::future_status::ready;
+            const bool capability_left = fx.wallet.IpcCapability({}).has_value();
+
+            release_lock.set_value();
+            if (holder.joinable()) holder.join();
+            server->disconnectIncoming();
+            server.reset();
+
+            BOOST_CHECK(reached);
+            BOOST_CHECK_EQUAL(returned_before_the_cut, cut == Cut::AfterItWasAccepted);
+            BOOST_CHECK_EQUAL(begun, cut == Cut::AfterItWasAccepted);
+            BOOST_CHECK_EQUAL(error.empty(), cut == Cut::AfterItWasAccepted);
+            BOOST_CHECK_LT(took.count(), 1000);
+            BOOST_CHECK(hook_seen);
+            BOOST_CHECK(!capability_left);
+            // The check the node was still making is over, and it left none either.
+            BOOST_CHECK(!fx.wallet.IpcCapability({}).has_value());
+        }
+    }
+}
+
 // A second GUI that reaches a core another GUI is attached to passes the
 // compatibility checks and is then told, over the wire, that the other GUI is
 // attached. The attached GUI keeps the slot.

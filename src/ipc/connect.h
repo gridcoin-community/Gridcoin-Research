@@ -24,7 +24,9 @@ namespace ipc {
 //! A live connection to a node process: the remote Init capability plus the Ipc
 //! that owns the underlying socket and event loop. The Init is a proxy valid
 //! only while the Ipc lives, so a caller keeps the whole struct alive for as
-//! long as it uses any interface reached through init.
+//! long as it uses any interface reached through init. A proxy may outlive the
+//! struct only on a thread that expects its call to fail and then drops the
+//! proxy, as the GUI's passphrase check does when the user quits during it.
 struct GuiConnection {
     std::unique_ptr<interfaces::Ipc> ipc;
     std::unique_ptr<interfaces::Init> init;
