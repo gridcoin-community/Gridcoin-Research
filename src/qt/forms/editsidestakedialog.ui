@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>400</width>
-    <height>300</height>
+    <width>420</width>
+    <height>560</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -120,6 +120,111 @@
         </size>
        </property>
       </spacer>
+     </item>
+     <item row="9" column="1">
+      <spacer name="verticalSpacer_6">
+       <property name="orientation">
+        <enum>Qt::Vertical</enum>
+       </property>
+       <property name="sizeHint" stdset="0">
+        <size>
+         <width>20</width>
+         <height>40</height>
+        </size>
+       </property>
+      </spacer>
+     </item>
+     <item row="10" column="0">
+      <widget class="QLabel" name="remainderLabel">
+       <property name="text">
+        <string>Remainder</string>
+       </property>
+      </widget>
+     </item>
+     <item row="10" column="1">
+      <widget class="QCheckBox" name="remainderCheckBox">
+       <property name="text">
+        <string>This rule receives the remaining stake</string>
+       </property>
+      </widget>
+     </item>
+     <item row="11" column="1">
+      <widget class="QLabel" name="remainderHintLabel">
+       <property name="text">
+        <string>Allocation is ignored: this rule takes whatever stake survives the other rules. When a rule is skipped, its share flows here too; without a remainder rule it would have stayed in your stake.</string>
+       </property>
+       <property name="wordWrap">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item row="12" column="0">
+      <widget class="QLabel" name="startDateLabel">
+       <property name="text">
+        <string>Active from</string>
+       </property>
+      </widget>
+     </item>
+     <item row="12" column="1">
+      <widget class="QCheckBox" name="startEnabledCheckBox">
+       <property name="text">
+        <string>Set a start date</string>
+       </property>
+      </widget>
+     </item>
+     <item row="13" column="1">
+      <widget class="QDateTimeEdit" name="startDateEdit">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="calendarPopup">
+        <bool>true</bool>
+       </property>
+       <property name="displayFormat">
+        <string>yyyy-MM-dd HH:mm</string>
+       </property>
+      </widget>
+     </item>
+     <item row="14" column="1">
+      <widget class="QLabel" name="startDateUtcLabel">
+       <property name="text">
+        <string>Active from creation</string>
+       </property>
+      </widget>
+     </item>
+     <item row="15" column="0">
+      <widget class="QLabel" name="endDateLabel">
+       <property name="text">
+        <string>Active until</string>
+       </property>
+      </widget>
+     </item>
+     <item row="15" column="1">
+      <widget class="QCheckBox" name="endEnabledCheckBox">
+       <property name="text">
+        <string>Set an end date</string>
+       </property>
+      </widget>
+     </item>
+     <item row="16" column="1">
+      <widget class="QDateTimeEdit" name="endDateEdit">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="calendarPopup">
+        <bool>true</bool>
+       </property>
+       <property name="displayFormat">
+        <string>yyyy-MM-dd HH:mm</string>
+       </property>
+      </widget>
+     </item>
+     <item row="17" column="1">
+      <widget class="QLabel" name="endDateUtcLabel">
+       <property name="text">
+        <string>Active in perpetuity</string>
+       </property>
+      </widget>
      </item>
     </layout>
    </item>

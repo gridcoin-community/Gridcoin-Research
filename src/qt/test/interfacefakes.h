@@ -61,6 +61,11 @@ public:
     bool m_needs_elevation = false;
     bool m_elevated = false;
 
+    // Refuse only the setRemainder command (with DUPLICATE_REMAINDER) while the
+    // other commands succeed: models a remainder taken by a racing transaction
+    // between this side's snapshot refresh and its follow-up command.
+    bool m_fail_remainder = false;
+
     // Recorded calls.
     int m_entries_calls = 0;
     int m_edit_calls = 0;
@@ -68,6 +73,12 @@ public:
     double m_last_add_allocation = 0.0;
     std::string m_last_add_description;
     std::string m_last_deleted_address;
+    std::string m_last_start_address;
+    int64_t m_last_start_time = -1;
+    std::string m_last_end_address;
+    int64_t m_last_end_time = -1;
+    std::string m_last_remainder_address;
+    int m_last_remainder = -1;
 
     interfaces::SideStakeSnapshot entries() override
     {
@@ -105,6 +116,47 @@ public:
         return EditResult();
     }
 
+    interfaces::SideStakeEditResult setStartDate(const std::string& address,
+                                                 int64_t start_time) override
+    {
+        m_last_start_address = address;
+        m_last_start_time = start_time;
+        return ApplyToEntry(address, EditResult(), [&](interfaces::SideStakeEntry& entry) {
+            entry.start_time = start_time;
+        });
+    }
+
+    interfaces::SideStakeEditResult setEndDate(const std::string& address,
+                                               int64_t end_time) override
+    {
+        m_last_end_address = address;
+        m_last_end_time = end_time;
+        return ApplyToEntry(address, EditResult(), [&](interfaces::SideStakeEntry& entry) {
+            entry.end_time = end_time;
+        });
+    }
+
+    interfaces::SideStakeEditResult setRemainder(const std::string& address,
+                                                 bool is_remainder) override
+    {
+        m_last_remainder_address = address;
+        m_last_remainder = is_remainder ? 1 : 0;
+
+        if (m_fail_remainder) {
+            ++m_edit_calls;
+            interfaces::SideStakeEditResult refused;
+            refused.status = interfaces::SideStakeEditStatus::DUPLICATE_REMAINDER;
+            return refused;
+        }
+
+        return ApplyToEntry(address, EditResult(), [&](interfaces::SideStakeEntry& entry) {
+            entry.is_remainder = is_remainder;
+
+            // As on the node: a remainder rule carries no stored percentage.
+            entry.allocation_percent = 0.0;
+        });
+    }
+
     // The subscription callbacks are dropped: these tests exercise the query and
     // command paths, not notification delivery. A model's notification slots
     // marshal onto the GUI thread via a queued QMetaObject::invokeMethod, so a
@@ -123,6 +175,25 @@ public:
     }
 
 private:
+    //! On an accepted command, mutate the snapshot entry for \p address so the
+    //! next entries() call reflects it, as the node registry does; a model test
+    //! can then assert the value came back through the table (round trip).
+    template <typename Apply>
+    interfaces::SideStakeEditResult ApplyToEntry(const std::string& address,
+                                                 interfaces::SideStakeEditResult result,
+                                                 Apply apply)
+    {
+        if (result.status == interfaces::SideStakeEditStatus::OK) {
+            for (interfaces::SideStakeEntry& entry : m_snapshot.entries) {
+                if (entry.address == address) {
+                    apply(entry);
+                }
+            }
+        }
+
+        return result;
+    }
+
     //! Counts the command and answers it.
     interfaces::SideStakeEditResult EditResult()
     {

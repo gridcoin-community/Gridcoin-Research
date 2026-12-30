@@ -8,6 +8,7 @@
 
 #include <QProcess>
 #include "qt/guilog.h"
+#include "qt/sidestaketablemodel.h"
 #include <QInputDialog>
 
 #include "qt/decoration.h"
@@ -1005,6 +1006,17 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         multisignDialog->setModel(walletModel);
         psgtPoolPage->setWalletModel(walletModel);
 
+        // The side-stake table's Label column reads and writes the wallet's
+        // address book through this model (issue #3622: labels come from the
+        // address table model the GUI already holds, never a wallet call per
+        // row on the GUI thread).
+        if (clientModel && clientModel->getOptionsModel()) {
+            m_sidestake_table_model =
+                clientModel->getOptionsModel()->getSideStakeTableModel();
+            m_sidestake_table_model->setAddressTableModel(
+                walletModel->getAddressTableModel());
+        }
+
         setEncryptionStatus(walletModel->getEncryptionStatus());
         connect(walletModel, &WalletModel::encryptionStatusChanged, this, &BitcoinGUI::setEncryptionStatus);
 
@@ -1032,6 +1044,16 @@ void BitcoinGUI::setWalletModel(WalletModel *walletModel)
         // instead be destroyed later with this window — after the source is gone
         // — and their destructors' unregisterView() would dereference freed
         // state. Only the two tx-table holders own such views.
+        // Let the side-stake Label column go first: the address table model
+        // it reads through dies with this wallet. Detach through the cached
+        // pointer, not clientModel: on the normal shutdown path bitcoin.cpp
+        // clears clientModel before this teardown runs, so a clientModel-
+        // guarded detach would never execute and leave the column pointing
+        // at a destroyed AddressTableModel.
+        if (m_sidestake_table_model) {
+            m_sidestake_table_model->setAddressTableModel(nullptr);
+        }
+
         transactionView->setModel(nullptr);
         overviewPage->setWalletModel(nullptr);
 
