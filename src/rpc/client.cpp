@@ -389,14 +389,6 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "listprojects"           , 0 },
     { "getautogreylist"        , 0 },
     { "getautogreylist"        , 1 },
-    { "sendalert"              , 2 },
-    { "sendalert"              , 3 },
-    { "sendalert"              , 4 },
-    { "sendalert"              , 5 },
-    { "sendalert"              , 6 },
-    { "sendalert2"             , 1 },
-    { "sendalert2"             , 4 },
-    { "sendalert2"             , 5 },
     { "testnewsb"              , 0 },
     { "versionreport"          , 0 },
     { "versionreport"          , 1 },
@@ -728,6 +720,10 @@ static std::vector<SecureString> ReadMethodPassphrases(const std::string& method
 //! How many parameters a call of a method that takes key material (a private key, a seed phrase
 //! or its password) has once it includes the first of them. Given on the command line, they can
 //! be read by other users (/proc/<pid>/cmdline) and are kept in the shell history.
+//!
+//! sendalert and sendalert2 are retired and the node no longer has them. They stay listed because
+//! the alert key they took still signs alerts that earlier releases accept, and a key holder may
+//! type one of them out of habit.
 static std::optional<size_t> KeyMaterialParamCount(const std::string& method)
 {
     static const std::map<std::string, size_t> counts{

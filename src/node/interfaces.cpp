@@ -4,7 +4,7 @@
 
 #include "interfaces/node.h"
 
-#include "alert.h"
+#include "warnings.h"
 #include "banman.h"
 #include "clientversion.h"
 #include "gridcoin/scraper/scraper.h"
@@ -285,10 +285,11 @@ public:
         return GRC::GetBlockDifficulty(target_bits);
     }
 
-    std::string getAlertStatusBarMessage(const uint256& hash) override
+    std::string getAlertStatusBarMessage(const uint256& /*hash*/) override
     {
-        const CAlert alert = CAlert::getAlertByHash(hash);
-        return alert.IsNull() ? std::string{} : alert.strStatusBar;
+        // The alert system is retired. The method stays because a released
+        // ordinal of the IPC schema cannot be dropped, and gives no text.
+        return {};
     }
 
     std::vector<BannedNode> getBanned() override
@@ -580,9 +581,12 @@ public:
         return MakeSignalHandler(uiInterface.BannedListChanged_connect(interfaces::ForwardNotify(std::move(fn))));
     }
 
-    std::unique_ptr<Handler> handleNotifyAlertChanged(NotifyAlertChangedFn fn) override
+    std::unique_ptr<Handler> handleNotifyAlertChanged(NotifyAlertChangedFn /*fn*/) override
     {
-        return MakeSignalHandler(uiInterface.NotifyAlertChanged_connect(interfaces::ForwardNotify(std::move(fn))));
+        // The alert system is retired. The method stays for the same reason as
+        // getAlertStatusBarMessage(). The handler it gives is connected to
+        // nothing, so the function is never called.
+        return MakeSignalHandler(boost::signals2::connection{});
     }
 
     std::unique_ptr<Handler> handleMinerStatusChanged(MinerStatusChangedFn fn) override

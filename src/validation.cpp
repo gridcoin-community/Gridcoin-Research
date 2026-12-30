@@ -16,6 +16,7 @@
 #include "gridcoin/mrc.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "gridcoin/sidestake.h"
 #include "gridcoin/staking/chain_trust.h"
 #include "gridcoin/staking/reward.h"
 #include "gridcoin/voting/payloads.h"
@@ -1788,6 +1789,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
             || (IsV13Enabled(nHeight) && block.nVersion < 13)
             || (IsV14Enabled(nHeight) && block.nVersion < 14)
             || (IsV15Enabled(nHeight) && block.nVersion < 15)
+            || (IsV16Enabled(nHeight) && block.nVersion < 16)
             ) {
         return state.DoS(20, error("%s: reject too old nVersion = %d", __func__, block.nVersion));
     } else if ((!IsProtocolV2(nHeight) && block.nVersion >= 7)
@@ -1799,6 +1801,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
                || (!IsV13Enabled(nHeight) && block.nVersion >= 13)
                || (!IsV14Enabled(nHeight) && block.nVersion >= 14)
                || (!IsV15Enabled(nHeight) && block.nVersion >= 15)
+               || (!IsV16Enabled(nHeight) && block.nVersion >= 16)
                ) {
         return state.DoS(100, error("%s: reject too new nVersion = %d", __func__, block.nVersion));
     }
@@ -1965,11 +1968,8 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
     return true;
 }
 
-bool CheckBlockSignature(const CBlock& block)
+bool GetBlockSigningKey(const CBlock& block, CPubKey& public_key)
 {
-    if (block.IsProofOfWork())
-        return block.vchBlockSig.empty();
-
     std::vector<valtype> vSolutions;
     txnouttype whichType;
 
@@ -1978,15 +1978,28 @@ bool CheckBlockSignature(const CBlock& block)
     if (!Solver(txout.scriptPubKey, whichType, vSolutions))
         return false;
 
-    if (whichType == TX_PUBKEY)
-    {
-        valtype& vchPubKey = vSolutions[0];
-        if (block.vchBlockSig.empty())
-            return false;
-        return CPubKey(vchPubKey).Verify(block.GetHash(true), block.vchBlockSig);
-    }
+    if (whichType != TX_PUBKEY)
+        return false;
 
-    return false;
+    public_key = CPubKey(vSolutions[0]);
+
+    return true;
+}
+
+bool CheckBlockSignature(const CBlock& block)
+{
+    if (block.IsProofOfWork())
+        return block.vchBlockSig.empty();
+
+    CPubKey public_key;
+
+    if (!GetBlockSigningKey(block, public_key))
+        return false;
+
+    if (block.vchBlockSig.empty())
+        return false;
+
+    return public_key.Verify(block.GetHash(true), block.vchBlockSig);
 }
 
 //!
@@ -2301,6 +2314,17 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
         if (!GRC::BeaconRegistry::PayloadVersionFitsHeight(contract, nBestHeight + 1)) {
             return state.Invalid(error("%s: beacon payload of a version the next block does not carry", __func__),
                                  "bad-beacon-version");
+        }
+    }
+
+    // A sidestake entry names an address of a post-quantum form from block version 16, by the rules of the block
+    // it would be mined in. SideStakeRegistry::BlockValidate requires this of a block. The refusal depends on this
+    // node's height and carries no misbehaviour score.
+    for (const auto& contract : tx.GetContracts()) {
+        if (!GRC::SideStakeRegistry::DestinationFitsHeight(contract, nBestHeight + 1)) {
+            return state.Invalid(error("%s: sidestake entry names an address of a post-quantum form before block "
+                                       "version 16", __func__),
+                                 "bad-sidestake-destination");
         }
     }
 

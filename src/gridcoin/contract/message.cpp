@@ -92,6 +92,8 @@ std::optional<unsigned int> MaxScriptSigSize(const CScript& script_pub_key, cons
     }
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
+    case TX_TWO_PART_ADDRESS:
+    case TX_SCRIPT_ADDRESS:
         return std::nullopt;
     } // no default case, so the compiler can warn about missing cases
 

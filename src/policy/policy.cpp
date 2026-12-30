@@ -96,6 +96,10 @@ bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     for (auto const& txout : tx.vout) {
         if (!::IsStandard(txout.scriptPubKey, whichType))
             return false;
+        // An output to an address of a post-quantum form is standard from block version 16, by the rules of
+        // the next block, which is the first that can hold this transaction.
+        if ((whichType == TX_TWO_PART_ADDRESS || whichType == TX_SCRIPT_ADDRESS) && !IsV16Enabled(nBestHeight + 1))
+            return false;
         if (whichType == TX_NULL_DATA)
             nDataOut++;
         if (txout.nValue == 0)

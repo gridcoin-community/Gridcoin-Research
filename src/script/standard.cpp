@@ -42,6 +42,17 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
         return true;
     }
 
+    // The two post-quantum address shapes are constrained in the same way: OP_1 for a two-part address or
+    // OP_2 for a script address, then one push of the address's 32-byte hash, and nothing after it.
+    if (scriptPubKey.size() == 2 + POST_QUANTUM_ADDRESS_HASH_SIZE
+        && (scriptPubKey[0] == OP_1 || scriptPubKey[0] == OP_2)
+        && scriptPubKey[1] == POST_QUANTUM_ADDRESS_HASH_SIZE)
+    {
+        typeRet = scriptPubKey[0] == OP_1 ? TX_TWO_PART_ADDRESS : TX_SCRIPT_ADDRESS;
+        vSolutionsRet.emplace_back(scriptPubKey.begin() + 2, scriptPubKey.end());
+        return true;
+    }
+
     // Scan templates
     const CScript& script1 = scriptPubKey;
     for (auto const& tplate : mTemplates)
@@ -152,6 +163,9 @@ int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned c
         return vSolutions[0][0] + 1;
     case TX_SCRIPTHASH:
         return 1; // doesn't include args needed by the script
+    case TX_TWO_PART_ADDRESS:
+    case TX_SCRIPT_ADDRESS:
+        return -1; // Not spent by an input script.
     }
     return -1;
 }
@@ -177,6 +191,9 @@ public:
     bool operator()(const CNoDestination &dest) const { return false; }
     bool operator()(const CKeyID &keyID) const { return provider->HaveKey(keyID); }
     bool operator()(const CScriptID &scriptID) const { return provider->HaveCScript(scriptID); }
+    // A signing provider holds no key of a post-quantum algorithm yet.
+    bool operator()(const TwoPartAddressHash &hash) const { return false; }
+    bool operator()(const ScriptAddressHash &hash) const { return false; }
 };
 
 isminetype IsMine(const SigningProvider &provider, const CTxDestination &dest)
@@ -202,6 +219,10 @@ IsMineResult IsMineInner(const SigningProvider &provider, const CScript& scriptP
     {
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
+        break;
+    case TX_TWO_PART_ADDRESS:
+    case TX_SCRIPT_ADDRESS:
+        // A signing provider holds no key of a post-quantum algorithm yet.
         break;
     case TX_PUBKEY:
         keyID = CPubKey(vSolutions[0]).GetID();
@@ -279,6 +300,16 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         addressRet = CScriptID(uint160(vSolutions[0]));
         return true;
     }
+    else if (whichType == TX_TWO_PART_ADDRESS)
+    {
+        addressRet = TwoPartAddressHash(uint256(vSolutions[0]));
+        return true;
+    }
+    else if (whichType == TX_SCRIPT_ADDRESS)
+    {
+        addressRet = ScriptAddressHash(uint256(vSolutions[0]));
+        return true;
+    }
     // Multisig txns have more than one address...
     return false;
 }
@@ -313,6 +344,10 @@ public:
     }
 
     void operator()(const CNoDestination &none) {}
+
+    // A signing provider holds no key of a post-quantum algorithm yet.
+    void operator()(const TwoPartAddressHash &hash) {}
+    void operator()(const ScriptAddressHash &hash) {}
 };
 
 

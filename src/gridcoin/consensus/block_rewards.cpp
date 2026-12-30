@@ -177,6 +177,15 @@ bool BlockRewardRules::ConstructMandatorySidestakeOutputs(
 // Validate mode (validator)
 // -----------------------------------------------------------------------------
 
+bool BlockRewardRules::ExtractCoinstakeDestination(const CScript& script, CTxDestination& dest) const
+{
+    if (!ExtractDestination(script, dest)) {
+        return false;
+    }
+
+    return m_block_version >= 16 || !IsPostQuantumDestination(dest);
+}
+
 bool BlockRewardRules::ValidateMandatorySidestakeOutputs(
     const CTransaction& coinstake,
     const CTxDestination& coinstake_dest,
@@ -200,7 +209,7 @@ bool BlockRewardRules::ValidateMandatorySidestakeOutputs(
     // Skip the empty output at index 0, stop before MRC outputs.
     for (unsigned int i = 1; i < mrc_start_index; ++i) {
         CTxDestination output_dest;
-        if (!ExtractDestination(coinstake.vout[i].scriptPubKey, output_dest)) {
+        if (!ExtractCoinstakeDestination(coinstake.vout[i].scriptPubKey, output_dest)) {
             error_out = strprintf("Coinstake vout[%u] has invalid destination", i);
             return false;
         }
@@ -478,7 +487,7 @@ bool BlockRewardRules::CheckReward(
             // v13+ mandatory sidestake validation.
             if (m_block_version >= 13) {
                 CTxDestination coinstake_dest;
-                if (!ExtractDestination(coinstake.vout[1].scriptPubKey, coinstake_dest)) {
+                if (!ExtractCoinstakeDestination(coinstake.vout[1].scriptPubKey, coinstake_dest)) {
                     error_out = "Coinstake destination is invalid";
                     return false;
                 }
@@ -508,8 +517,8 @@ bool BlockRewardRules::CheckReward(
 
                 CTxDestination foundation_dest;
                 // The foundation sidestake destination must be able to be extracted.
-                if (!ExtractDestination(coinstake.vout[mrc_start_index].scriptPubKey,
-                                        foundation_dest))
+                if (!ExtractCoinstakeDestination(coinstake.vout[mrc_start_index].scriptPubKey,
+                                                 foundation_dest))
                 {
                     error_out = "MRC Foundation sidestake destination is invalid";
                     return false;

@@ -20,6 +20,7 @@
 #include "rpc/client.h"
 #include "rpc/protocol.h"
 #include <script.h>
+#include <sigscheme_node.h>
 #include "net_processing.h"
 #include "util.h"
 #include <util/string.h>
@@ -5820,8 +5821,19 @@ DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
 
 
 
+bool CWallet::CanBookAddress(const CTxDestination& address)
+{
+    return !IsPostQuantumDestination(address) || IsV16Enabled(sigscheme::NextBlockHeight());
+}
+
 bool CWallet::SetAddressBookName(const CTxDestination& address, const string& strName)
 {
+    if (!CanBookAddress(address)) {
+        LogPrintf("%s: %s is not booked: an address of this form is booked once the chain reaches block "
+                  "version 16", __func__, EncodeDestination(address));
+        return false;
+    }
+
     bool fUpdated = false;
     std::string strPurpose;
     {
@@ -5840,6 +5852,12 @@ bool CWallet::SetAddressBookName(const CTxDestination& address, const string& st
 
 bool CWallet::SetAddressBookPurpose(const CTxDestination& address, const string& strPurpose)
 {
+    if (!CanBookAddress(address)) {
+        LogPrintf("%s: %s is not booked: an address of this form is booked once the chain reaches block "
+                  "version 16", __func__, EncodeDestination(address));
+        return false;
+    }
+
     bool fUpdated = false;
     std::string strName;
     {

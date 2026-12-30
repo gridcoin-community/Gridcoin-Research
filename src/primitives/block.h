@@ -64,7 +64,7 @@ struct BlockHasher
 class CBlockHeader
 {
 public:
-    static const int32_t CURRENT_VERSION = 15;
+    static const int32_t CURRENT_VERSION = 16;
 
     // header
     int32_t nVersion;

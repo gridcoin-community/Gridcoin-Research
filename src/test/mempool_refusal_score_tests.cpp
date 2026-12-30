@@ -8,22 +8,27 @@
 //! sequence locks are judged.
 
 #include "amount.h"
+#include "chainparams.h"
 #include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "gridcoin/beacon.h"
 #include "gridcoin/claim.h"
 #include "gridcoin/contract/contract.h"
 #include "gridcoin/cpid.h"
+#include "gridcoin/sidestake.h"
 #include "key.h"
 #include "primitives/transaction.h"
 #include "random.h"
+#include "script/script.h"
 #include "script/sign.h"
 #include "sync.h"
 #include "test/chain_setup.h"
 #include "test/state_guard.h"
 #include "test/test_gridcoin.h"
+#include "tinyformat.h"
 #include "txdb.h"
 #include "txmempool.h"
+#include "uint256.h"
 #include "validation.h"
 
 #include <boost/test/unit_test.hpp>
@@ -232,6 +237,47 @@ BOOST_AUTO_TEST_CASE(a_beacon_payload_of_the_other_side_s_version_is_refused_wit
         BOOST_CHECK(!offered.m_accepted);
         BOOST_CHECK_EQUAL(offered.m_reason, "bad-beacon-version");
         BOOST_CHECK_EQUAL(offered.m_score, 0);
+    }
+}
+
+// A mandatory sidestake that names an address of a post-quantum form is refused below block version 16. The
+// refusal depends on the node's height and carries no score. From the gate the address is no reason to refuse
+// the contract.
+BOOST_AUTO_TEST_CASE(a_sidestake_to_a_post_quantum_address_is_refused_without_a_score_below_v16)
+{
+    const grc_test::V15HeightGuard v15(0);
+
+    const CTransaction with_sidestake = TransactionWith(GRC::MakeContract<GRC::SideStakePayload>(
+        uint32_t {3},
+        GRC::ContractAction::ADD,
+        uint32_t {1},
+        CTxDestination(TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51)))),
+        GRC::Allocation(1, 10),
+        std::string {},
+        GRC::MandatorySideStake::MandatorySideStakeStatus::MANDATORY));
+
+    const int next_height = WITH_LOCK(cs_main, return nBestHeight + 1);
+
+    BOOST_REQUIRE(!IsV16Enabled(next_height));
+
+    {
+        const Offered offered(with_sidestake);
+
+        BOOST_CHECK(!offered.m_accepted);
+        BOOST_CHECK_EQUAL(offered.m_reason, "bad-sidestake-destination");
+        BOOST_CHECK_EQUAL(offered.m_score, 0);
+    }
+
+    const grc_test::ForcedArgGuard v16("blockv16height", strprintf("%d", next_height));
+
+    BOOST_REQUIRE(IsV16Enabled(next_height));
+
+    // This one is refused further on: it does not spend the master key's coin.
+    {
+        const Offered offered(with_sidestake);
+
+        BOOST_CHECK(!offered.m_accepted);
+        BOOST_CHECK_NE(offered.m_reason, "bad-sidestake-destination");
     }
 }
 

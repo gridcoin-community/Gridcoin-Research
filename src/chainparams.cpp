@@ -12,6 +12,7 @@
 #include <key.h>
 #include "primitives/block.h"
 #include "script.h"
+#include "sync.h"
 #include "tinyformat.h"
 #include "util.h"
 #include "util/strencodings.h"
@@ -19,9 +20,14 @@
 
 #include <assert.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <limits>
+#include <map>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 
@@ -161,6 +167,45 @@ CBlock CreateGenesisBlock()
 /**
  * Main network
  */
+//! The schedule of a chain: the elliptic-curve scheme from the first block,
+//! under today's rules, for every role, and the two post-quantum schemes from
+//! the v16 gate, the hash-based one for owning and the lattice-based one for
+//! staking and for a scraper. No row ends a role of the elliptic-curve scheme.
+//!
+//! A gate that is not set is std::numeric_limits<int>::max(), a height no block
+//! has, so neither post-quantum scheme is active on such a chain. A gate below
+//! the first block, which only an override can give, begins at the first block.
+static sigscheme::Dispatcher MakeSignatureSchemes(const sigscheme::NetworkName& network, const int block_v16_height)
+{
+    const int gate = std::max(block_v16_height, 0);
+
+    const std::optional<sigscheme::Dispatcher> dispatcher = sigscheme::Dispatcher::Create(network, {
+        {sigscheme::Algorithm::ECDSA_SECP256K1, 0,
+         sigscheme::Role::OWN | sigscheme::Role::STAKE | sigscheme::Role::SCRAPER,
+         &sigscheme::EcdsaSecp256k1Handler()},
+        {sigscheme::Algorithm::SLH_DSA_SHA2_128S, gate, sigscheme::Role::OWN, &sigscheme::SlhDsaSha2_128sHandler()},
+        {sigscheme::Algorithm::ML_DSA_44, gate, sigscheme::Role::STAKE | sigscheme::Role::SCRAPER,
+         &sigscheme::MlDsa44Handler()},
+    });
+
+    if (!dispatcher) {
+        throw std::runtime_error(strprintf("%s: the schedule of signature schemes is not well formed", __func__));
+    }
+
+    return *dispatcher;
+}
+
+static_assert(std::tuple_size<sigscheme::NetworkName>::value == CMessageHeader::MESSAGE_START_SIZE,
+              "a network's name is its message start");
+
+void CChainParams::SetSignatureSchemes()
+{
+    sigscheme::NetworkName network;
+    std::copy(std::begin(pchMessageStart), std::end(pchMessageStart), network.begin());
+
+    m_signature_schemes.emplace(MakeSignatureSchemes(network, consensus.BlockV16Height));
+}
+
 class CMainParams : public CChainParams {
 public:
     CMainParams() {
@@ -176,6 +221,7 @@ public:
         consensus.BlockV13Height = 3989800;
         consensus.BlockV14Height = 3990000;
         consensus.BlockV15Height = std::numeric_limits<int>::max();
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // ~30 days at ~90s spacing (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7; // ~6.5 days
         consensus.PollV3Height = 2671700;
@@ -235,6 +281,8 @@ public:
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x88, 0xB2, 0x1E};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x88, 0xAD, 0xE4};
 
+        bech32_hrp = "grc";
+
         m_is_test_chain = false;
         m_is_mockable_chain = false;
 
@@ -284,17 +332,14 @@ public:
             }
         };
 
-        // Master and alert keys other than the original are shorter because they are compressed.
-
-        // The original alert key was the same as the "master" (administrative contract) key For
-        // before Kermit's Mom (< 5.3.3.12, < 5.4.0.0)
-        // TestNet alerts public key for Kermit's Mom and beyond (>= 5.3.3.12, >= 5.4.0.0):
-        vAlertPubKey = ParseHex("0352063cf6cf0317cc848ae24f3ed8b525334d2f059f242d27975f8c3a2e91b446");
+        // Master keys other than the original are shorter because they are compressed.
 
         masterkeys = {
             {0,       ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")},
             {2671700, ParseHex("0288b33697c4c752f922764bf1a5075fa96bad46aaf4f0579bf7d19ab048e200f0")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -316,6 +361,7 @@ public:
         consensus.BlockV13Height = 2870000;
         consensus.BlockV14Height = 3126500;
         consensus.BlockV15Height = 3355000;
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // identical to mainnet (~30 days at ~90s) (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 14; // About two weeks at testnet's block rate.
         consensus.PollV3Height = 1944820;
@@ -364,6 +410,8 @@ public:
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x35, 0x87, 0xCF};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
 
+        bech32_hrp = "tgrc";
+
         m_is_test_chain = true;
         m_is_mockable_chain = false;
 
@@ -376,18 +424,14 @@ public:
         };
 
 
-        // Master and keys other than the original are shorter because they are compressed.
-
-        // TestNet alerts private key for before Kermit's Mom (< 5.3.3.12, < 5.4.0.0):
-        // "308201130201010420b665cff1884e53da26376fd1b433812c9a5a8a4d5221533b15b9629789bb7e42a081a53081a2020101302c06072a8648ce3d0101022100fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f300604010004010704410479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8022100fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141020101a1440342000471dc165db490094d35cde15b1f5d755fa6ad6f2b5ed0f340e3f17f57389c3c2af113a8cbcc885bde73305a553b5640c83021128008ddf882e856336269080496"
-        // TestNet alerts private key for Kermit's Mom and beyond (>= 5.3.3.12, >= 5.4.0.0):
-        // "925ekjvCRKuwEzu2WuqifVFE2T3r755rwBNN3ck7Fr8esTdQdrA"
-        vAlertPubKey = ParseHex("02bf4aa6330f525ab91a25cd5c1362481d16d8c039b3d27cb48ac0870176202462");
+        // Master keys other than the original are shorter because they are compressed.
 
         masterkeys = {
             {0,       ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")},
             {1964600, ParseHex("031886a6776699cbd6362df7641c5d128146afabc769dfa36f1630889c706ce730")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -425,6 +469,9 @@ public:
         // isolated regtest run with -blockv15height=N to exercise POOL
         // contracts (issue #1783).
         consensus.BlockV15Height = std::numeric_limits<int>::max();
+        // V16 is inert on regtest by default as well, for the same reason. A run
+        // that crosses the gate sets -blockv16height, at or above -blockv15height.
+        consensus.BlockV16Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // shorten via -pendingpoolretention for POOL regtest runs (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7;
         consensus.PollV3Height = 0;
@@ -467,16 +514,18 @@ public:
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x35, 0x87, 0xCF};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x35, 0x83, 0x94};
 
+        bech32_hrp = "grcrt";
+
         m_is_test_chain = true;
         m_is_mockable_chain = true;
 
         checkpointData = { {} };
 
-        vAlertPubKey = ParseHex("02bf4aa6330f525ab91a25cd5c1362481d16d8c039b3d27cb48ac0870176202462");
-
         masterkeys = {
             {0, ParseHex("049ac003b3318d9fe28b2830f6a95a2624ce2a69fb0c0c7ac0b513efcc1e93a6a6e8eba84481155dd82f2f1104e0ff62c69d662b0094639b7106abc5d84f948c0a")}
         };
+
+        SetSignatureSchemes();
     }
 };
 
@@ -512,6 +561,44 @@ int GetBlockV15Height()
     // low height for end-to-end exercise. Defaults to the
     // chainparams value (std::numeric_limits<int>::max() until pinned).
     return GetConsensusOverride("-blockv15height", Params().GetConsensus().BlockV15Height);
+}
+
+//! The schedules made for a -blockv16height override, one for each network and
+//! height asked for. None is ever removed, so a reference to one stays valid.
+static Mutex g_overridden_signature_schemes_mutex;
+static std::map<std::pair<sigscheme::NetworkName, int>, sigscheme::Dispatcher> g_overridden_signature_schemes
+    GUARDED_BY(g_overridden_signature_schemes_mutex);
+
+const sigscheme::Dispatcher& SignatureSchemes()
+{
+    const CChainParams& params = Params();
+    const sigscheme::Dispatcher& chains_own = params.OwnSignatureSchemes();
+    const int gate = GetBlockV16Height();
+
+    if (gate == params.GetConsensus().BlockV16Height) {
+        return chains_own;
+    }
+
+    // An override is in effect, which only regtest and the unit tests honour.
+    const std::pair<sigscheme::NetworkName, int> key{chains_own.Network(), gate};
+
+    LOCK(g_overridden_signature_schemes_mutex);
+
+    auto found = g_overridden_signature_schemes.find(key);
+
+    if (found == g_overridden_signature_schemes.end()) {
+        found = g_overridden_signature_schemes.emplace(key, MakeSignatureSchemes(key.first, gate)).first;
+    }
+
+    return found->second;
+}
+
+int GetBlockV16Height()
+{
+    // The hidden -blockv16height argument lets a regtest run cross the gate at
+    // a low height. Otherwise the chain's own value, which is
+    // std::numeric_limits<int>::max() until a release sets it.
+    return GetConsensusOverride("-blockv16height", Params().GetConsensus().BlockV16Height);
 }
 
 int GetMessageContractDisableHeight()

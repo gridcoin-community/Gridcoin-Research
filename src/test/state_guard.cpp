@@ -362,6 +362,7 @@ StateGuard::StateGuard(unsigned reset)
             pindexGenesisBlock = nullptr;
             hashBestChain = uint256();
             nBestHeight = -1;
+            g_tip_height.store(nBestHeight);
         } else {
             m_preexisting_keys.reserve(mapBlockIndex.size());
             for (const auto& entry : mapBlockIndex) m_preexisting_keys.insert(entry.first);
@@ -417,6 +418,7 @@ StateGuard::~StateGuard()
         pindexGenesisBlock = m_pindex_genesis;
         hashBestChain = m_hash_best_chain;
         nBestHeight = m_n_best_height;
+        g_tip_height.store(nBestHeight);
         g_previous_block_time.store(m_previous_block_time);
         g_scraper_sync_latched.store(m_scraper_sync_latched);
         g_scraper_sync_in_force.store(m_scraper_sync_in_force);

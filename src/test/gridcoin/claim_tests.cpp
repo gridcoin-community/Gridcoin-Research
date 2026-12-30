@@ -288,7 +288,7 @@ BOOST_AUTO_TEST_CASE(it_signs_itself_with_the_supplied_beacon_private_key)
     const CTransaction coinstake_tx;
     CKey private_key = GetTestPrivateKey();
 
-    BOOST_CHECK(claim.Sign(private_key, last_block_hash, coinstake_tx) == true);
+    BOOST_CHECK(claim.Sign(private_key, private_key.GetPubKey(), last_block_hash, coinstake_tx, 0) == true);
 
     GRC::Cpid cpid = claim.m_mining_id.TryCpid().value();
 
@@ -311,7 +311,7 @@ BOOST_AUTO_TEST_CASE(it_signs_a_v2_claim_with_the_supplied_beacon_private_key)
     const CTransaction coinstake_tx;
     CKey private_key = GetTestPrivateKey();
 
-    BOOST_CHECK(claim.Sign(private_key, last_block_hash, coinstake_tx) == true);
+    BOOST_CHECK(claim.Sign(private_key, private_key.GetPubKey(), last_block_hash, coinstake_tx, 0) == true);
 
     GRC::Cpid cpid = claim.m_mining_id.TryCpid().value();
 
@@ -330,7 +330,7 @@ BOOST_AUTO_TEST_CASE(it_refuses_to_sign_itself_with_an_invalid_private_key)
     const CTransaction coinstake_tx;
     CKey private_key;
 
-    BOOST_CHECK(claim.Sign(private_key, last_block_hash, coinstake_tx) == false);
+    BOOST_CHECK(claim.Sign(private_key, GetTestPrivateKey().GetPubKey(), last_block_hash, coinstake_tx, 0) == false);
     BOOST_CHECK(claim.m_signature.empty() == true);
 }
 
@@ -342,7 +342,7 @@ BOOST_AUTO_TEST_CASE(it_refuses_to_sign_an_noncruncher_claim)
     const CTransaction coinstake_tx;
     CKey private_key = GetTestPrivateKey();
 
-    BOOST_CHECK(claim.Sign(private_key, last_block_hash, coinstake_tx) == false);
+    BOOST_CHECK(claim.Sign(private_key, private_key.GetPubKey(), last_block_hash, coinstake_tx, 0) == false);
     BOOST_CHECK(claim.m_signature.empty() == true);
 }
 

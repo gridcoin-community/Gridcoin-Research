@@ -12,6 +12,7 @@
 #include "rpc/protocol.h"
 #include "rpc/util.h"
 #include "server.h"
+#include "sigscheme_node.h"
 #include "streams.h"
 #include "txdb.h"
 #include "validation.h"
@@ -302,7 +303,8 @@ UniValue claimhtlc(const UniValue& params)
     uint256 sighash = SignatureHash(redeemScript, txSpend, 0, SIGHASH_ALL);
 
     vector<unsigned char> vchSig;
-    if (!receiver_key.Sign(sighash, vchSig))
+    if (!sigscheme::SignDigest(receiver_key, receiver_pubkey, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::TRANSACTION, sigscheme::NextBlockHeight(), sighash, vchSig))
         throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign transaction");
     vchSig.push_back((unsigned char)SIGHASH_ALL);
 
@@ -468,7 +470,8 @@ UniValue refundhtlc(const UniValue& params)
     uint256 sighash = SignatureHash(redeemScript, txSpend, 0, SIGHASH_ALL);
 
     vector<unsigned char> vchSig;
-    if (!sender_key.Sign(sighash, vchSig))
+    if (!sigscheme::SignDigest(sender_key, sender_pubkey, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::TRANSACTION, sigscheme::NextBlockHeight(), sighash, vchSig))
         throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign transaction");
     vchSig.push_back((unsigned char)SIGHASH_ALL);
 

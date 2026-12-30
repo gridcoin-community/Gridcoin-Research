@@ -279,6 +279,20 @@ private:
                 EncodeDestination(scriptId));
         }
 
+        void operator()(const TwoPartAddressHash& hash, const COutput& output) const
+        {
+            // An address claim is signed with an elliptic-curve key.
+            LogPrint(LogFlags::VOTE, "  skipped two-part address: %s",
+                EncodeDestination(hash));
+        }
+
+        void operator()(const ScriptAddressHash& hash, const COutput& output) const
+        {
+            // An address claim is signed with an elliptic-curve key.
+            LogPrint(LogFlags::VOTE, "  skipped script address: %s",
+                EncodeDestination(hash));
+        }
+
     private:
         const CWallet& m_wallet;        //!< Holds the keys for the address claims.
         OutputAddressMap& m_by_address; //!< Outputs grouped by address.
@@ -905,7 +919,7 @@ public:
             return error("%s: invalid beacon private key", __func__);
         }
 
-        if (!claim.Sign(private_key, message)) {
+        if (!claim.Sign(private_key, beacon->m_public_key, message)) {
             claim.m_mining_id = MiningId::ForNoncruncher();
             return error("%s: failed to sign magnitude claim");
         }

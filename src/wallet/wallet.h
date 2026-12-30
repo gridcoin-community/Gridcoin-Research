@@ -1198,6 +1198,15 @@ public:
     DBErrors LoadWallet(bool& fFirstRunRet);
     DBErrors ZapWalletTx(std::vector<CWalletTx>& vWtx);
 
+    //! Whether the address book takes this address now. An address of a post-quantum form is booked from
+    //! block version 16: when the next block is of that version. A release that does not know the form reads
+    //! such a record as an entry with no address, which it shows as an empty row and cannot remove, so none
+    //! is written before the form is in use. SetAddressBookName() and SetAddressBookPurpose() refuse by this
+    //! rule, and return false without a change. A caller that owes its user an answer asks first. The
+    //! graphical wallet's edit of an entry's address, whose interface cannot ask, looks afterwards whether
+    //! the new entry is there.
+    static bool CanBookAddress(const CTxDestination& address);
+
     bool SetAddressBookName(const CTxDestination& address, const std::string& strName);
 
     bool SetAddressBookPurpose(const CTxDestination& address, const std::string& strPurpose);

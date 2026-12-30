@@ -4,7 +4,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
-#include "alert.h"
+#include "warnings.h"
 #include "chainparams.h"
 #include "blockchain.h"
 #include "wallet/wallet.h"
@@ -2982,6 +2982,7 @@ UniValue addkey(const UniValue& params)
     bool project_v2_enabled = false;
     bool project_v4_enabled = false;
     bool block_v13_enabled = false;
+    int next_height = 0;
     uint32_t contract_version = 0;
 
     {
@@ -2991,6 +2992,7 @@ UniValue addkey(const UniValue& params)
         project_v4_enabled = IsProjectV4Enabled(nBestHeight);
 
         block_v13_enabled = IsV13Enabled(nBestHeight);
+        next_height = nBestHeight + 1;
         contract_version = block_v13_enabled ? 3 : 2;
     }
 
@@ -3307,6 +3309,17 @@ UniValue addkey(const UniValue& params)
             CTxDestination sidestake_address = DecodeDestination(params[2].get_str());
             if (!IsValidDestination(sidestake_address)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Address specified for the sidestake is invalid.");
+            }
+
+            // A contract that names an address of a post-quantum form is refused until the next block is
+            // version 16. The pool and a block ask the function asked here. Without this test the command would
+            // build, sign and commit a transaction that the pool then refuses. That leaves a dead transaction in
+            // the wallet, and one whose contract a release that does not know the forms cannot read. Fail early
+            // with a precise message instead, as EnsurePoolRegistrationActive() does.
+            if (!GRC::SideStakeRegistry::DestinationFitsHeight(sidestake_address, next_height)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                    "A sidestake to an address of this form can be made once this node's chain reaches "
+                    "block version 16.");
             }
 
             std::string description;

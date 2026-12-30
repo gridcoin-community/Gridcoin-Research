@@ -40,12 +40,13 @@ extern CScript COINBASE_FLAGS;
 //!
 //! \param height The height of the block being produced, i.e.
 //!               pindexPrev->nHeight + 1.
-//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), and
-//!         CBlock::CURRENT_VERSION at or above V15. The V15 rung must return
-//!         CURRENT_VERSION (not a literal 15) so that a future CURRENT_VERSION
-//!         bump keeps the miner default aligned with the AcceptBlock lower
-//!         bound (issue #3121 / #2955: the miner emitting a stale version its
-//!         own validator rejects self-halts the chain at the gate).
+//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), 15 in
+//!         [V15, V16), and CBlock::CURRENT_VERSION at or above V16. The last
+//!         rung must return CURRENT_VERSION (not a literal 16) so that a
+//!         future CURRENT_VERSION bump keeps the miner default aligned with
+//!         the AcceptBlock lower bound (issue #3121 / #2955: the miner
+//!         emitting a stale version its own validator rejects self-halts the
+//!         chain at the gate).
 int32_t ComputeBlockVersion(int height);
 
 // Regtest-only staking-height ceiling. When > 0, ThreadStakeMiner pauses
@@ -93,6 +94,7 @@ bool GetStakeSplitStatusAndParams(int64_t& nMinStakeSplitValue, double& dEfficie
 //! \param pwallet Supplies beacon private keys for signing.
 //! \param claim   An initialized claim to sign for a block.
 //! \param block   Block that contains the claim.
+//! \param height  Height of that block.
 //! \param dry_run If true, only check that the node can sign.
 //!
 //! \return \c true if the miner holds active beacon keys used to successfully
@@ -102,7 +104,8 @@ bool TrySignClaim(
     CWallet* pwallet,
     GRC::Claim& claim,
     const CBlock& block,
-    const bool dry_run = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    const int height,
+    const bool dry_run) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtxCoinstake,
                       CBlock &blocknew,

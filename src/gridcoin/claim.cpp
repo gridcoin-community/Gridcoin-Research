@@ -7,6 +7,7 @@
 #include "gridcoin/claim.h"
 #include "util.h"
 #include "primitives/transaction.h"
+#include "sigscheme_node.h"
 
 using namespace GRC;
 
@@ -202,8 +203,10 @@ CAmount Claim::TotalSubsidy() const
 
 bool Claim::Sign(
     CKey& private_key,
+    const CPubKey& public_key,
     const uint256& last_block_hash,
-    const CTransaction& coinstake_tx)
+    const CTransaction& coinstake_tx,
+    const int height)
 {
     const CpidOption cpid = m_mining_id.TryCpid();
 
@@ -213,7 +216,8 @@ bool Claim::Sign(
 
     const uint256 hash = GetClaimHash(*this, last_block_hash, coinstake_tx);
 
-    if (!private_key.Sign(hash, m_signature)) {
+    if (!sigscheme::SignDigest(private_key, public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::RESEARCH_CLAIM, height, hash, m_signature)) {
         m_signature.clear();
         return false;
     }

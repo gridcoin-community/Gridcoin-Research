@@ -190,6 +190,18 @@ public:
         const std::vector<SideStake_ptr>& active_sidestakes) const;
 
 private:
+    //! The destination a coinstake output pays, as this block's rules see it.
+    //!
+    //! An output to an address of a post-quantum form has a destination from
+    //! block version 16. Before it such an output has none, as it has none to a
+    //! node that does not know the form.
+    //!
+    //! \param[in]  script  The output's script.
+    //! \param[out] dest    The destination, where there is one.
+    //! \return true if the output has a destination under this block's rules.
+    //!
+    bool ExtractCoinstakeDestination(const CScript& script, CTxDestination& dest) const;
+
     //! Captured by both constructors. No rule reads it today; it is kept because
     //! every other member of this block of state is the rules' input set and
     //! dropping one of them would make the constructors disagree about what a

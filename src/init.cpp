@@ -1012,8 +1012,7 @@ void SetupServerArgs()
     argsman.AddArg("-enforcecanonical", "Enforce transaction scripts to use canonical PUSH operators (default: 1)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
-    argsman.AddArg("-alertnotify=<cmd>", "Execute command when a relevant alert is received or we see a really long fork"
-                                         " (%s in cmd is replaced by message)",
+    argsman.AddArg("-alertnotify=<cmd>", "Retired with the alert system. The setting is accepted and does nothing",
                    ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::OPTIONS);
 #endif
     argsman.AddArg("-blockminsize=<n>", "Set minimum block size in bytes (default: 0)",
@@ -1453,6 +1452,13 @@ void SetupServerArgs()
     // full lifecycle can be exercised end-to-end. Read via GetBlockV15Height
     // in chainparams.cpp.
     hidden_args.emplace_back("-blockv15height");
+
+    // Regtest override for the v16 gate, the height from which the rules of the
+    // post-quantum transition apply. The chain's value is
+    // std::numeric_limits<int>::max() until a release sets it. Read through
+    // GetBlockV16Height() in chainparams.cpp. It must not be below
+    // -blockv15height: AppInit2 refuses to start otherwise.
+    hidden_args.emplace_back("-blockv16height");
 
     // Regtest override for the message contract disable height.
     // The default chainparams value is std::numeric_limits<int>::max() until
@@ -2227,12 +2233,19 @@ bool AppInit2(ThreadHandlerPtr threads)
         }
     }
 
+    // The alert system is retired. -alertnotify is still accepted, so that a configuration file
+    // that has it does not stop the node from starting, and it does nothing. Say so once here.
+    if (gArgs.IsArgSet("-alertnotify")) {
+        InitWarning(_("Warning: -alertnotify is set and does nothing. The alert system is retired. "
+                      "Remove the setting from the configuration file or the command line."));
+    }
+
 #ifdef WIN32
     // runCommand() hands a command to the wide-character API, so it refuses one that is not
     // UTF-8 -- from a configuration file saved in a legacy code page -- and logs that each time
     // the command would have run. Say so once here, where the operator will see it.
     // GetArgs, not GetArg: -shutdownnotify runs every value it is given.
-    for (const char* notify : {"-alertnotify", "-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
+    for (const char* notify : {"-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
                                "-shutdownnotify", "-startupnotify", "-walletnotify"}) {
         for (const std::string& cmd : gArgs.GetArgs(notify)) {
             try {
@@ -2274,6 +2287,16 @@ bool AppInit2(ThreadHandlerPtr threads)
     LogPrintf("Block version 13 hard fork configured for block %d", Params().GetConsensus().BlockV13Height);
     LogPrintf("Block version 14 hard fork configured for block %d", Params().GetConsensus().BlockV14Height);
     LogPrintf("Block version 15 hard fork configured for block %d", GetBlockV15Height());
+    LogPrintf("Block version 16 hard fork configured for block %d", GetBlockV16Height());
+
+    // A block's version rises with its height, so the v16 gate cannot come
+    // before the v15 gate: between the two no block version would be valid.
+    // Only an override can ask for that. Refused, not clamped, so that the node
+    // that is configured wrongly is the one that says so.
+    if (GetBlockV16Height() < GetBlockV15Height()) {
+        return InitError(strprintf(_("-blockv16height (%d) must not be below -blockv15height (%d)."),
+                                   GetBlockV16Height(), GetBlockV15Height()));
+    }
 
     // Same rationale as the heights above and the retention below: this value is
     // consensus-affecting and carries a hidden regtest override, so a

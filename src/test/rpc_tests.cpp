@@ -25,6 +25,7 @@
 
 #include "chain.h"
 #include "test/chain_setup.h"
+#include "test/state_guard.h"
 #include <optional>
 #include <set>
 #include <tuple>
@@ -323,6 +324,74 @@ BOOST_AUTO_TEST_CASE(addkey_refuses_a_scraper_setting_value_the_scraper_cannot_u
     BOOST_CHECK(!refused("add", "SCRAPER_DEAUTHORIZED_BANSCORE_GRACE_PERIOD", "600"));
     BOOST_CHECK(!refused("add", "Mag_Round", "0"));
     BOOST_CHECK(!refused("delete", "MAG_ROUND", "0"));
+}
+
+// addkey refuses to make a sidestake contract that names an address of a post-quantum form until the next block is
+// version 16, and says why, before it builds anything: the pool would refuse the contract, and the wallet would be
+// left with a dead transaction that a release without the forms cannot read. From the gate, and for an address of
+// the old forms at any height, it goes on to send the contract, which the test wallet cannot do: the command's one
+// wallet error is the answer to a contract that was not sent.
+BOOST_AUTO_TEST_CASE(addkey_refuses_a_sidestake_to_a_post_quantum_address_below_v16)
+{
+    constexpr int V16_TEST_HEIGHT = 4'300'000;
+
+    grc_test::StateGuard state_guard; // the tip's height and its copy
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    const std::string refusal = "A sidestake to an address of this form can be made once this node's chain reaches "
+                                "block version 16.";
+
+    // How the command ends: the code and the message of the error it answers. A result, or an exception that is not
+    // an RPC error, is code 0.
+    const auto end_of = [](const std::string& action, const std::string& address) {
+        // "add" takes the allocation and a description after the address. "delete" takes the address alone.
+        UniValue params(UniValue::VARR);
+        params.push_back(action);
+        params.push_back("sidestake");
+        params.push_back(address);
+        if (action == "add") {
+            params.push_back("5");
+            params.push_back("a description");
+        }
+
+        try {
+            addkey(params);
+        } catch (const UniValue& e) {
+            return std::make_pair(find_value(e, "code").get_int(), find_value(e, "message").get_str());
+        } catch (const std::exception&) {
+        }
+
+        return std::make_pair(0, std::string());
+    };
+
+    // Whether the command refused for that reason. Any other end, a result or another error, is not it.
+    const auto refused = [&](const std::string& action, const std::string& address) {
+        return end_of(action, address) == std::make_pair(static_cast<int>(RPC_INVALID_PARAMETER), refusal);
+    };
+
+    // Whether the command went on to send the contract. Its only wallet error is the one that follows the send.
+    const auto went_on_to_send = [&](const std::string& action, const std::string& address) {
+        return end_of(action, address).first == RPC_WALLET_ERROR;
+    };
+
+    const std::string key_hash = EncodeDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x71))));
+
+    for (const CTxDestination& dest : std::vector<CTxDestination> {
+             TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x72))),
+             ScriptAddressHash(uint256(std::vector<unsigned char>(32, 0x73)))}) {
+        const std::string address = EncodeDestination(dest);
+
+        // The next block is the last below the gate.
+        WITH_LOCK(cs_main, nBestHeight = V16_TEST_HEIGHT - 2);
+        BOOST_CHECK(refused("add", address));
+        BOOST_CHECK(refused("delete", address));
+        BOOST_CHECK(went_on_to_send("add", key_hash));
+
+        // The next block is the first of version 16.
+        WITH_LOCK(cs_main, nBestHeight = V16_TEST_HEIGHT - 1);
+        BOOST_CHECK(went_on_to_send("add", address));
+        BOOST_CHECK(went_on_to_send("delete", address));
+    }
 }
 
 static bool CodeIs(const UniValue& e, int code)

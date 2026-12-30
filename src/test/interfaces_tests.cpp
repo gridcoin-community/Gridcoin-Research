@@ -607,6 +607,38 @@ BOOST_AUTO_TEST_CASE(wallet_address_book_handler_bridges_value_types)
     BOOST_CHECK_EQUAL(calls, 1);
 }
 
+// The graphical wallet books an address through setAddressBook(), which has no result. The wallet refuses an address
+// of a post-quantum form until the next block is version 16, and the caller learns of it from getAddressLabel():
+// no entry before, the entry from the gate.
+BOOST_AUTO_TEST_CASE(wallet_address_book_takes_a_post_quantum_address_from_v16)
+{
+    BOOST_REQUIRE(pwalletMain != nullptr);
+
+    constexpr int V16_TEST_HEIGHT = 4'300'000;
+
+    grc_test::StateGuard state_guard; // the tip's height and its copy
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    std::unique_ptr<interfaces::Wallet> wallet = interfaces::MakeWallet(pwalletMain);
+
+    const std::string address = EncodeDestination(TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x53))));
+    std::string label;
+
+    // The next block is the last below the gate.
+    g_tip_height.store(V16_TEST_HEIGHT - 2);
+    wallet->setAddressBook(address, "early");
+    BOOST_CHECK(!wallet->getAddressLabel(address, label));
+
+    // The next block is the first of version 16.
+    g_tip_height.store(V16_TEST_HEIGHT - 1);
+    wallet->setAddressBook(address, "at the gate");
+    BOOST_CHECK(wallet->getAddressLabel(address, label));
+    BOOST_CHECK_EQUAL(label, "at the gate");
+
+    wallet->delAddressBook(address);
+    BOOST_CHECK(!wallet->getAddressLabel(address, label));
+}
+
 BOOST_AUTO_TEST_CASE(wallet_address_book_query_surface)
 {
     BOOST_REQUIRE(pwalletMain != nullptr);
@@ -672,7 +704,7 @@ BOOST_AUTO_TEST_CASE(node_value_queries_are_safe_in_empty_environment)
         BOOST_CHECK(!banned.address.empty());
     }
 
-    // No alerts in the unit-test environment: unknown hash yields empty.
+    // The alert system is retired, so the method gives no text for any hash.
     BOOST_CHECK(node->getAlertStatusBarMessage(uint256S("0x01")).empty());
 
     // The scraper convergence cache is process-global: assert the snapshot
