@@ -12,6 +12,7 @@
 #include <QQmlEngine>
 #include <QQmlError>
 #include <QString>
+#include <QtGlobal>
 
 #include <iostream>
 
@@ -42,6 +43,15 @@ QStringList ErrorLines(const QQmlComponent& component, const QString& fallback)
 }
 
 } // namespace
+
+void SetQmlPlatformOptions()
+{
+#ifdef Q_OS_WIN
+    if (!qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "windows:fontengine=freetype:menus=native");
+    }
+#endif
+}
 
 void AddQmlImportPaths(QQmlEngine& engine)
 {

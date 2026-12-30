@@ -15,6 +15,7 @@
 #include <qt/guiipcinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/mainwindowkeeper.h>
+#include <qt/quick/qmlengine.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/securityadapter.h>
@@ -24,6 +25,7 @@
 #include <qt/test/modelfakes.h>
 #include <qt/walletmodel.h>
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QEvent>
@@ -1105,4 +1107,30 @@ void QmlShellMenuTests::testnetHasItsIcon()
 #ifndef Q_OS_MACOS
     QVERIFY(ProgramIcon() == testnet);
 #endif
+}
+
+// The tray icon has a menu on Windows only when Qt was asked for native menus at
+// the start. What the user has set stays.
+void QmlShellMenuTests::nativeMenusAreAskedForOnWindows()
+{
+    const char* const name = "QT_QPA_PLATFORM";
+    const qml_test::ScopeExit restore([name, was_set = qEnvironmentVariableIsSet(name), old = qgetenv(name)] {
+        if (was_set) {
+            qputenv(name, old);
+        } else {
+            qunsetenv(name);
+        }
+    });
+
+    qunsetenv(name);
+    SetQmlPlatformOptions();
+#ifdef Q_OS_WIN
+    QCOMPARE(qgetenv(name), QByteArray("windows:fontengine=freetype:menus=native"));
+#else
+    QVERIFY(!qEnvironmentVariableIsSet(name));
+#endif
+
+    qputenv(name, "minimal");
+    SetQmlPlatformOptions();
+    QCOMPARE(qgetenv(name), QByteArray("minimal"));
 }

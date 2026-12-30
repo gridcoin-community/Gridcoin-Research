@@ -15,6 +15,15 @@ class QByteArray;
 class QQmlEngine;
 class QmlProvider;
 
+//! Asks Qt for native menus on Windows, which the tray icon needs; elsewhere it
+//! does nothing. In a widget application, which the wallet is, Qt uses native
+//! menus only while an ApplicationWindow exists, and it decides that once, at
+//! the first menu: the tray's, which is made before any window, so the icon had
+//! no menu. A QT_QPA_PLATFORM the user has set stays as it is. GuiMain sets the
+//! variable only when nothing else has, so its font engine is named here too.
+//! Call it before the application object exists.
+void SetQmlPlatformOptions();
+
 //! Adds the module's import paths to `engine`: qrc:/qt/qml, where the QML-file
 //! modules live and which Qt below 6.5 does not search. Every engine the module
 //! builds is set up through it.

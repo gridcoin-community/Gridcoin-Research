@@ -85,6 +85,7 @@ std::unique_ptr<GuiFrontEnd> MakeQmlFrontEnd()
 
 int main(int argc, char* argv[])
 {
+    SetQmlPlatformOptions();
     // A root that does not compile, for example without the Qt5Compat
     // GraphicalEffects module, is stopped at start by the factory's root
     // compile. A root that compiles but cannot be created makes
