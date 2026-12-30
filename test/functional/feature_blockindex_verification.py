@@ -65,7 +65,7 @@ from io import BytesIO
 
 from test_framework.messages import MAGIC_BYTES, CBlock
 from test_framework.test_framework import GridcoinTestFramework
-from test_framework.util import assert_equal, chain_subdir
+from test_framework.util import assert_equal, chain_subdir, read_block_records
 
 # The first block file the node writes; OpenBlockFile rejects nFile < 1, and
 # BlockFilePath formats it as blk%04u.dat directly in the chain's datadir.
@@ -80,38 +80,6 @@ MID_CHAIN_HEIGHT = 6
 # A third block, kept clear of the other two so the deeper arm's report cannot
 # be confused with theirs.
 DEEP_CHECK_HEIGHT = 9
-
-
-def read_block_records(blk_path, magic):
-    """Yield (offset, raw) for each block record in a blk????.dat file.
-
-    A record is the 4-byte network magic, a 4-byte little-endian length, then
-    that many bytes of serialized block (src/node/blockstorage.cpp,
-    WriteBlockToDisk). The offset returned is of the serialized block itself,
-    which is what a CBlockIndex's nBlockPos points at: the writer takes its
-    ftell after the magic and the length have been written.
-
-    Iteration stops at the first position that does not start with the magic,
-    which on a well-formed file is the end of the last record. Nothing
-    preallocates or pads these files.
-    """
-    with open(blk_path, "rb") as blk_file:
-        data = blk_file.read()
-
-    pos = 0
-
-    while pos + 8 <= len(data):
-        if data[pos:pos + 4] != magic:
-            break
-
-        size = int.from_bytes(data[pos + 4:pos + 8], "little")
-        start = pos + 8
-
-        if start + size > len(data):
-            break
-
-        yield start, data[start:start + size]
-        pos = start + size
 
 
 def find_block_record(blk_path, magic, block_hash):

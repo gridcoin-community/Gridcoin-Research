@@ -8,6 +8,8 @@ add_executable(test_gridcoin
     alt_signal_stack_tests.cpp
     bip68_tests.cpp
     block_version_tests.cpp
+    # The readers of block data files.
+    blockstorage_tests.cpp
     capability_tests.cpp
     checkpoints_tests.cpp
     coinstake_construction_tests.cpp

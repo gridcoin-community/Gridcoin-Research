@@ -635,6 +635,39 @@ def find_vout_for_address(node, txid, addr):
             return i
     raise RuntimeError("Vout not found for address: txid=%s, addr=%s" % (txid, addr))
 
+
+def read_block_records(blk_path, magic):
+    """Yield (offset, raw) for each block record in a blk????.dat file.
+
+    A record is the 4-byte network magic, a 4-byte little-endian length, then
+    that many bytes of serialized block (src/node/blockstorage.cpp,
+    WriteBlockToDisk). The offset returned is of the serialized block itself,
+    which is what a CBlockIndex's nBlockPos points at: the writer takes its
+    ftell after the magic and the length have been written.
+
+    Iteration stops at the first position that does not start with the magic,
+    which on a well-formed file is the end of the last record. Nothing
+    preallocates or pads these files.
+    """
+    with open(blk_path, "rb") as blk_file:
+        data = blk_file.read()
+
+    pos = 0
+
+    while pos + 8 <= len(data):
+        if data[pos:pos + 4] != magic:
+            break
+
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        start = pos + 8
+
+        if start + size > len(data):
+            break
+
+        yield start, data[start:start + size]
+        pos = start + size
+
+
 def modinv(a, n):
     """Compute the modular inverse of a modulo n using the extended Euclidean
     Algorithm. See https://en.wikipedia.org/wiki/Extended_Euclidean_algorithm#Modular_integers.
