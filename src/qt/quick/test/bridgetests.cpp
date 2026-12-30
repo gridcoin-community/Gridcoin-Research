@@ -5,6 +5,7 @@
 #include "bridgetests.h"
 
 #include "interfacefakes_qml.h"
+#include "test/wine.h"
 #include "qmltestutil.h"
 
 #include <qt/guifrontend.h>
@@ -500,6 +501,9 @@ void QmlBridgeTests::rootLoadErrorsReachStderr()
 
 void QmlBridgeTests::unloadableRootEndsTheGui()
 {
+    // The child runs as an administrator there, and GuiMain ends at the step
+    // that gives those rights up.
+    if (grc_test::RunningUnderWine()) QSKIP("Wine does not let a program give up administrator rights");
     // GuiMain builds its own application object, so it runs in a child copy of
     // this binary, with a data directory and settings of its own.
     constexpr int CHILD_BOUND_MS = 120000;
