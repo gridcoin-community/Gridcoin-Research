@@ -13,6 +13,7 @@ Item {
     property date transactionDate
     property alias account: addressLabel.text
     property alias icon: transactionIcon.source
+    signal clicked
     height: 42  //Chosen to have a fit of 7 transactions on the page
     width: parent ? parent.width : 0
 
@@ -77,6 +78,11 @@ Item {
             color: MMPTheme.lightTextColor
             elide: Text.ElideRight
         }
+    }
+    MouseArea {
+        objectName: "recentTransactionArea"
+        anchors.fill: parent
+        onClicked: main.clicked()
     }
 
 }

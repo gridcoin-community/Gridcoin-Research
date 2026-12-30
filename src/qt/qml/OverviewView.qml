@@ -684,6 +684,12 @@ Rectangle {
                                 icon: model.iconSource
                                 account: model.addressText
                                 transactionDate: model.date
+                                // The transaction first: the second call
+                                // replaces this page.
+                                onClicked: {
+                                    TransactionHistory.focusTransaction(RecentTransactions.txidAt(index))
+                                    main.navigateRequested("HistoryView.qml")
+                                }
                             }
                             // RecentTransactionItem rows are 42 pixels high.
                             onHeightChanged: RecentTransactions.setVisibleRows(Math.floor(height / 42))
