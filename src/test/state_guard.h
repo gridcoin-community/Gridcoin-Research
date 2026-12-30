@@ -335,7 +335,9 @@ private:
 };
 
 //!
-//! \brief Precondition for tests that rely on V15 rules being inert.
+//! \brief Precondition for tests that rely on V15 rules being inert, on a
+//! network with no v15 height (regtest). Elsewhere, set V15HeightGuard to
+//! std::numeric_limits<int>::max() instead.
 //!
 //! Fails the case (BOOST_REQUIRE) if GetBlockV15Height() is anything other
 //! than the unscheduled sentinel, naming the override that set it.

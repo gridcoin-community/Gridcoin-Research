@@ -296,9 +296,9 @@ inline bool IsV14Enabled(int nHeight)
 //! \brief Effective V15 activation height. Returns the value passed via the
 //! hidden `-blockv15height` arg if present (used by regtest runs to activate
 //! POOL contracts at a low height), otherwise the consensus
-//! value from chainparams (which defaults to std::numeric_limits<int>::max()
-//! until pinned by a follow-up release). Out-of-line so gArgs / util/system.h
-//! doesn't have to be pulled into this header.
+//! value from chainparams (std::numeric_limits<int>::max() on regtest).
+//! Out-of-line so gArgs / util/system.h doesn't have to be pulled into this
+//! header.
 //!
 int GetBlockV15Height();
 

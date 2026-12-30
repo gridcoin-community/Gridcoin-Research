@@ -20,6 +20,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/state_guard.h"
+#include <limits>
 #include <vector>
 
 extern leveldb::DB *txdb;
@@ -3345,7 +3346,7 @@ BOOST_AUTO_TEST_CASE(beacon_registry_replay_follows_connection_order)
 BOOST_AUTO_TEST_CASE(beacon_registry_replay_below_v15_follows_connection_order)
 {
     LOCK(cs_main);
-    grc_test::RequireV15Unscheduled();
+    const grc_test::V15HeightGuard no_v15(std::numeric_limits<int>::max());
 
     GRC::BeaconRegistry& registry = GRC::GetBeaconRegistry();
     registry.Reset();

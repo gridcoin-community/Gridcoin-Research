@@ -175,24 +175,18 @@ public:
         consensus.BlockV12Height = 2671700;
         consensus.BlockV13Height = 3989800;
         consensus.BlockV14Height = 3990000;
-        consensus.BlockV15Height = std::numeric_limits<int>::max();
+        consensus.BlockV15Height = 4230000;
         consensus.PendingPoolRetention = 28800; // ~30 days at ~90s spacing (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7; // ~6.5 days
         consensus.PollV3Height = 2671700;
         consensus.ProjectV2Height = 2671700;
-        consensus.PollMultiAddressHeight = std::numeric_limits<int>::max();
+        consensus.PollMultiAddressHeight = 4230000; // coincident with BlockV15Height
         consensus.AutoGreylistAuditHeight = 3989800;
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. numeric_limits max keeps
-        // the deep-copy overlay fix inactive on mainnet until then (mirrors PollMultiAddressHeight).
-        consensus.AutoGreylistDeepCopyHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. numeric_limits max keeps the
-        // scraper no_records total-credit fix inactive on mainnet until then (mirrors the deep-copy fix).
-        consensus.AutoGreylistTotalCreditFixHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. Must never be set
-        // below AutoGreylistDeepCopyHeight (see Consensus::Params).
-        consensus.AutoGreylistRedesignHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled.
-        consensus.MessageContractDisableHeight = std::numeric_limits<int>::max();
+        consensus.AutoGreylistDeepCopyHeight = 4230000; // coincident with BlockV15Height
+        consensus.AutoGreylistTotalCreditFixHeight = 4230000; // coincident with BlockV15Height
+        // Coincident with BlockV15Height. Must never be set below AutoGreylistDeepCopyHeight (see Consensus::Params).
+        consensus.AutoGreylistRedesignHeight = 4230000;
+        consensus.MessageContractDisableHeight = 4230000; // coincident with BlockV15Height
         consensus.DefaultConstantBlockReward = 10 * COIN;
         consensus.ConstantBlockRewardFloor = 0;
         consensus.ConstantBlockRewardCeiling = 500 * COIN;
@@ -417,13 +411,12 @@ public:
         consensus.BlockV12Height = 0;
         consensus.BlockV13Height = 0;
         consensus.BlockV14Height = 0;
-        // V15 stays inert on regtest by default (matching CMainParams /
-        // CTestNetParams) so the functional-test suite, which mines v14 blocks,
-        // is accepted. Without this the member is left at 0 and IsV15Enabled
-        // would be true from genesis, rejecting every v14 block with
-        // "AcceptBlock: reject too old nVersion = 14". Activate early in an
-        // isolated regtest run with -blockv15height=N to exercise POOL
-        // contracts (issue #1783).
+        // V15 stays inert on regtest by default so the functional-test suite,
+        // which mines v14 blocks, is accepted. Without this the member is left
+        // at 0 and IsV15Enabled would be true from genesis, rejecting every v14
+        // block with "AcceptBlock: reject too old nVersion = 14". Activate
+        // early in an isolated regtest run with -blockv15height=N to exercise
+        // POOL contracts (issue #1783).
         consensus.BlockV15Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // shorten via -pendingpoolretention for POOL regtest runs (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7;
@@ -510,7 +503,7 @@ int GetBlockV15Height()
 {
     // Hidden `-blockv15height` arg lets regtest activate POOL contracts at a
     // low height for end-to-end exercise. Defaults to the
-    // chainparams value (std::numeric_limits<int>::max() until pinned).
+    // chainparams value (std::numeric_limits<int>::max() on regtest).
     return GetConsensusOverride("-blockv15height", Params().GetConsensus().BlockV15Height);
 }
 

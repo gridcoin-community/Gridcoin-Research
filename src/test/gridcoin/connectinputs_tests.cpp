@@ -184,19 +184,15 @@ BOOST_AUTO_TEST_CASE(script_flags_follow_the_height_a_transaction_lands_at)
 
 
 //!
-//! The v15 malleability flags are gated, and inert until v15 is scheduled.
+//! The v15 malleability flags are gated: every height below mainnet's v15
+//! height produces the pre-v15 flag set.
 //!
-//! Landing them early is only safe if they genuinely do nothing at present.
-//! BlockV15Height is numeric_limits<int>::max() until a release schedules it,
-//! so every reachable height must produce the pre-v15 flag set.
-//!
-BOOST_AUTO_TEST_CASE(v15_script_flags_are_inert_until_v15_is_scheduled)
+BOOST_AUTO_TEST_CASE(v15_script_flags_are_inert_below_the_v15_height)
 {
-    // Unscheduled today. If this ever fails, v15 has been given a height and
-    // the assertions below need revisiting rather than deleting.
-    grc_test::RequireV15Unscheduled();
+    const int v15 = Params().GetConsensus().BlockV15Height;
+    BOOST_REQUIRE_EQUAL(GetBlockV15Height(), v15);
 
-    for (const int h : {0, 1, 1000000, 3989999, 3990000, 4000000, 100000000}) {
+    for (const int h : {0, 1, 1000000, 3989999, 3990000, 4000000, v15 - 1}) {
         const unsigned int flags = GetBlockScriptFlags(h);
         BOOST_CHECK_MESSAGE((flags & V15_SCRIPT_VERIFY_FLAGS) == 0,
                             "v15 flags leaked at height " << h);
@@ -214,14 +210,14 @@ BOOST_AUTO_TEST_CASE(v15_script_flags_close_malleability_at_activation)
     // Each flag but MINIMALDATA is named on its own. A check against
     // V15_SCRIPT_VERIFY_FLAGS alone holds whatever the constant contains, so
     // it stays green when a flag is deleted from the constant.
-    const unsigned int below = GetBlockScriptFlags(std::numeric_limits<int>::max() - 1);
+    const unsigned int below = GetBlockScriptFlags(GetBlockV15Height() - 1);
     BOOST_CHECK((below & SCRIPT_VERIFY_LOW_S) == 0);
     BOOST_CHECK((below & SCRIPT_VERIFY_DERSIG) == 0);
     BOOST_CHECK((below & SCRIPT_VERIFY_STRICTENC) == 0);
     BOOST_CHECK((below & SCRIPT_VERIFY_NULLDUMMY) == 0);
     BOOST_CHECK((below & SCRIPT_VERIFY_CLEANSTACK) == 0);
 
-    const unsigned int at = GetBlockScriptFlags(std::numeric_limits<int>::max());
+    const unsigned int at = GetBlockScriptFlags(GetBlockV15Height());
 
     // This line pins that the gate applies the whole constant, whatever it
     // holds. The named checks below pin which flags it holds. MINIMALDATA is
@@ -402,8 +398,8 @@ BOOST_AUTO_TEST_CASE(a_high_s_signature_scores_the_relayer_under_v15)
 {
     LOCK(cs_main);
 
-    // Restored before leaving: other suites in this binary assert that v15 is
-    // unscheduled.
+    // Restored before leaving: other suites in this binary read mainnet's own
+    // v15 height.
     grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     const CKey key = FixedKey();
@@ -438,8 +434,8 @@ BOOST_AUTO_TEST_CASE(a_padded_der_signature_scores_the_relayer_under_v15)
 {
     LOCK(cs_main);
 
-    // Restored before leaving: other suites in this binary assert that v15 is
-    // unscheduled.
+    // Restored before leaving: other suites in this binary read mainnet's own
+    // v15 height.
     grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     const CKey key = FixedKey();
@@ -478,8 +474,8 @@ BOOST_AUTO_TEST_CASE(an_undefined_sighash_type_scores_the_relayer_under_v15)
 {
     LOCK(cs_main);
 
-    // Restored before leaving: other suites in this binary assert that v15 is
-    // unscheduled.
+    // Restored before leaving: other suites in this binary read mainnet's own
+    // v15 height.
     grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     const CKey key = FixedKey();
@@ -512,8 +508,8 @@ BOOST_AUTO_TEST_CASE(a_non_null_multisig_dummy_scores_the_relayer_under_v15)
 {
     LOCK(cs_main);
 
-    // Restored before leaving: other suites in this binary assert that v15 is
-    // unscheduled.
+    // Restored before leaving: other suites in this binary read mainnet's own
+    // v15 height.
     grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     const CScript script_pubkey = CScript() << OP_0 << OP_0 << OP_CHECKMULTISIG;
@@ -549,11 +545,11 @@ BOOST_AUTO_TEST_CASE(a_consensus_script_failure_scores_the_relayer)
 {
     LOCK(cs_main);
 
-    // Restored before leaving: three suites in this binary assert that v15 is
-    // unscheduled, and pool_tests forces this same argument in the other
+    // Restored before leaving: other suites in this binary read mainnet's own
+    // v15 height, and pool_tests forces this same argument in the other
     // direction. The guard puts the argument back exactly as it found it,
-    // presence included; writing the INT_MAX sentinel would leave the key
-    // present where it was absent.
+    // presence included; writing a height would leave the key present where it
+    // was absent.
     grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     CBlockIndex index;
@@ -827,8 +823,8 @@ BOOST_AUTO_TEST_CASE(the_superblock_leaves_the_block_bound_only_under_v15_rules)
 {
     LOCK(cs_main);
 
-    // Inert until v15 is scheduled.
-    grc_test::RequireV15Unscheduled();
+    // With no v15 height set, so that only the block's version selects the rule.
+    const grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
 
     // Over the block bound on its own, but inside its own bound.
     const GRC::Superblock superblock = SuperblockOfAtLeast(MAX_BLOCK_SIZE + 1);

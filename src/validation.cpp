@@ -508,13 +508,12 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
         // respectively -- and the transaction is destined for the next one, so
         // both were evaluating script flags one height low.
         //
-        // No effect today: the only height at which the flag set differs from
-        // its successor is exactly BlockV14Height - 1, which is behind the tip
-        // and behind the checkpoints, and BlockV15Height is unscheduled. It
-        // matters at the NEXT activation, where a staker computing pre-fork
-        // flags for a block validators judge with post-fork flags would build a
-        // block the network rejects and lose the stake -- and being upgraded
-        // would not save it, since the error is the height, not the software.
+        // The flag set differs from its successor only at the block before an
+        // activation height that adds flags (BlockV14Height, BlockV15Height). A
+        // staker computing pre-fork flags for a block validators judge with
+        // post-fork flags would build a block the network rejects and lose the
+        // stake -- and being upgraded would not save it, since the error is the
+        // height, not the software.
         const int script_flag_height = fBlock ? pindexBlock->nHeight : pindexBlock->nHeight + 1;
 
         // Consensus flags decide validity and apply on every path.
@@ -1185,10 +1184,7 @@ unsigned int GetBlockScriptFlags(int nHeight)
     // blocks containing them at the same height. No window opens in which a
     // staker builds a block from its own mempool that its peers then reject.
     //
-    // Inert until v15 is scheduled -- BlockV15Height is
-    // numeric_limits<int>::max() -- so landing this early costs nothing and
-    // means the activation itself is a chainparams change rather than a code
-    // change made under fork pressure.
+    // Inert below BlockV15Height.
     //
     // What this fixes: pubkey.cpp normalizes high-S on verification and
     // documents that enforcement belongs to SCRIPT_VERIFY_LOW_S. Nothing set

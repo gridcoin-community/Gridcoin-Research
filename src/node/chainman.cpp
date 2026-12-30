@@ -826,10 +826,9 @@ EXCLUSIVE_LOCKS_REQUIRED(cs_main)
             // NOT hold. Connecting that block is the moment it becomes permanently
             // unmineable, and this is the only thing that notices.
             //
-            // Inert until the height is scheduled: MessageContractDisableHeight is
-            // INT_MAX on every network (chainparams.cpp), so IsMessageContractEnabled()
-            // is always true and none of this runs. Only the hidden
-            // -messagecontractdisableheight arg lowers it, for regtest exercise.
+            // Inert until the block before MessageContractDisableHeight connects.
+            // On regtest that height is unset, and the hidden
+            // -messagecontractdisableheight arg sets it.
             // Retirement is deliberately IRREVERSIBLE, and that is a choice
             // rather than an oversight. If this block is later disconnected the
             // swept transactions are valid again, but they were never mined so
@@ -882,8 +881,8 @@ EXCLUSIVE_LOCKS_REQUIRED(cs_main)
             // acceptable later, and a sweep driven by failure alone would retire
             // takeovers that are merely early.
             //
-            // Inert until v15: BlockV15Height is INT_MAX on every network, so no
-            // POOL contract validates at all and none can be pooled.
+            // Inert below v15, where no POOL contract validates and none can be
+            // pooled.
             {
                 const int next_height = pindex->nHeight + 1;
 

@@ -73,7 +73,7 @@ BOOST_AUTO_TEST_CASE(compute_block_version_ladder_matches_gate_heights)
     const int current_version = CBlock::CURRENT_VERSION;
 
     // The bands below are only meaningful if the gates are ordered and V13/V14
-    // are finite; mainnet satisfies this (V15 may be inert at INT_MAX).
+    // are finite; mainnet satisfies this.
     BOOST_REQUIRE_LT(0, v13);
     BOOST_REQUIRE_LT(v13, v14);
     BOOST_REQUIRE_LT(v14, v15);
@@ -89,9 +89,8 @@ BOOST_AUTO_TEST_CASE(compute_block_version_ladder_matches_gate_heights)
     BOOST_CHECK_EQUAL(ComputeBlockVersion(v14), 14);
     BOOST_CHECK_EQUAL(ComputeBlockVersion(v15 - 1), 14);
 
-    // >= V15 -> CURRENT_VERSION (not a literal 15). With mainnet V15 inert at
-    // INT_MAX this exercises the topmost representable height; once V15 is
-    // pinned to a finite value it exercises the real activation height.
+    // >= V15 -> CURRENT_VERSION (not a literal 15), at mainnet's activation
+    // height.
     BOOST_CHECK_EQUAL(ComputeBlockVersion(v15), current_version);
 }
 
@@ -134,20 +133,24 @@ BOOST_AUTO_TEST_CASE(current_version_tracks_v15_lower_bound)
 }
 
 // The release that schedules block version 15 on a network sets BlockV15Height and the five heights set with it to
-// one height. Testnet's are scheduled.
-BOOST_AUTO_TEST_CASE(testnet_v15_heights_are_one_height)
+// one height. Mainnet's and testnet's are scheduled.
+BOOST_AUTO_TEST_CASE(v15_heights_are_one_height_on_each_network)
 {
-    const auto testnet = CreateChainParams(CBaseChainParams::TESTNET);
-    const Consensus::Params& consensus = testnet->GetConsensus();
-    const int v15 = consensus.BlockV15Height;
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
+        BOOST_TEST_CONTEXT(network) {
+            const auto params = CreateChainParams(network);
+            const Consensus::Params& consensus = params->GetConsensus();
+            const int v15 = consensus.BlockV15Height;
 
-    BOOST_CHECK_LT(consensus.BlockV14Height, v15);
-    BOOST_CHECK_LT(v15, std::numeric_limits<int>::max());
-    BOOST_CHECK_EQUAL(consensus.PollMultiAddressHeight, v15);
-    BOOST_CHECK_EQUAL(consensus.MessageContractDisableHeight, v15);
-    BOOST_CHECK_EQUAL(consensus.AutoGreylistDeepCopyHeight, v15);
-    BOOST_CHECK_EQUAL(consensus.AutoGreylistTotalCreditFixHeight, v15);
-    BOOST_CHECK_EQUAL(consensus.AutoGreylistRedesignHeight, v15);
+            BOOST_CHECK_LT(consensus.BlockV14Height, v15);
+            BOOST_CHECK_LT(v15, std::numeric_limits<int>::max());
+            BOOST_CHECK_EQUAL(consensus.PollMultiAddressHeight, v15);
+            BOOST_CHECK_EQUAL(consensus.MessageContractDisableHeight, v15);
+            BOOST_CHECK_EQUAL(consensus.AutoGreylistDeepCopyHeight, v15);
+            BOOST_CHECK_EQUAL(consensus.AutoGreylistTotalCreditFixHeight, v15);
+            BOOST_CHECK_EQUAL(consensus.AutoGreylistRedesignHeight, v15);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
