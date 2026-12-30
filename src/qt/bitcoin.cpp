@@ -247,12 +247,9 @@ static void ThreadSafeMessageBox(const std::string& message, const std::string& 
     if(guiref)
     {
         bool modal = (style & CClientUIInterface::MODAL);
-        // in case of modal message, use blocking connection to wait for user to click OK
-        QMetaObject::invokeMethod(guiref, "error",
-                                   modal ? GUIUtil::blockingGUIThreadConnection() : Qt::QueuedConnection,
-                                   Q_ARG(QString, QString::fromStdString(caption)),
-                                   Q_ARG(QString, QString::fromStdString(message)),
-                                   Q_ARG(bool, modal));
+        // The front end decides whether a modal message may hold this thread
+        // until the user answers; see DeliverCoreMessage.
+        DeliverCoreMessage(guiref, g_frontend, caption, message, modal);
     }
     else
     {
@@ -301,8 +298,13 @@ static void UpdateMessageBox(const std::string& version, const int& update_versi
     }
 }
 
+//! RequestGuiQuit() was called. A quit does nothing before the event loop runs,
+//! so the start-up code looks at this. GUI thread only.
+static bool g_quit_requested = false;
+
 void RequestGuiQuit()
 {
+    g_quit_requested = true;
     if (g_frontend) {
         g_frontend->requestQuit();
     } else {
@@ -382,8 +384,10 @@ static std::atomic<bool> g_daemon_connection_lost{false};
 //! True when an exception's text is libmultiprocess's "this connection is gone"
 //! raise (what Gridcoin's IpcLogFn turns into a std::runtime_error). Defined once
 //! so every place that has to distinguish "the daemon went away" from "a real
-//! bug" -- GridcoinApplication::notify() and the try/catch around the whole GUI
-//! lifetime in StartGridcoinQt() -- tests the same substrings and cannot drift.
+//! bug" -- GridcoinApplication::notify(), the QML call runner's disconnect policy
+//! (MakeQmlFrontEnd) and HandleGuiThreadException (through RouteGuiException),
+//! and the try/catch around the whole GUI lifetime in StartGridcoinQt() -- tests
+//! the same substrings and cannot drift.
 bool IsDaemonDisconnectMessage(const std::string& msg)
 {
     return msg.find("interrupted by disconnect") != std::string::npos
@@ -577,8 +581,9 @@ static CoreConnectAttempt AttemptCoreConnect(const fs::path& ipc_dir)
 //! thread's event loop running (qt/coreconnectwait.h). ConnectRetry decides
 //! which failures are retried (no cookie yet, or nothing listening, for up to
 //! IPC_CONNECT_WAIT_MAX; a cookie that is denied, for IPC_COOKIE_DENIED_WAIT from
-//! its first denial), every IPC_CONNECT_RETRY_INTERVAL. On failure,
-//! including a canceled wait, \p failure says why.
+//! its first denial), every IPC_CONNECT_RETRY_INTERVAL. A quit asked for
+//! meanwhile (RequestGuiQuit()) cancels the wait. On failure, including a
+//! canceled wait, \p failure says why.
 static std::optional<ipc::GuiConnection> ConnectToCore(const fs::path& ipc_dir, ipc::ConnectFailure& failure)
 {
     CoreWaitTimings timings;
@@ -595,7 +600,7 @@ static std::optional<ipc::GuiConnection> ConnectToCore(const fs::path& ipc_dir, 
             }
             return true;
         },
-        timings, PACKAGE_NAME);
+        timings, PACKAGE_NAME, /*quit_requested=*/[] { return g_quit_requested; });
 
     if (!outcome.error.empty()) {
         GUIError("IPC: a connect attempt failed unexpectedly: %s", outcome.error);
@@ -645,6 +650,80 @@ static QString ConnectFailureText(const ipc::ConnectFailure& failure)
 }
 #endif // ENABLE_MULTIPROCESS
 
+//! The routing GridcoinApplication::notify gives an exception from an event
+//! handler, shared with HandleGuiThreadException. Returns true when the
+//! exception is a lost daemon connection, or is any exception thrown once the
+//! connection is known lost (both post the quiet quit); anything else goes to
+//! handleRunawayException, which does not return.
+static bool RouteGuiException(std::exception& e)
+{
+    // Route IPC-disconnect exceptions to the silent quit rather than the
+    // modal fatal-error path. Detect them two ways so we do not depend
+    // solely on libmultiprocess's exact raise text:
+    //   (a) that raise text ("... interrupted/called after disconnect"), and
+    //   (b) the connection already being known lost -- once on_disconnect
+    //       (or a prior notify()) has latched g_daemon_connection_lost, the
+    //       GUI is tearing down and further proxy calls will keep throwing,
+    //       so any event-handler exception in that state is disconnect fallout.
+    const std::string msg{AsciiWhat(e)};
+    if (IsDaemonDisconnectMessage(msg)) {
+        QuitOnDaemonConnectionLost("a GUI call was interrupted by the daemon disconnecting");
+        return true;
+    }
+    if (g_daemon_connection_lost.load()) {
+        // ARM (b) -- STATE-BASED, and deliberately broader than arm (a).
+        //
+        // This matches on the GUI already knowing the connection is lost,
+        // NOT on what was thrown. So it necessarily also catches unrelated
+        // exceptions that happen to be raised in that window. That is a
+        // real trade-off and it was made knowingly; the reasoning, in full,
+        // because the alternative looks more "correct" at a glance:
+        //
+        // WHY NOT SURFACE IT (route to handleRunawayException instead)?
+        // Two independent reasons, either sufficient on its own:
+        //   1. handleRunawayException raises a MODAL. On a headless,
+        //      remote, or unattended front end -- exactly the deployments
+        //      the multiprocess split exists to serve -- a modal nobody
+        //      can dismiss hangs the process forever. A GUI whose node has
+        //      died must exit, not wait for a click.
+        //   2. handleRunawayException then calls exit(1), which terminates
+        //      WITHOUT unwinding while the capnp event-loop thread is still
+        //      running. That is its own crash surface, and it is strictly
+        //      worse than the clean quit below.
+        //
+        // WHY MATCH ON STATE RATHER THAN ONLY ON THE MESSAGE (arm (a))?
+        // libmultiprocess's raise text is not a stable contract -- it is a
+        // log string that upstream may reword at any time. Depending on it
+        // alone would mean a future subtree update silently converts every
+        // disconnect into reason 1 above. Arm (a) is the precise test; arm
+        // (b) is the backstop that keeps the failure mode safe when the
+        // precise test stops matching.
+        //
+        // WHAT WE GIVE UP, AND WHY IT IS ACCEPTABLE: a genuine bug thrown
+        // in this window does not reach handleRunawayException. It is NOT
+        // lost, though -- it is logged below at the DEFAULT level (not a
+        // debug category), so it appears in every user's debug.log without
+        // any flag. And the window is small and one-way: it opens only once
+        // the daemon is already gone and the GUI is committed to shutting
+        // down, so there is no user-visible session left to protect. Same
+        // reasoning as interfaces::GuardNotify (src/interfaces/handler.cpp),
+        // which draws the identical line for notification callbacks.
+        //
+        // If you are tempted to narrow this: re-read reason 1. Narrowing
+        // trades a logged-but-swallowed bug for a front end that can hang
+        // unattended, which is the worse failure.
+        GUILogPrintf("WARN: %s: swallowed a non-disconnect exception raised after the "
+                     "daemon connection was lost: %s", __func__, msg);
+        // Re-post the quit as well: this arm only runs while the GUI is
+        // supposed to be shutting down, so a lost first post must not
+        // leave it running.
+        QuitOnDaemonConnectionLost("a GUI event handler threw after the daemon disconnected");
+        return true;
+    }
+    handleRunawayException(&e);
+    return false;
+}
+
 //! QApplication subclass that contains exceptions escaping Qt event handlers.
 //! In -multiprocess mode the GUI polls the node with synchronous proxy calls from
 //! timers/slots; if the daemon vanishes mid-call, libmultiprocess raises "IPC
@@ -663,76 +742,24 @@ public:
         try {
             return QApplication::notify(receiver, event);
         } catch (std::exception& e) {
-            // Route IPC-disconnect exceptions to the silent quit rather than the
-            // modal fatal-error path. Detect them two ways so we do not depend
-            // solely on libmultiprocess's exact raise text:
-            //   (a) that raise text ("... interrupted/called after disconnect"), and
-            //   (b) the connection already being known lost -- once on_disconnect
-            //       (or a prior notify()) has latched g_daemon_connection_lost, the
-            //       GUI is tearing down and further proxy calls will keep throwing,
-            //       so any event-handler exception in that state is disconnect fallout.
-            const std::string msg{AsciiWhat(e)};
-            if (IsDaemonDisconnectMessage(msg)) {
-                QuitOnDaemonConnectionLost("a GUI call was interrupted by the daemon disconnecting");
-                return true;
-            }
-            if (g_daemon_connection_lost.load()) {
-                // ARM (b) -- STATE-BASED, and deliberately broader than arm (a).
-                //
-                // This matches on the GUI already knowing the connection is lost,
-                // NOT on what was thrown. So it necessarily also catches unrelated
-                // exceptions that happen to be raised in that window. That is a
-                // real trade-off and it was made knowingly; the reasoning, in full,
-                // because the alternative looks more "correct" at a glance:
-                //
-                // WHY NOT SURFACE IT (route to handleRunawayException instead)?
-                // Two independent reasons, either sufficient on its own:
-                //   1. handleRunawayException raises a MODAL. On a headless,
-                //      remote, or unattended front end -- exactly the deployments
-                //      the multiprocess split exists to serve -- a modal nobody
-                //      can dismiss hangs the process forever. A GUI whose node has
-                //      died must exit, not wait for a click.
-                //   2. handleRunawayException then calls exit(1), which terminates
-                //      WITHOUT unwinding while the capnp event-loop thread is still
-                //      running. That is its own crash surface, and it is strictly
-                //      worse than the clean quit below.
-                //
-                // WHY MATCH ON STATE RATHER THAN ONLY ON THE MESSAGE (arm (a))?
-                // libmultiprocess's raise text is not a stable contract -- it is a
-                // log string that upstream may reword at any time. Depending on it
-                // alone would mean a future subtree update silently converts every
-                // disconnect into reason 1 above. Arm (a) is the precise test; arm
-                // (b) is the backstop that keeps the failure mode safe when the
-                // precise test stops matching.
-                //
-                // WHAT WE GIVE UP, AND WHY IT IS ACCEPTABLE: a genuine bug thrown
-                // in this window does not reach handleRunawayException. It is NOT
-                // lost, though -- it is logged below at the DEFAULT level (not a
-                // debug category), so it appears in every user's debug.log without
-                // any flag. And the window is small and one-way: it opens only once
-                // the daemon is already gone and the GUI is committed to shutting
-                // down, so there is no user-visible session left to protect. Same
-                // reasoning as interfaces::GuardNotify (src/interfaces/handler.cpp),
-                // which draws the identical line for notification callbacks.
-                //
-                // If you are tempted to narrow this: re-read reason 1. Narrowing
-                // trades a logged-but-swallowed bug for a front end that can hang
-                // unattended, which is the worse failure.
-                GUILogPrintf("WARN: %s: swallowed a non-disconnect exception raised after the "
-                             "daemon connection was lost: %s", __func__, msg);
-                // Re-post the quit as well: this arm only runs while the GUI is
-                // supposed to be shutting down, so a lost first post must not
-                // leave it running.
-                QuitOnDaemonConnectionLost("a GUI event handler threw after the daemon disconnected");
-                return true;
-            }
-            handleRunawayException(&e);
+            return RouteGuiException(e);
         } catch (...) {
             handleRunawayException(nullptr);
         }
         return false;
     }
 };
+
+void HandleGuiThreadException(std::exception_ptr ep) noexcept
+{
+    try {
+        std::rethrow_exception(ep);
+    } catch (std::exception& e) {
+        RouteGuiException(e);
+    } catch (...) {
+        handleRunawayException(nullptr);
+    }
+}
 
 #ifndef WIN32
 //! Self-pipe so a Unix termination signal can reach the Qt event loop. The signal
@@ -1422,9 +1449,10 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
 #if defined(WIN32)
     // Windows session-end (WM_QUERYENDSESSION/WM_ENDSESSION) -> in the monolith,
     // request shutdown through the LOCAL node (see gui_node note above); in the
-    // split GUI, quit directly (BitcoinGUI::requestQuitForSessionEnd). Installed
-    // well before app.exec(), soon enough to catch session-end.
-    app.installNativeEventFilter(new WinShutdownMonitor(*gui_node, multiprocess_gui));
+    // split GUI, quit through the running front end (RequestGuiQuit). Installed
+    // well before app.exec(): RequestGuiQuit() leaves a flag for a session that
+    // ends during the start.
+    app.installNativeEventFilter(new WinShutdownMonitor(*gui_node, multiprocess_gui, RequestGuiQuit));
 #endif
 
     // interface_init is the Init the data models consume core state through: the
@@ -1460,6 +1488,13 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
         // in the GUI log file.
         ipc::ConnectFailure connect_failure;
         node_connection = ConnectToCore(ipc::GetIpcDir(), connect_failure);
+        // Connected or not: a quit handled just after the wait's last look at
+        // the flag leaves a connection, and must not open the wallet window.
+        if (g_quit_requested)
+        {
+            GUILogPrintf("A quit was requested while waiting for the Gridcoin core; closing the GUI.");
+            return EXIT_SUCCESS;
+        }
         if (!node_connection)
         {
             GUIError("IPC: could not connect to the Gridcoin daemon: %s", connect_failure.message);
@@ -1475,6 +1510,13 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
         if (!ResolveNodeIdentity(node_connection->handshake))
         {
             return EXIT_FAILURE;
+        }
+        // Its question can stay open for long, and a quit asked for meanwhile
+        // must not open the wallet window either.
+        if (g_quit_requested)
+        {
+            GUILogPrintf("A quit was requested while the Gridcoin core's identity was checked; closing the GUI.");
+            return EXIT_SUCCESS;
         }
         // Gather the IPC connection facts for the About dialog (and the mixed-build
         // banner). This is the -multiprocess split build, so the section is active.
@@ -1575,7 +1617,8 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
     }
 
     /** Start Qt as normal before it was moved into this function **/
-    StartGridcoinQt(argc, argv, app, *optionsModel, *gui_node, interface_init, ipc_info, *frontend);
+    const int gui_exit_code =
+        StartGridcoinQt(argc, argv, app, *optionsModel, *gui_node, interface_init, ipc_info, *frontend);
 
     // We received a request to remove blockchain data so client user can start to sync from 0
     if (fResetBlockchainRequest)
@@ -1599,7 +1642,7 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
             GUILogPrintf("ResetBlockchainData: failed");
     }
 
-    return EXIT_SUCCESS;
+    return gui_exit_code;
 }
 
 int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& optionsModel,
@@ -1652,6 +1695,9 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
     app.processEvents();
 
     app.setQuitOnLastWindowClosed(false);
+
+    // What this returns, and GuiMain with it.
+    int exit_code = EXIT_SUCCESS;
 
     try
     {
@@ -1788,7 +1834,11 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // that invariant is ever broken, fail loudly instead of
                 // dereferencing null below (assert alone compiles out under
                 // NDEBUG).
-                std::unique_ptr<interfaces::Wallet> wallet = interface_init->makeWallet();
+                //
+                // Shared with the front end, whose passphrase checks and wallet
+                // backup run on the modal worker and may still be running when it
+                // detaches.
+                std::shared_ptr<interfaces::Wallet> wallet = interface_init->makeWallet();
                 if (!wallet) {
                     // Throw rather than return: the enclosing catch funnels
                     // through handleRunawayException, and the normal
@@ -1880,7 +1930,13 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // setWalletModel() builds the page's table model (attachModels
                 // keeps that order).
                 const ModelBundle models{clientModel, walletModel, mrcModel, researcherModel, votingModel,
-                                         psgt_pool_context.get()};
+                                         *voting_manager, psgt_pool_context.get(), wallet};
+
+                // Declared before frontend_detach_guard, so it runs after the
+                // detach on every path out of this block, and before Shutdown()
+                // below destroys the wallet a check or a backup may still be using.
+                const ModalWorkerDrainGuard modal_worker_drain_guard{
+                    GuiIpcWorker::Current(GuiIpcWorker::Role::Modal), /*armed=*/!multiprocess};
 
                 // Exception-safe teardown of the view models (Phase 1c-ii-c).
                 // The main window lives in an OUTER scope than the models and
@@ -1897,6 +1953,9 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // detachModels() on the normal path below it has nothing left to
                 // run; if a hook throws inside that call, it resumes the detach at
                 // the next hook. On any other throw path it is the only teardown.
+                // After that detach its destructor also reaps the global
+                // QThreadPool, so a pooled job started before the event loop
+                // finishes while the models and sources above are still alive.
                 FrontEndDetachGuard frontend_detach_guard{frontend};
                 frontend.attachModels(models);
 
@@ -1919,12 +1978,13 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // Gridcoin-Qt.conf into the core, once. Changing them needs the
                 // wallet passphrase, so this waits until the main window can ask
                 // for it. A wallet that needs no passphrase is not asked, and
-                // nothing is asked when there is nothing to move.
+                // nothing is asked when there is nothing to move. Nor is it when
+                // the GUI is to quit: the settings then stay for the next start.
                 const bool kept_for_the_run = optionsModel.legacyNetworkSettingsApplied();
                 // The message's parent: the main window when the front end's is a
                 // widget (BitcoinGUI), none otherwise.
                 QWidget* const main_widget = qobject_cast<QWidget*>(guiref);
-                optionsModel.migrateElevatedCoreSettings([main_widget, &walletModel, kept_for_the_run](const std::function<void()>& apply) {
+                if (!g_quit_requested) optionsModel.migrateElevatedCoreSettings([main_widget, &walletModel, kept_for_the_run](const std::function<void()>& apply) {
                     const WalletModel::EncryptionStatus status = walletModel.getEncryptionStatus();
                     if (status == WalletModel::Locked || status == WalletModel::UnlockedForStakingOnly) {
                         QMessageBox::information(main_widget, PACKAGE_NAME, kept_for_the_run
@@ -1961,6 +2021,11 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // unwind destroys these locals before any catch clause runs, so
                 // a join in the catch would come too late.
                 RunGuiEventLoop([&] {
+                    // A quit made before the event loop runs does nothing. One
+                    // asked for during the start is posted again for the loop.
+                    if (g_quit_requested) {
+                        QMetaObject::invokeMethod(&app, [] { RequestGuiQuit(); }, Qt::QueuedConnection);
+                    }
                     app.exec();
 
                     // Give SIGTERM/SIGINT their teeth back immediately. The notifier
@@ -2025,6 +2090,21 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
         }
 
     }
+    catch (const GuiFrontEndUnusable& e)
+    {
+        // The front end could not build its main window (a QML root that does
+        // not load). construct() is the first call of the try block, so nothing
+        // has started: in the monolithic build the core has not started, and
+        // under -multiprocess only GuiMain's daemon connection is open. Report
+        // it and end through the ordinary return below, so GuiMain unwinds and
+        // closes that connection as on any other exit, instead of
+        // handleRunawayException's exit(1).
+        GUILogPrintf("Error: the GUI could not start: %s", AsciiWhat(e));
+        tfm::format(std::cerr, "Error: the GUI could not start: %s\n", AsciiWhat(e));
+        QMessageBox::critical(nullptr, PACKAGE_NAME,
+                              QObject::tr("The GUI could not start:\n%1").arg(QString::fromStdString(AsciiWhat(e))));
+        exit_code = EXIT_FAILURE;
+    }
     catch (std::exception& e)
     {
         // Everything between the front end's `construct()` above and app.exec() -- and the
@@ -2037,7 +2117,7 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
         // loop thread is still live. Fall through to the ordinary return below
         // instead -- the same clean exit the on_disconnect path produces.
         // The `|| g_daemon_connection_lost` half is the same state-based backstop
-        // as arm (b) in GridcoinApplication::notify() above, and carries the same
+        // as arm (b) in RouteGuiException() above, and carries the same
         // trade-off: once the connection is known lost, an unrelated exception
         // raised here is logged and swallowed rather than surfaced. See the long
         // comment at that arm for why surfacing is the worse option (modal on an
@@ -2078,5 +2158,5 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
     // while it is mid close-rename-reopen would leave the log half-archived.
     JoinGuiArchiveThread();
 
-    return EXIT_SUCCESS;
+    return exit_code;
 }

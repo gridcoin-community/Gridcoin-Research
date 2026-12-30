@@ -12,6 +12,11 @@
 #include "qt/walletmodel.h"
 #include "qt/widgetsfrontend.h"
 #include "util.h"
+#ifdef WIN32
+#include "qt/winshutdownmonitor.h"
+
+#include <windows.h>
+#endif
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -1271,4 +1276,60 @@ void AskPassphraseDialogTests::sessionEndInTheMonolithShutsTheNodeDown()
     BitcoinGUI::requestQuitForSessionEnd(node, /*multiprocess=*/false);
 
     QCOMPARE(node.m_start_shutdown_calls, 1);
+}
+
+// The quit passed in is made in the split build only, once, and posted: not
+// inside the native event that asked for it.
+void AskPassphraseDialogTests::sessionEndPostsTheQuitItIsGiven()
+{
+    qt_test::FakeNode node;
+    int quits = 0;
+
+    BitcoinGUI::requestQuitForSessionEnd(node, /*multiprocess=*/true, [&quits] { ++quits; });
+    QCOMPARE(quits, 0);
+    QCoreApplication::processEvents();
+    QCOMPARE(quits, 1);
+    QCOMPARE(node.m_start_shutdown_calls, 0);
+
+    BitcoinGUI::requestQuitForSessionEnd(node, /*multiprocess=*/false, [&quits] { ++quits; });
+    QCoreApplication::processEvents();
+    QCOMPARE(quits, 1);
+    QCOMPARE(node.m_start_shutdown_calls, 1);
+}
+
+// Windows' message for the end of the session makes the quit the monitor was
+// given.
+void AskPassphraseDialogTests::sessionEndMessageMakesTheQuitItIsGiven()
+{
+#ifdef WIN32
+    qt_test::FakeNode node;
+    int quits = 0;
+    WinShutdownMonitor monitor(node, /*multiprocess=*/true, [&quits] { ++quits; });
+
+    MSG query{};
+    query.message = WM_QUERYENDSESSION;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    qintptr result = 1;
+#else
+    long result = 1;
+#endif
+    QVERIFY(monitor.nativeEventFilter("windows_generic_MSG", &query, &result));
+    QVERIFY(result == 0);
+    QCoreApplication::processEvents();
+    QCOMPARE(quits, 1);
+
+    // Posted to the thread's queue instead, a message comes without a result to
+    // fill.
+    QVERIFY(monitor.nativeEventFilter("windows_dispatcher_MSG", &query, nullptr));
+    QCoreApplication::processEvents();
+    QCOMPARE(quits, 2);
+    MSG end{};
+    end.message = WM_ENDSESSION;
+    QVERIFY(monitor.nativeEventFilter("windows_dispatcher_MSG", &end, nullptr));
+    QCoreApplication::processEvents();
+    QCOMPARE(quits, 2);
+    QCOMPARE(node.m_start_shutdown_calls, 0);
+#else
+    QSKIP("WinShutdownMonitor is built on Windows only.");
+#endif
 }

@@ -1622,7 +1622,7 @@ void BitcoinGUI::requestQuitForCoreStop()
     requestQuit();
 }
 
-void BitcoinGUI::requestQuitForSessionEnd(interfaces::Node& node, bool multiprocess)
+void BitcoinGUI::requestQuitForSessionEnd(interfaces::Node& node, bool multiprocess, std::function<void()> quit)
 {
     if (!multiprocess) {
         node.startShutdown();
@@ -1632,7 +1632,8 @@ void BitcoinGUI::requestQuitForSessionEnd(interfaces::Node& node, bool multiproc
     // Posted, as the node's shutdown would post its quit, rather than made inside
     // the native event that asked for it.
     if (QCoreApplication* app = QCoreApplication::instance()) {
-        QMetaObject::invokeMethod(app, [] { requestQuit(); }, Qt::QueuedConnection);
+        if (!quit) quit = &BitcoinGUI::requestQuit;
+        QMetaObject::invokeMethod(app, [quit = std::move(quit)] { quit(); }, Qt::QueuedConnection);
     }
 }
 

@@ -39,8 +39,8 @@ struct CoreWaitOutcome
     //! The last attempt that finished. Default-constructed when that attempt
     //! threw (see error).
     Result last{};
-    //! The wait was canceled: by the user, or by its event loop being told to
-    //! quit from outside (the application quitting).
+    //! The wait was canceled: by the user, by its event loop being told to quit
+    //! from outside (the application quitting), or by quit_requested.
     bool canceled{false};
     //! The waiting dialog was shown.
     bool dialog_shown{false};
@@ -69,13 +69,16 @@ struct CoreWaitOutcome
 //! flight is waited for with the dialog up, saying "Canceling..." with Cancel
 //! disabled, while the GUI thread keeps processing events; that attempt's
 //! result is then the last one. The same holds when the event loop is told to
-//! quit from outside. The attempt in flight is always finished here, so no
-//! attempt is running when this returns.
+//! quit from outside, and when \p quit_requested, asked every timings.poll,
+//! says that the application is to quit: before its own event loop runs, a quit
+//! may leave this one running. The attempt in flight is always finished here,
+//! so no attempt is running when this returns.
 template <typename Result>
 CoreWaitOutcome<Result> WaitForCore(std::function<Result()> attempt,
                                     std::function<bool(const Result&)> connected,
                                     std::function<bool(const Result&, std::chrono::seconds)> retry,
-                                    const CoreWaitTimings& timings, const QString& title)
+                                    const CoreWaitTimings& timings, const QString& title,
+                                    std::function<bool()> quit_requested = {})
 {
     using Clock = std::chrono::steady_clock;
     const Clock::time_point first_start = Clock::now();
@@ -190,6 +193,12 @@ CoreWaitOutcome<Result> WaitForCore(std::function<Result()> attempt,
         // quit; it must not start an attempt then, nor take a result that the
         // code after the loop takes.
         if (!loop.isRunning()) return;
+        if (quit_requested && quit_requested()) {
+            // Not end_loop(): the code after the loop finishes the attempt in
+            // flight, as when the loop is told to quit from outside.
+            loop.quit();
+            return;
+        }
         const Clock::time_point now = Clock::now();
         if (pending.valid()) {
             if (pending.wait_for(std::chrono::seconds{0}) != std::future_status::ready) {
@@ -221,11 +230,11 @@ CoreWaitOutcome<Result> WaitForCore(std::function<Result()> attempt,
 
     if (!ended_here) outcome.canceled = true;
     if (pending.valid()) {
-        // The loop was told to quit from outside with an attempt in flight.
-        // Finish it with events still processed, so the GUI thread is not
-        // stuck waiting for it. A nested event loop would not run: once the
-        // application has been told to quit, QEventLoop::exec() returns at
-        // once.
+        // The loop was told to quit from outside, or by quit_requested, with an
+        // attempt in flight. Finish it with events still processed, so the GUI
+        // thread is not stuck waiting for it. A nested event loop may not run:
+        // once the application has been told to quit, QEventLoop::exec()
+        // returns at once.
         show_dialog();
         dialog->setLabelText(QObject::tr("Canceling..."));
         cancel_button->setEnabled(false);

@@ -30,6 +30,8 @@ private slots:
     void slowAttemptShowsDialog();
     void cancelWaitsForAttemptWithoutBlocking();
     void cancelWhileIdleStartsNoAttempt();
+    void quitRequestEndsTheWait();
+    void quitRequestWaitsForTheAttempt();
     void attemptThatThrowsEndsTheWait();
     void attemptsRunOnTheModalWorker();
     void withoutTheModalWorkerNothingIsAttempted();

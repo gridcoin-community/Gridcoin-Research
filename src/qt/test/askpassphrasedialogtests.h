@@ -63,6 +63,8 @@ private slots:
     void encryptionMessageWithManyBackupsListsThemAllInItsDetails();
     void sessionEndDoesNotWaitForTheEncryptionMessage();
     void sessionEndInTheMonolithShutsTheNodeDown();
+    void sessionEndPostsTheQuitItIsGiven();
+    void sessionEndMessageMakesTheQuitItIsGiven();
 
 private:
     std::unique_ptr<GuiIpcWorker> m_worker;

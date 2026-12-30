@@ -309,6 +309,89 @@ void CoreConnectWaitTests::cancelWhileIdleStartsNoAttempt()
     QVERIFY(VisibleWaitDialog() == nullptr);
 }
 
+// A quit asked for while the core is waited for, which the wait's event loop is
+// not told of, ends the wait as canceled, and no attempt starts after it. Every
+// attempt fails and is retried, so nothing else ends the wait. The quit comes as
+// the second failure is looked at, on the GUI thread, with no attempt in flight.
+void CoreConnectWaitTests::quitRequestEndsTheWait()
+{
+    std::atomic<int> attempts{0};
+    bool quit_requested = false;
+    // Only a failing run waits this long: Cancel ends it, so that this binary
+    // goes on.
+    bool fell_back = false;
+    QTimer fallback;
+    connect(&fallback, &QTimer::timeout, this, [&fell_back] {
+        QProgressDialog* dialog = VisibleWaitDialog();
+        QPushButton* button = dialog ? dialog->findChild<QPushButton*>() : nullptr;
+        if (!button) return;
+        fell_back = true;
+        button->click();
+    });
+    fallback.start(5000);
+
+    const CoreWaitOutcome<FakeAttempt> outcome = WaitForCore<FakeAttempt>(
+        [&attempts] { return FakeAttempt{++attempts, /*connected=*/false, /*retryable=*/true}; },
+        Connected,
+        [&quit_requested](const FakeAttempt& attempt, std::chrono::seconds) {
+            if (attempt.number == 2) quit_requested = true;
+            return true;
+        },
+        FastTimings(), "test", [&quit_requested] { return quit_requested; });
+    fallback.stop();
+
+    QVERIFY2(!fell_back, "the wait went on after a quit was requested");
+    QVERIFY(quit_requested);
+    QVERIFY(outcome.canceled);
+    QCOMPARE(outcome.last.number, 2);
+    QCOMPARE(attempts.load(), 2);
+    QVERIFY(VisibleWaitDialog() == nullptr);
+}
+
+// The same with an attempt in flight, which then connects: the wait returns
+// after that attempt and is still canceled, so its connection is not used.
+void CoreConnectWaitTests::quitRequestWaitsForTheAttempt()
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> attempts{0};
+    std::atomic<bool> started{false};
+    std::atomic<bool> finished{false};
+    bool quit_requested = false;
+    bool release_set = false;
+    QTimer observer;
+    connect(&observer, &QTimer::timeout, this, [&] {
+        if (!started || release_set) return;
+        quit_requested = true;
+        QProgressDialog* dialog = VisibleWaitDialog();
+        if (dialog && dialog->labelText() == CANCELING_TEXT) {
+            release_set = true;
+            release.set_value();
+        }
+    });
+    observer.start(5);
+
+    const CoreWaitOutcome<FakeAttempt> outcome = WaitForCore<FakeAttempt>(
+        [&attempts, &started, &finished, released] {
+            const int n = ++attempts;
+            started = true;
+            // Bounded: only a failing run waits this long.
+            released.wait_for(5s);
+            finished = true;
+            return FakeAttempt{n, /*connected=*/true, /*retryable=*/false};
+        },
+        Connected, Retryable, FastTimings(), "test", [&quit_requested] { return quit_requested; });
+    const bool finished_at_return = finished.load();
+    observer.stop();
+
+    QVERIFY2(release_set, "the wait did not say that it was being canceled");
+    QVERIFY(finished_at_return);
+    QVERIFY(outcome.canceled);
+    QVERIFY(outcome.last.connected);
+    QCOMPARE(attempts.load(), 1);
+    QVERIFY(VisibleWaitDialog() == nullptr);
+}
+
 // An attempt that throws ends the wait as a failure that is not retried, even
 // where every failure would be; what it threw is reported, and nothing escapes
 // the event loop.
