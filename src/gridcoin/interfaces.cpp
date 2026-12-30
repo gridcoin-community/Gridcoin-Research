@@ -479,6 +479,9 @@ public:
             row.status = entry->StatusToString();
             row.is_mandatory = entry->IsMandatory();
             row.status_sort_key = StatusSortKey(*entry);
+            row.is_remainder = entry->GetIsRemainder();
+            row.start_time = entry->GetStartTime();
+            row.end_time = entry->GetEndTime();
 
             snap.entries.push_back(std::move(row));
         }
@@ -565,6 +568,12 @@ public:
             return Result(SideStakeEditStatus::INVALID_ADDRESS);
         }
 
+        // A remainder rule stores no percentage (its payout is computed per block at
+        // stake time), so there is nothing for this command to set.
+        if (original.GetIsRemainder()) {
+            return Result(SideStakeEditStatus::INVALID_ALLOCATION);
+        }
+
         if (original.GetAllocation().ToPercent() == allocation_percent) {
             return Result(SideStakeEditStatus::NO_CHANGES);
         }
@@ -629,6 +638,122 @@ public:
         }
 
         return Result(SideStakeEditStatus::OK);
+    }
+
+    SideStakeEditResult setStartDate(const std::string& address,
+                                     int64_t start_time) override
+    {
+        std::optional<CapabilityScope> scope;
+        if (pwalletMain) scope.emplace(*pwalletMain, pwalletMain->IpcCapability(m_connection_closed), CapabilityKind::Settings);
+
+        GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+        GRC::SideStake original;
+        if (!FindLocal(registry, address, original)) {
+            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        }
+
+        if (start_time < 0) {
+            return Result(SideStakeEditStatus::INVALID_WINDOW);
+        }
+
+        if (start_time == original.GetStartTime()) {
+            return Result(SideStakeEditStatus::NO_CHANGES);
+        }
+
+        const int64_t end_time = original.GetEndTime();
+
+        if (end_time != 0 && start_time > end_time) {
+            return Result(SideStakeEditStatus::INVALID_WINDOW);
+        }
+
+        if (!HoldsElevation()) return Result(SideStakeEditStatus::ELEVATION_REQUIRED);
+
+        // Change only the window; surviving fields are read under the registry lock
+        // inside the setter (see NonContractSetAllocation for why).
+        if (!registry.NonContractSetWindow(original.GetDestination(), start_time, end_time)) {
+            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        }
+
+        return Result(SideStakeEditStatus::OK);
+    }
+
+    SideStakeEditResult setEndDate(const std::string& address,
+                                   int64_t end_time) override
+    {
+        std::optional<CapabilityScope> scope;
+        if (pwalletMain) scope.emplace(*pwalletMain, pwalletMain->IpcCapability(m_connection_closed), CapabilityKind::Settings);
+
+        GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+        GRC::SideStake original;
+        if (!FindLocal(registry, address, original)) {
+            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        }
+
+        if (end_time < 0) {
+            return Result(SideStakeEditStatus::INVALID_WINDOW);
+        }
+
+        const int64_t start_time = original.GetStartTime();
+
+        if (end_time == original.GetEndTime()) {
+            return Result(SideStakeEditStatus::NO_CHANGES);
+        }
+
+        // An end epoch of 0 is the open-ended ("in perpetuity") convention,
+        // not a literal 1970 timestamp: clearing the end date must succeed
+        // even when a start is set. Only compare when both sides constrain.
+        if (start_time != 0 && end_time != 0 && end_time < start_time) {
+            return Result(SideStakeEditStatus::INVALID_WINDOW);
+        }
+
+        if (!HoldsElevation()) return Result(SideStakeEditStatus::ELEVATION_REQUIRED);
+
+        if (!registry.NonContractSetWindow(original.GetDestination(), start_time, end_time)) {
+            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        }
+
+        return Result(SideStakeEditStatus::OK);
+    }
+
+    SideStakeEditResult setRemainder(const std::string& address,
+                                     bool is_remainder) override
+    {
+        std::optional<CapabilityScope> scope;
+        if (pwalletMain) scope.emplace(*pwalletMain, pwalletMain->IpcCapability(m_connection_closed), CapabilityKind::Settings);
+
+        GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+        GRC::SideStake original;
+        if (!FindLocal(registry, address, original)) {
+            return Result(SideStakeEditStatus::INVALID_ADDRESS);
+        }
+
+        if (original.GetIsRemainder() == is_remainder) {
+            return Result(SideStakeEditStatus::NO_CHANGES);
+        }
+
+        const CTxDestination destination = original.GetDestination();
+
+        // Cheap pre-report; the authoritative duplicate check runs inside the
+        // registry under the registry lock, so racing transactions cannot both pass.
+        if (is_remainder && registry.HasRemainderRule(&destination)) {
+            return Result(SideStakeEditStatus::DUPLICATE_REMAINDER);
+        }
+
+        if (!HoldsElevation()) return Result(SideStakeEditStatus::ELEVATION_REQUIRED);
+
+        switch (registry.NonContractSetRemainder(original.GetDestination(), is_remainder)) {
+            case GRC::SideStakeRegistry::RemainderSetResult::OK:
+                return Result(SideStakeEditStatus::OK);
+            case GRC::SideStakeRegistry::RemainderSetResult::DUPLICATE:
+                return Result(SideStakeEditStatus::DUPLICATE_REMAINDER);
+            case GRC::SideStakeRegistry::RemainderSetResult::NOT_FOUND:
+                break;
+        }
+
+        return Result(SideStakeEditStatus::INVALID_ADDRESS);
     }
 
     SideStakeEditResult deleteLocal(const std::string& address) override
