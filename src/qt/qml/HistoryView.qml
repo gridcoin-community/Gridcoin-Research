@@ -3,12 +3,34 @@
 */
 import QtQuick
 import QtQuick.Controls
+import QtQml.Models
 import MMPTheme 1.0
-import CurrentTime 1.0
+import Gridcoin.Qml
 
 Rectangle {
     id: main
+    objectName: "historyView"
     color: MMPTheme.backgroundColor
+
+    // The filters, the sort and the current row live in TransactionHistory:
+    // this page is made again on each visit and shows what they are.
+    Component.onCompleted: {
+        tableHeaderRect.restoreSort(TransactionHistory.sortIndex, TransactionHistory.sortAscending)
+        Qt.callLater(transactionListView.showCurrentRow)
+    }
+    Connections {
+        target: TransactionHistory
+        function onSortChanged() {
+            tableHeaderRect.restoreSort(TransactionHistory.sortIndex, TransactionHistory.sortAscending)
+        }
+        function onModelReset() {
+            Qt.callLater(transactionListView.reportVisibleRows)
+        }
+        function onShowRow(row) {
+            transactionListView.showTransaction(row)
+        }
+    }
+
     Rectangle {
         id: header
         color: MMPTheme.headerColor
@@ -42,7 +64,13 @@ Rectangle {
             }
         }
         SearchBox {
-            placeholderText: qsTr("Search by address")
+            id: searchBox
+            objectName: "searchBox"
+            placeholderText: qsTranslate("TransactionView", "Search by address or label")
+            text: TransactionHistory.searchText
+            // SearchBox has no signal for the user's edits alone; the adapter
+            // ignores a text it already has.
+            onTextChanged: TransactionHistory.searchText = text
             anchors {
                 verticalCenter: parent.verticalCenter
                 right: parent.right
@@ -58,12 +86,11 @@ Rectangle {
         anchors.top: header.bottom
         MouseArea {
             id: dateSelectionBox
+            objectName: "dateSelectionBox"
             width: 170
             height: 24
-            onPressed: {
-                // datePicker.item.open()
-                forceActiveFocus(Qt.MouseFocusReason)
-            }
+            onPressed: forceActiveFocus(Qt.MouseFocusReason)
+            onClicked: dateMenu.open()
             anchors {
                 left: parent.left
                 verticalCenter: parent.verticalCenter
@@ -101,7 +128,8 @@ Rectangle {
                 }
                 Text {
                     id: dateBoxDisplayText
-                    // text: datePicker.status===Loader.Ready ? datePicker.item.currentSelectionType : qsTr("All Time")
+                    objectName: "dateBoxText"
+                    text: TransactionHistory.dateChoices[TransactionHistory.dateIndex]
                     verticalAlignment: Text.AlignVCenter
                     color: MMPTheme.textColor
                     opacity: dateSelectionBox.activeFocus ? 1 : 0.7
@@ -116,42 +144,66 @@ Rectangle {
                     }
                 }
             }
-            // Loader {
-            //     // Load DatePicker asynchronously
-            //     id: datePicker
-            //     x: -width/2 + dateSelectionBox.width*0.9
-            //     y: dateSelectionBox.height + 20
-            //     width: 420
-            //     height: 330
-            //     visible: false
-            //     source: "qrc:/qml/DatePicker.qml"
-            //     asynchronous: true
-            // }
+            Menu {
+                id: dateMenu
+                objectName: "dateMenu"
+                y: dateSelectionBox.height + 1
+
+                palette.text: MMPTheme.textColor
+                palette.windowText: MMPTheme.textColor
+                palette.buttonText: MMPTheme.textColor
+                palette.brightText: MMPTheme.textColor
+                palette.highlightedText: MMPTheme.textColor
+                palette.highlight: MMPTheme.ternaryBodyColor
+
+                background: Rectangle {
+                    implicitWidth: 170
+                    color: MMPTheme.headerColor
+                    border {
+                        color: MMPTheme.borderColor
+                        width: 1
+                    }
+                }
+
+                Instantiator {
+                    model: TransactionHistory.dateChoices
+                    delegate: MenuItem {
+                        objectName: "dateChoice" + index
+                        text: modelData
+                        onTriggered: TransactionHistory.dateIndex = index
+                    }
+                    onObjectAdded: (index, object) => dateMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => dateMenu.removeItem(object)
+                }
+            }
         }
         ComboBox {
             id: typeComboBox
+            objectName: "typeComboBox"
             width: 170
             height: 24
-            currentIndex: 0
+            currentIndex: TransactionHistory.typeIndex
+            onActivated: (index) => TransactionHistory.typeIndex = index
             focus: false
             anchors {
                 left: dateSelectionBox.right
                 verticalCenter: parent.verticalCenter
                 leftMargin: 10
             }
-            model: ListModel {
-                ListElement { text: qsTr("All Types") }
-                ListElement { text: qsTr("Incoming") }
-                ListElement { text: qsTr("Outgoing") }
-                ListElement { text: qsTr("Block Reward") }
-                ListElement { text: qsTr("Research") }
-            }
+            model: TransactionHistory.typeChoices
         }
         TextField {
-            id: minAmount
+            id: minAmountField
+            objectName: "minAmountField"
             width: 140
             placeholderText: qsTr("Min. Amount")
-            validator: DoubleValidator { bottom: 0 }
+            text: TransactionHistory.minAmountText
+            onTextEdited: TransactionHistory.minAmountText = text
+            // A point, never a decimal comma or an exponent, whatever the
+            // system's locale is. Eight decimals are what the largest unit
+            // has; setMinAmountText() rounds up what the display unit cannot
+            // hold.
+            validator: RegularExpressionValidator { regularExpression: /[0-9]*\.?[0-9]{0,8}/ }
             anchors {
                 right: parent.right
                 verticalCenter: parent.verticalCenter
@@ -173,9 +225,10 @@ Rectangle {
         }
         Rectangle {
             id: transactionBackgroundRect
+            property int statusColumnWidth: 25
             property int dateColumnWidth: Math.max(140, width*0.2)
             property int typeColumnWidth: Math.max(100, width*0.2)
-            property int addressColumnWidth: width-dateColumnWidth-typeColumnWidth-amountColumnWidth
+            property int addressColumnWidth: width-statusColumnWidth-dateColumnWidth-typeColumnWidth-amountColumnWidth
             property int amountColumnWidth: Math.max(140, width*0.2)
             color: MMPTheme.themeSelect(MMPTheme.cWhite, "#17222c")
             border.color: MMPTheme.themeSelect("#c3c7ce", "#3b475d")
@@ -186,19 +239,55 @@ Rectangle {
             }
             TableHeader {
                 id: tableHeaderRect
+                objectName: "historyHeader"
                 height: 25
                 radius: parent.radius
+                // In the order of TransactionHistory's sort columns.
                 model: [
+                    { text: "", width: transactionBackgroundRect.statusColumnWidth },
                     { text: qsTr("Date"), width: transactionBackgroundRect.dateColumnWidth },
                     { text: qsTr("Type"), width: transactionBackgroundRect.typeColumnWidth },
                     { text: qsTr("Address"), width: transactionBackgroundRect.addressColumnWidth },
                     { text: qsTr("Amount"), width: transactionBackgroundRect.amountColumnWidth }
                 ]
+                onColumnSortOrderChanged: (columnIndex, ascending) => TransactionHistory.setSort(columnIndex, ascending)
             }
             ListView {
                 id: transactionListView
+                objectName: "historyList"
                 clip: true
-                currentIndex: 0
+                // The current row is TransactionHistory's: the list moves its
+                // own on inserts and resets.
+                currentIndex: -1
+
+                readonly property int rowHeight: 25
+
+                // The rows near the reported ones are read from the wallet if
+                // they are not loaded.
+                function reportVisibleRows() {
+                    if (count === 0 || height <= 0) {
+                        return
+                    }
+                    var top = contentY - originY
+                    var first = Math.max(0, Math.min(count - 1, Math.floor(top / rowHeight)))
+                    var last = Math.max(first, Math.min(count - 1, Math.floor((top + height - 1) / rowHeight)))
+                    TransactionHistory.reportVisibleRows(first, last)
+                }
+                function showTransaction(row) {
+                    positionViewAtIndex(row, ListView.Contain)
+                    reportVisibleRows()
+                }
+                function showCurrentRow() {
+                    if (TransactionHistory.currentRow >= 0) {
+                        showTransaction(TransactionHistory.currentRow)
+                    } else {
+                        reportVisibleRows()
+                    }
+                }
+                onContentYChanged: reportVisibleRows()
+                onHeightChanged: reportVisibleRows()
+                onCountChanged: reportVisibleRows()
+
                 ScrollIndicator.vertical: ScrollIndicator {
                     parent: transactionListView.parent
                     anchors {
@@ -216,67 +305,64 @@ Rectangle {
                     leftMargin: 1
                     rightMargin: 1
                 }
-                model: ListModel {
-                    ListElement {
-                        date: 1612151516
-                        type: "Incoming"
-                        address: "Primary Wallet"
-                        amount: 32432.3218
-                    }
-                    ListElement {
-                        date: 22039382
-                        type: "Outgoing"
-                        address: "Primary Wallet"
-                        amount: -323.29183
-                    }
-                }
+                model: TransactionHistory
                 delegate: MouseArea {
+                    id: transactionRow
+                    readonly property bool selected: TransactionHistory.currentRow === index
                     width: parent ? parent.width : 0
-                    height: 25
-                    onClicked: transactionListView.currentIndex=index
+                    height: transactionListView.rowHeight
+                    hoverEnabled: true
+                    onClicked: TransactionHistory.currentRow = index
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: model.accessibleText
+                    ToolTip {
+                        id: rowToolTip
+                        objectName: "rowToolTip"
+                        delay: 500
+                        visible: transactionRow.containsMouse && model.loaded
+                        text: model.toolTipText
+                        contentItem: Text {
+                            text: rowToolTip.text
+                            textFormat: Text.PlainText
+                            color: MMPTheme.textColor
+                        }
+                        background: Rectangle {
+                            color: MMPTheme.bodyColor
+                            radius: 4
+                            border.color: MMPTheme.borderColor
+                            border.width: 1
+                        }
+                    }
                     Rectangle {
                         anchors.fill: parent
-                        color: transactionListView.currentIndex===index ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
+                        color: transactionRow.selected ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
+                        Item {
+                            id: statusItem
+                            height: parent.height
+                            width: transactionBackgroundRect.statusColumnWidth
+                            Image {
+                                objectName: "statusIcon"
+                                sourceSize: Qt.size(15, 15)
+                                anchors.centerIn: parent
+                                source: model.statusIcon
+                            }
+                        }
                         Item {
                             id: dateItem
                             height: parent.height
                             width: transactionBackgroundRect.dateColumnWidth
-                            Image {
-                                id: transactionStatusIcon
-                                sourceSize: Qt.size(15, 15)
-                                anchors {
-                                    verticalCenter: parent.verticalCenter
-                                    left: parent.left
-                                    leftMargin: 10
-                                }
-                                source: {
-                                    var dateDiff = (CurrentTime.currentTime.getTime() - new Date(date*1000).getTime())/1000   //Age of transaction in seconds
-                                    //Arbitrary time diffs
-                                    if (dateDiff< 90) {
-                                        return "qrc:/icons/transactionlevels/ic_tran_lv1.svg"
-                                    } else if (dateDiff < 180){
-                                        return "qrc:/icons/transactionlevels/ic_tran_lv2.svg"
-                                    } else if (dateDiff < 270){
-                                        return "qrc:/icons/transactionlevels/ic_tran_lv3.svg"
-                                    } else if (dateDiff < 360){
-                                        return "qrc:/icons/transactionlevels/ic_tran_lv4.svg"
-                                    } else if (dateDiff < 540){
-                                        return "qrc:/icons/transactionlevels/ic_tran_lv5.svg"
-                                    } else {
-                                       return "qrc:/icons/transactionlevels/ic_tran_lv6.svg"
-                                    }
-                                }
-                            }
+                            anchors.left: statusItem.right
                             Text {
                                 id: dateText
-                                text: new Date(date*1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
+                                text: model.loaded ? model.date.toLocaleString(Qt.locale(), Locale.ShortFormat) : ""
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 height: parent.height
                                 verticalAlignment: Text.AlignVCenter
-                                color: MMPTheme.translucent(MMPTheme.textColor, transactionListView.currentIndex===index ? 1 : 0.7)
+                                color: MMPTheme.translucent(MMPTheme.textColor, transactionRow.selected ? 1 : 0.7)
                                 anchors {
-                                    left: transactionStatusIcon.right
-                                    leftMargin: 5
+                                    left: parent.left
+                                    leftMargin: 10
                                     right: parent.right
                                 }
                             }
@@ -288,7 +374,8 @@ Rectangle {
                             anchors.left: dateItem.right
                             Text {
                                 id: typeText
-                                text: type
+                                text: model.typeText
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 height: parent.height
                                 verticalAlignment: Text.AlignVCenter
@@ -306,23 +393,7 @@ Rectangle {
                                     right: parent.right
                                     verticalCenter: parent.verticalCenter
                                 }
-
-                                source: {
-                                    switch (type) {
-                                    case ("Incoming"):
-                                        return "qrc:/icons/events/ic_event_green.svg"
-                                    case ("Outgoing"):
-                                        return "qrc:/icons/events/ic_event_red.svg"
-                                    case ("BlockReward"):
-                                        return "qrc:/icons/events/ic_event_yellow.svg"
-                                    case ("Research"):
-                                        return "qrc:/icons/events/ic_event_purple.svg"
-                                    case ("ResearchSideStake"):
-                                        return "qrc:/icons/events/ic_event_green_purple.svg"
-                                    case ("InterestSideStake"):
-                                        return "qrc:/icons/events/ic_event_yellow_purple.svg"
-                                    }
-                                }
+                                source: model.typeIcon
                             }
                         }
                         Item {
@@ -332,11 +403,13 @@ Rectangle {
                             anchors.left: typeItem.right
                             Text {
                                 id: addressText
-                                text: address
+                                objectName: "addressText"
+                                text: model.addressText
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 height: parent.height
                                 verticalAlignment: Text.AlignVCenter
-                                color: MMPTheme.translucent(MMPTheme.textColor, transactionListView.currentIndex===index ? 1 : 0.7)
+                                color: MMPTheme.translucent(MMPTheme.textColor, transactionRow.selected ? 1 : 0.7)
                                 anchors {
                                     left: parent.left
                                     leftMargin: 10
@@ -351,18 +424,22 @@ Rectangle {
                             anchors.left: addressItem.right
                             Text {
                                 id: amountText
+                                objectName: "amountText"
                                 text: {
                                     var output = ""
-                                    if (amount>=0) {
+                                    if (model.loaded && !model.negative) {
                                         output="+"
                                     }
-                                    output += amount
+                                    output += model.amountText
                                     return output
                                 }
+                                textFormat: Text.PlainText
+                                // Dimmed while it does not count for the balance
+                                opacity: model.counted ? 1 : 0.5
                                 elide: Text.ElideRight
                                 height: parent.height
                                 verticalAlignment: Text.AlignVCenter
-                                color: MMPTheme.translucent(MMPTheme.textColor, transactionListView.currentIndex===index ? 1 : 0.7)
+                                color: MMPTheme.translucent(MMPTheme.textColor, transactionRow.selected ? 1 : 0.7)
                                 anchors {
                                     left: parent.left
                                     leftMargin: 10
