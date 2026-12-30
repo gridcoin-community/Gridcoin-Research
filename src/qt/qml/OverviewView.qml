@@ -269,6 +269,7 @@ Rectangle {
                     PanelTitle {
                         id: walletDetailsTitle
                         text: qsTr("Wallet")
+                        reservedRight: walletHelp.width + 10 + (walletOutOfSync.visible ? walletOutOfSync.width + 10 : 0)
                         Layout.fillWidth: true
 
                         Text {
@@ -294,8 +295,7 @@ Rectangle {
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Available")}:</b></font> ${qsTr("Balance available for spending")}<br><br>
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Stake")}:</b></font> ${qsTr("Balance that is currently staked")}<br><br>
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Unconfirmed")}:</b></font> ${qsTr("Coins that have been received but not yet confirmed")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Total")}:</b></font> ${qsTr("Your total coins")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Research Rewards")}:</b></font> ${qsTr("Earnt research rewards. Stake or make a manual reward claim in the receive view to receive them")}
+                                <font color='${MMPTheme.textColor}'><b>${qsTr("Total")}:</b></font> ${qsTr("Your total coins")}
                                 </html>
                             `
 
@@ -413,6 +413,7 @@ Rectangle {
                     PanelTitle {
                         id: networkStateTitle
                         text: qsTr("Staking")
+                        reservedRight: networkStateQuestionMarkMouseOver.width + 10
                         Layout.fillWidth: true
 
                         HelpHover{
@@ -425,8 +426,7 @@ Rectangle {
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Blocks")}:</b></font> ${qsTr("The number of blocks your client currently has on the chain")}<br><br>
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Difficulty")}:</b></font> ${qsTr("Current network difficulty. A larger value corresponds to smaller odds of staking")}<br><br>
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Net Weight")}:</b></font> ${qsTr("Total number of coins on the entire network which are actively trying to stake")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Coin Weight")}:</b></font> ${qsTr("Number of your coins which are actively trying to stake")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Magnitude")}:</b></font> ${qsTr("Relative measure of your mining contributions")}
+                                <font color='${MMPTheme.textColor}'><b>${qsTr("Coin Weight")}:</b></font> ${qsTr("Number of your coins which are actively trying to stake")}
                                 </html>
                             `
 
@@ -519,6 +519,7 @@ Rectangle {
                     PanelTitle {
                         id: reseacherTitle
                         text: qsTr("Researcher")
+                        reservedRight: researcherHelp.width + 10
                         Layout.fillWidth: true
 
                         HelpHover{
@@ -529,8 +530,8 @@ Rectangle {
                             text: `
                                 <html>
                                 <font color='${MMPTheme.textColor}'><b>${qsTr("Status\:")}</b></font> ${qsTr("Current wallet status")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Magnitude")}:</b></font> ${qsTr("Relative crunching")}<br><br>
-                                <font color='${MMPTheme.textColor}'><b>${qsTr("Research Rewards")}:</b></font> ${qsTr("Magnitude is a measure of your contribution to BOINC projects, calculated from your share of recent average credit (RAC) across whitelisted projects, and used to determine your daily Gridcoin rewards")}
+                                <font color='${MMPTheme.textColor}'><b>${qsTr("Magnitude")}:</b></font> ${qsTr("Magnitude is a measure of your contribution to BOINC projects, calculated from your share of recent average credit (RAC) across whitelisted projects, and used to determine your daily Gridcoin rewards")}<br><br>
+                                <font color='${MMPTheme.textColor}'><b>${qsTr("Pending Rewards:")}</b></font> ${qsTr("Earnt research rewards. Stake or make a manual reward claim in the receive view to receive them")}
                                 </html>
                             `
 
@@ -546,18 +547,27 @@ Rectangle {
                         columns: 2
                         rowSpacing: 4
 
-                        Text {
-                            id: statusLabel
-                            color: MMPTheme.textColor
-                            font.pixelSize: 12
-                            text: qsTr("Status:")
-                        }
-                        Text {
-                            id: statusValue
-                            text: ResearcherSummary.statusText
-                            color: ClientStatus.inSync ? MMPTheme.highlightColor : MMPTheme.cCarminePink
-                            horizontalAlignment: Text.AlignRight
+                        // A row of its own: the status may use the room beside its short
+                        // label, and wraps only when that is not enough.
+                        RowLayout {
+                            Layout.columnSpan: 2
                             Layout.fillWidth: true
+
+                            Text {
+                                id: statusLabel
+                                color: MMPTheme.textColor
+                                font.pixelSize: 12
+                                text: qsTr("Status:")
+                            }
+                            Text {
+                                id: statusValue
+                                objectName: "statusValue"
+                                text: ResearcherSummary.statusText
+                                color: ClientStatus.inSync ? MMPTheme.highlightColor : MMPTheme.cCarminePink
+                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
 
                         Text {
@@ -567,6 +577,7 @@ Rectangle {
                         }
                         Text {
                             id: magnitudeValue
+                            objectName: "magnitudeValue"
                             text: ResearcherSummary.magnitudeText
                             color: MMPTheme.lightTextColor
                             horizontalAlignment: Text.AlignRight
@@ -674,6 +685,7 @@ Rectangle {
                     PanelTitle {
                         id: recentTransactionsTitle
                         text: qsTr("Recent Transactions")
+                        reservedRight: transactionsOutOfSync.visible ? transactionsOutOfSync.width + 10 : 0
                         Layout.fillWidth: true
 
                         Text {

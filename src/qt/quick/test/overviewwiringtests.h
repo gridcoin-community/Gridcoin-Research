@@ -28,6 +28,13 @@ private Q_SLOTS:
     void aboutWindowBindings();
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();
+    void panelTitlesLeaveRoom();
+    void debugWindowTitlesAreWhole();
+    void recentAmountIsNeverCut_data();
+    void recentAmountIsNeverCut();
+    void recentDateToolTip();
+    void researcherStatusWraps();
+    void helpTextsDescribeTheirCard();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_OVERVIEWWIRINGTESTS_H

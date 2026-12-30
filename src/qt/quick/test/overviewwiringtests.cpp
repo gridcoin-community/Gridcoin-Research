@@ -24,14 +24,20 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QFile>
 #include <QGuiApplication>
+#include <QHash>
 #include <QList>
+#include <QLocale>
 #include <QMetaMethod>
 #include <QMetaObject>
 #include <QPointF>
 #include <QPointer>
+#include <QQmlContext>
+#include <QQmlExpression>
+#include <QtQml>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRectF>
@@ -39,12 +45,14 @@
 #include <QString>
 #include <QStringList>
 #include <QTest>
+#include <QTextDocument>
 #include <QThreadPool>
 #include <QTranslator>
 #include <QUrl>
 #include <QVariant>
 #include <QWindow>
 #include <QtGlobal>
+#include <QtMath>
 
 #include <atomic>
 #include <chrono>
@@ -177,6 +185,51 @@ bool MouseClick(QObject* object)
     const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     QTest::mouseClick(item->window(), Qt::LeftButton, Qt::NoModifier, centre.toPoint());
     return true;
+}
+
+//! Where a Text item paints, in the scene. An item narrower than its text
+//! paints outside itself.
+QRectF PaintedRect(QQuickItem* text)
+{
+    const qreal content = text->property("contentWidth").toReal();
+    const int alignment = text->property("horizontalAlignment").toInt();
+    const qreal left = alignment == Qt::AlignRight ? text->width() - content : 0;
+    return text->mapRectToScene(QRectF(left, 0, content, text->height()));
+}
+
+//! The child of `parent` that is a Text item showing `text`.
+QQuickItem* TextChild(QQuickItem* parent, const QString& text)
+{
+    if (!parent) return nullptr;
+    for (QQuickItem* child : parent->childItems()) {
+        if (child->property("contentWidth").isValid() && Text(child) == text) return child;
+    }
+    return nullptr;
+}
+
+//! The help icons beside the overview's panel titles.
+QList<QQuickItem*> HelpIcons(QmlFrontEnd& fe)
+{
+    QList<QQuickItem*> icons;
+    QObject* overview = MainItem(fe, "overviewView");
+    if (!overview) return icons;
+    for (QQuickItem* item : overview->findChildren<QQuickItem*>()) {
+        if (item->property("popupWidth").isValid()) icons << item;
+    }
+    return icons;
+}
+
+//! The first row of the recent list, once the list has made it.
+QQuickItem* FirstRecentRow(QmlFrontEnd& fe)
+{
+    QObject* list = MainItem(fe, "recentTransactionList");
+    if (!list) return nullptr;
+    QQuickItem* row = nullptr;
+    qml_test::PumpUntil([&] {
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, 0));
+        return row != nullptr;
+    }, 2s);
+    return row;
 }
 
 //! Joins the global pool, so no pooled read outlives the harness's fakes.
@@ -1139,4 +1192,264 @@ void QmlOverviewWiringTests::footerStakingToolTipFollowsMask()
     QVERIFY(!summary.maskValues());
     QVERIFY2(popup_reads(shown), qPrintable(Text(staking)));
     QCOMPARE(status.stakingToolTip(), shown);
+}
+
+void QmlOverviewWiringTests::panelTitlesLeaveRoom()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+
+    // In sync: a tip a minute old and peers. Without peers it is out of sync.
+    const auto in_sync = [&harness](bool synced) {
+        const int peers = synced ? 8 : 0;
+        harness.pushTip(100, QDateTime::currentSecsSinceEpoch() - 60);
+        harness.node.m_node_count = peers;
+        emit harness.client.numConnectionsChanged(peers);
+        emit harness.client.numBlocksChanged(100, 100);
+    };
+    for (const char* name : {"walletOutOfSync", "transactionsOutOfSync"}) {
+        QQuickItem* label = qobject_cast<QQuickItem*>(MainItem(fe, name));
+        QVERIFY2(label, name);
+        QQuickItem* row = label->parentItem();
+        QQuickItem* title = TextChild(row, row->property("text").toString());
+        QVERIFY2(title, name);
+        // A title longer than the panel, as in a translation or a wide font.
+        QVERIFY(row->setProperty("text", QStringLiteral("Recent Transactions of this wallet, newest first")));
+        QVERIFY2(qml_test::PumpUntil([&] { return Visible(label) && title->property("truncated").toBool(); }, 2s), name);
+        QVERIFY2(PaintedRect(title).right() < PaintedRect(label).left(), name);
+        const qreal beside_label = title->width();
+
+        // Without the label the title takes its room.
+        in_sync(true);
+        QVERIFY2(qml_test::PumpUntil([&] { return !Visible(label) && title->width() > beside_label; }, 2s), name);
+        in_sync(false);
+        QVERIFY2(qml_test::PumpUntil([&] { return Visible(label); }, 2s), name);
+    }
+
+    // The help icons never lie on a title either.
+    int icons = 0;
+    for (QQuickItem* icon : HelpIcons(fe)) {
+        QQuickItem* row = icon->parentItem();
+        QQuickItem* title = TextChild(row, row->property("text").toString());
+        QVERIFY(title);
+        QVERIFY(row->setProperty("text", QStringLiteral("A title that is much longer than its panel is wide")));
+        QVERIFY(qml_test::PumpUntil([&] { return title->property("truncated").toBool(); }, 2s));
+        QVERIFY(PaintedRect(title).right() < icon->mapRectToScene(icon->boundingRect()).left());
+        ++icons;
+    }
+    QCOMPARE(icons, 3);
+}
+
+void QmlOverviewWiringTests::debugWindowTitlesAreWhole()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    // As SettingsView opens it.
+    QObject* const root = fe.rootObject();
+    QQmlExpression open(qmlContext(root), root,
+                        QStringLiteral("(function() { var w = Qt.createComponent('DebugConsoleWindow.qml')"
+                                       ".createObject(mainWindow); w.show(); return w; })()"));
+    const QPointer<QQuickWindow> window = qobject_cast<QQuickWindow*>(open.evaluate().value<QObject*>());
+    QVERIFY2(!open.hasError(), qPrintable(open.error().toString()));
+    QVERIFY(window);
+    QVERIFY(qml_test::PumpUntil([&] { return window->isExposed(); }, 2s));
+    for (const QString& text : {QStringLiteral("Gridcoin Core"), QStringLiteral("Network")}) {
+        // The panel's title, the only text of that name in a row that reserves room.
+        QQuickItem* title = nullptr;
+        for (QQuickItem* row : window->findChildren<QQuickItem*>()) {
+            if (row->property("reservedRight").isValid() && row->property("text").toString() == text) title = TextChild(row, text);
+        }
+        QVERIFY2(title, qPrintable(text));
+        QVERIFY2(!title->property("truncated").toBool(), qPrintable(text));
+        QVERIFY2(title->property("contentWidth").toReal() > 0, qPrintable(text));
+        QVERIFY2(title->width() >= title->implicitWidth(), qPrintable(text));
+        // The window draws its own line under the title; a wide item would draw a second one on it.
+        QCOMPARE(title->parentItem()->width(), 0.0);
+    }
+}
+
+void QmlOverviewWiringTests::recentAmountIsNeverCut_data()
+{
+    QTest::addColumn<QString>("locale");
+    QTest::addColumn<qint64>("amount");
+    QTest::addColumn<bool>("confirmed");
+    for (const char* locale : {"en_US", "de_DE"}) {
+        QTest::addRow("%s received", locale) << QString::fromLatin1(locale) << qint64{1234567812345678} << true;
+        QTest::addRow("%s sent", locale) << QString::fromLatin1(locale) << qint64{-1234567812345678} << true;
+        QTest::addRow("%s unconfirmed", locale) << QString::fromLatin1(locale) << qint64{100000000} << false;
+    }
+}
+
+void QmlOverviewWiringTests::recentAmountIsNeverCut()
+{
+    QFETCH(QString, locale);
+    QFETCH(qint64, amount);
+    QFETCH(bool, confirmed);
+    const QLocale old_locale;
+    QLocale::setDefault(QLocale(locale));
+    qml_test::ScopeExit restore([&old_locale] { QLocale::setDefault(old_locale); });
+
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::vector<TransactionRecord> rows(1);
+    rows[0].address = "address";
+    rows[0].time = 1766000000;
+    if (amount < 0) rows[0].debit = amount; else rows[0].credit = amount;
+    rows[0].status.countsForBalance = confirmed;
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    QQuickItem* row = FirstRecentRow(fe);
+    QVERIFY(row);
+    QQuickItem* amount_label = row->findChild<QQuickItem*>(QStringLiteral("amountLabel"));
+    QQuickItem* date_label = row->findChild<QQuickItem*>(QStringLiteral("dateLabel"));
+    QVERIFY(amount_label);
+    QVERIFY(date_label);
+    const QString whole = Text(amount_label);
+    const QDateTime when = QDateTime::fromSecsSinceEpoch(1766000000);
+    const QString date = QLocale().toString(when.date(), QLocale::ShortFormat);
+    const QString date_time = date + QLatin1Char(' ') + QLocale().toString(when.time(), QLocale::ShortFormat);
+
+    // From wide to narrow: date and time, then the date, then neither.
+    QStringList seen;
+    for (int width = 700; width >= 40 + qCeil(amount_label->implicitWidth()); width -= 3) {
+        row->setWidth(width);
+        QCoreApplication::processEvents();
+        const QString shown = Text(date_label);
+        if (seen.isEmpty() || seen.last() != shown) seen << shown;
+        const QByteArray at = QByteArray("at width ") + QByteArray::number(width);
+        QCOMPARE(Text(amount_label), whole);
+        QVERIFY2(!amount_label->property("truncated").toBool(), at.constData());
+        // At its natural size as long as the row has room for it.
+        QVERIFY2(amount_label->property("contentWidth").toReal() >= amount_label->implicitWidth() - 1, at.constData());
+        QVERIFY2(PaintedRect(amount_label).right() <= row->mapRectToScene(row->boundingRect()).right() + 0.5, at.constData());
+        if (!shown.isEmpty()) QVERIFY2(PaintedRect(amount_label).right() < PaintedRect(date_label).left(), at.constData());
+    }
+    QCOMPARE(seen, (QStringList{date_time, date, QString()}));
+
+    // Narrower than the amount: the amount gets smaller and still fits.
+    row->setWidth(40 + qFloor(amount_label->implicitWidth() * 0.95));
+    QVERIFY(qml_test::PumpUntil([&] { return amount_label->property("contentWidth").toReal() <= amount_label->width() + 0.5; }, 2s));
+    QCOMPARE(Text(amount_label), whole);
+    QVERIFY(Text(date_label).isEmpty());
+}
+
+void QmlOverviewWiringTests::recentDateToolTip()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::vector<TransactionRecord> rows(1);
+    rows[0].address = "address";
+    rows[0].time = 1766000000;
+    rows[0].credit = COIN;
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, rows);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    QQuickItem* row = FirstRecentRow(fe);
+    QVERIFY(row);
+    QObject* tip = row->findChild<QObject*>(QStringLiteral("dateToolTip"));
+    QVERIFY(tip);
+    // Too narrow for a date, so only the tooltip has it.
+    row->setWidth(60);
+    QVERIFY(qml_test::PumpUntil([&] { return Text(row->findChild<QObject*>(QStringLiteral("dateLabel"))).isEmpty(); }, 2s));
+    QVERIFY(!Visible(tip));
+    const QPoint inside = row->mapToScene(QPointF(20, 20)).toPoint();
+    QTest::mouseMove(window, inside - QPoint(3, 3));
+    QTest::mouseMove(window, inside);
+    QVERIFY(qml_test::PumpUntil([&] { return Visible(tip); }, 3s));
+    const QDateTime when = QDateTime::fromSecsSinceEpoch(1766000000);
+    QCOMPARE(Text(tip), QLocale().toString(when.date(), QLocale::ShortFormat) + QLatin1Char(' ') +
+                            QLocale().toString(when.time(), QLocale::ShortFormat));
+}
+
+void QmlOverviewWiringTests::researcherStatusWraps()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    QVERIFY(window);
+    window->resize(720, 640);
+    QQuickItem* value = qobject_cast<QQuickItem*>(MainItem(fe, "statusValue"));
+    QVERIFY(value);
+    QQuickItem* label = TextChild(value->parentItem(), QStringLiteral("Status:"));
+    QVERIFY(label);
+
+    // Wider than the values below it, but not than the room beside its label: one line.
+    QQuickItem* magnitude = qobject_cast<QQuickItem*>(MainItem(fe, "magnitudeValue"));
+    QVERIFY(magnitude);
+    QVERIFY(qml_test::PumpUntil([&] { return window->width() == 720 && magnitude->width() > 0; }, 2s));
+    QString status = QStringLiteral("a b");
+    do {
+        status += QStringLiteral(" c");
+        QVERIFY(value->setProperty("text", status));
+    } while (value->implicitWidth() <= magnitude->width());
+    QVERIFY(value->implicitWidth() < magnitude->mapRectToScene(magnitude->boundingRect()).right() - PaintedRect(label).right() - 5);
+    QVERIFY(qml_test::PumpUntil([&] { return value->width() >= value->implicitWidth(); }, 2s));
+    QCOMPARE(value->property("lineCount").toInt(), 1);
+
+    QVERIFY(value->setProperty("text", QStringLiteral("A researcher status that is a good deal longer than the panel is wide")));
+    QVERIFY(qml_test::PumpUntil([&] { return value->property("lineCount").toInt() > 1; }, 2s));
+    QVERIFY(PaintedRect(label).right() <= PaintedRect(value).left());
+    QVERIFY(value->property("contentWidth").toReal() <= value->width() + 0.5);
+    QVERIFY(qml_test::PumpUntil([&] { return value->height() >= value->property("contentHeight").toReal(); }, 2s));
+}
+
+void QmlOverviewWiringTests::helpTextsDescribeTheirCard()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+
+    QHash<QString, QStringList> entries;
+    for (QQuickItem* icon : HelpIcons(fe)) {
+        QTextDocument page;
+        page.setHtml(Text(icon));
+        entries.insert(icon->parentItem()->property("text").toString(),
+                       page.toPlainText().split(QLatin1Char('\n'), Qt::SkipEmptyParts));
+    }
+    const auto names = [&](const char* card) {
+        QStringList out;
+        for (const QString& entry : entries.value(QString::fromLatin1(card))) out << entry.section(QLatin1Char(':'), 0, 0).trimmed();
+        return out;
+    };
+    QCOMPARE(names("Wallet"), (QStringList{"Available", "Stake", "Unconfirmed", "Total"}));
+    QCOMPARE(names("Staking"), (QStringList{"Blocks", "Difficulty", "Net Weight", "Coin Weight"}));
+    QCOMPARE(names("Researcher"), (QStringList{"Status", "Magnitude", "Pending Rewards"}));
+    const QStringList researcher = entries.value(QStringLiteral("Researcher"));
+    QVERIFY2(researcher.at(1).contains(QStringLiteral("contribution to BOINC projects")), qPrintable(researcher.at(1)));
+    QVERIFY2(researcher.at(2).contains(QStringLiteral("Earnt research rewards")), qPrintable(researcher.at(2)));
 }
