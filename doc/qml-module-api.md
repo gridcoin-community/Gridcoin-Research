@@ -130,6 +130,7 @@ the `VIEW_OVERVIEW` cursor.
 | `confirmed` | role, bool | The record counts for the balance. |
 | `masked` | property, bool | The options model masks values; the list is hidden. |
 | `setVisibleRows(n)` | invokable | The list shows `n` rows: `OverviewPage::updateTransactions`' stairstep sets the served-row limit. Lane: serial (`setViewLimit`). |
+| `txidAt(row)` | invokable, string | The row's transaction id in hex, "" for a row out of range or while unattached. No wallet call. |
 | `maskedChanged` | signal | `masked` changed. |
 
 These eight roles are the only ones: the model makes no address-book call; `addressText`
