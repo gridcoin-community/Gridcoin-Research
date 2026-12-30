@@ -204,9 +204,10 @@ enum class SendCoinsStatus
     //! ThreadSafeAskFee modal, which used to block inside
     //! LOCK2(cs_main, cs_wallet) (doc/multiprocess_design.md section 4.5).
     FeeConfirmationRequired,
-    //! The wallet is unlocked, but for staking only, so it will not build a
-    //! spend. Distinct from TransactionCreationFailed because the user can act
-    //! on it: unlock fully and retry. Nothing was committed.
+    //! The wallet will not build the spend with the authorisation it has: it is
+    //! unlocked for staking only, or it is locked. Distinct from
+    //! TransactionCreationFailed because the user can act on it: enter the
+    //! passphrase and retry. Nothing was committed.
     //!
     //! APPENDED, not inserted. This enum crosses IPC as its integer value
     //! (src/ipc/capnp/wallet.capnp), so adding a member anywhere but the end
@@ -469,8 +470,9 @@ public:
     //! ever committed.
     //!
     //! Runs under the client's Send capability (beginElevation()), which one
-    //! flow holds across these calls. Without it, a wallet unlocked for staking
-    //! only reports WalletUnlockedForStakingOnly.
+    //! flow holds across these calls. Without it, a wallet that is unlocked for
+    //! staking only, or locked when the transaction is built, reports
+    //! WalletUnlockedForStakingOnly; nothing was committed in either case.
     virtual SendCoinsResult sendCoins(const std::vector<WalletSendRecipient>& recipients,
                                       const std::optional<WalletCoinControl>& coin_control,
                                       int64_t accepted_fee) = 0;
