@@ -215,23 +215,6 @@ Window {
             }
         }
 
-        // The tree has one logo, the white one, so the band behind it is
-        // what the theme picks.
-        Rectangle {
-            id: logoBand
-            width: parent.width
-            height: 60
-            color: MMPTheme.themeSelect(MMPTheme.cViolentViolet, MMPTheme.cSpaceBlack)
-            Image {
-                source: "qrc:/icons/logos/ic_logo_app_gradient_white.svg"
-                anchors.centerIn: parent
-                width: parent.width - 40
-                height: parent.height - 20
-                sourceSize: Qt.size(width, height)
-                fillMode: Image.PreserveAspectFit
-            }
-        }
-
         // The passphrase fields.
         Column {
             id: formPage
