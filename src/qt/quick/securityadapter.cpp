@@ -50,22 +50,18 @@ SecureString ToSecureString(const QString& text)
     return out;
 }
 
-//! AskPassphraseDialog's warning about the backups taken before encryption,
-//! bold as there.
-QString BackupWarning()
-{
-    return "<b>" + QCoreApplication::translate("AskPassphraseDialog", "IMPORTANT: Any earlier backups of your wallet file are not just useless once you use the new encrypted wallet; they are a security risk. They still contain your UNENCRYPTED private keys, so anyone who obtains one can take your coins even after the live wallet is encrypted. This includes the automatic backups Gridcoin writes to the wallet backups directory (\"walletbackups\" by default, or the directory set by -backupdir). After making a fresh backup of the new encrypted wallet, securely delete every backup taken before encryption, including those in that directory.") + "</b>";
-}
-
-//! AskPassphraseDialog's success text for the build, without its list of old
-//! backups, which the notice shows from oldBackups. The core of a split build
-//! stops by itself, to finish the encryption.
+//! What the user does after an encryption: check the passphrase and make a new
+//! backup before the old ones, which hold unencrypted keys, are deleted. The
+//! notice shows which automatic ones there are, from oldBackups. The core of a
+//! split build stops by itself, to finish the encryption.
 QString EncryptedText(bool multiprocess)
 {
-    const QString text = multiprocess
-        ? QCoreApplication::translate("AskPassphraseDialog", "Your wallet is now encrypted and locked. The Gridcoin core stops to finish the encryption when you close this message, or after a minute if it is left open. The system service starts it again by itself; a core you run yourself, from your own service or task, stays stopped until you start it again. Then reopen the wallet.")
-        : QCoreApplication::translate("AskPassphraseDialog", "Gridcoin will close now to finish the encryption process. Remember that encrypting your wallet cannot fully protect your coins from being stolen by malware infecting your computer.");
-    return text + "<br><br>" + BackupWarning();
+    const QString intro = multiprocess
+        ? QCoreApplication::translate("Security", "The wallet is encrypted and locked. The Gridcoin core stops to finish the encryption when you close this message, or after a minute. The system service starts it again by itself; a core you run yourself, from your own service or task, stays stopped until you start it. Once it runs again, reopen the wallet:")
+        : QCoreApplication::translate("Security", "Gridcoin closes now to finish the encryption. After you start it again:");
+    return intro + "<br>1. " + QCoreApplication::translate("Security", "Check that the new passphrase works.") +
+           "<br>2. " + QCoreApplication::translate("Security", "Make a new backup of the wallet.") +
+           "<br>3. " + QCoreApplication::translate("Security", "Then delete the backups made before the encryption, including the automatic ones. They hold your keys unencrypted, so anyone who gets one can take your coins.");
 }
 
 //! The encryption threw. The wallet may already be encrypted: the core can
@@ -318,7 +314,7 @@ bool SecurityAdapter::holdUserQuit()
         return true;
     }
     if (m_open_id && m_phase == Phase::Encrypting) {
-        // The notice that is about to open names the old backups.
+        // The notice that is about to open tells the user about the old backups.
         m_quit_remembered = true;
         return true;
     }

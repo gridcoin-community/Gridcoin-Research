@@ -19,10 +19,9 @@ Window {
     property string text: ""
     // Text that can hold a name from the core, shown as it is.
     property string plainMessage: ""
-    // The automatic backups an encryption left unencrypted, by path, shown as
-    // they are: the first ones in the notice, all of them in its details.
+    // The automatic backups an encryption left unencrypted, by path. The notice
+    // gives their number, and its details each path as it is.
     property var oldBackups: []
-    readonly property int backupsNamed: 10
     property bool detailsShown: false
     // As tall as the message needs, up to the screen's height less room for a
     // title bar and a panel.
@@ -145,8 +144,6 @@ Window {
                 color: MMPTheme.textColor
             }
 
-            // AskPassphraseDialog's list of the backups made before the
-            // encryption, with its texts.
             Column {
                 id: backupList
                 objectName: "backupList"
@@ -155,34 +152,10 @@ Window {
                 spacing: 8
 
                 Text {
+                    id: backupCount
+                    objectName: "backupCount"
                     width: parent.width
-                    text: qsTranslate("AskPassphraseDialog", "These automatic backups were made before the encryption and still hold your unencrypted keys:")
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: MMPTheme.textColor
-                }
-                Text {
-                    id: backupNames
-                    objectName: "backupNames"
-                    width: parent.width
-                    text: noticeWindow.oldBackups.slice(0, noticeWindow.backupsNamed).join("\n")
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WrapAnywhere
-                    color: MMPTheme.textColor
-                }
-                Text {
-                    id: backupsMore
-                    objectName: "backupsMore"
-                    width: parent.width
-                    visible: noticeWindow.oldBackups.length > noticeWindow.backupsNamed
-                    text: qsTranslate("AskPassphraseDialog", "and %n more, all listed under Show Details.", "", Math.max(0, noticeWindow.oldBackups.length - noticeWindow.backupsNamed))
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: MMPTheme.textColor
-                }
-                Text {
-                    width: parent.width
-                    text: qsTranslate("AskPassphraseDialog", "Once you have checked that the new passphrase works and made a fresh backup of the encrypted wallet, delete them by hand, with any backup you made by hand before encryption.")
+                    text: qsTr("Automatic backups from before the encryption: %1").arg(noticeWindow.oldBackups.length)
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     color: MMPTheme.textColor
@@ -214,7 +187,7 @@ Window {
         Button {
             id: detailsButton
             objectName: "detailsButton"
-            visible: noticeWindow.oldBackups.length > noticeWindow.backupsNamed
+            visible: noticeWindow.oldBackups.length > 0
             text: noticeWindow.detailsShown ? qsTr("Hide Details") : qsTr("Show Details")
             onClicked: noticeWindow.detailsShown = !noticeWindow.detailsShown
         }

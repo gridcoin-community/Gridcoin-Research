@@ -827,8 +827,8 @@ void QmlSecurityTests::encryptQuitsAfterAck()
         QCOMPARE(spies.finished.count(), 1);
         QCOMPARE(IdAt(spies.finished, 0), id);
         QCOMPARE(ResultAt(spies.finished, 0), SecurityAdapter::Encrypted);
-        QVERIFY(MessageAt(spies.finished, 0).contains(QLatin1String("walletbackups")));
-        QVERIFY(MessageAt(spies.finished, 0).contains(QLatin1String("close now")));
+        QVERIFY(MessageAt(spies.finished, 0).contains(QLatin1String("delete the backups made before the encryption, including the automatic ones")));
+        QVERIFY(MessageAt(spies.finished, 0).contains(QLatin1String("Gridcoin closes now")));
         QCOMPARE(b.fe.quits, 0);
 
         // The fake is now crypted and locked, so both would apply; after the
@@ -1540,7 +1540,7 @@ void QmlSecurityTests::noticeAcksOnClose()
         QVERIFY(WaitFinished(spies.finished, busy));
         QCOMPARE(LastResult(spies.finished, busy), SecurityAdapter::Busy);
         QVERIFY(qml_test::PumpUntil([] { return Notices().size() == 2; }, WAIT_BOUND));
-        QWindow* encryption = NoticeWith(QStringLiteral("close now"));
+        QWindow* encryption = NoticeWith(QStringLiteral("Gridcoin closes now"));
         QWindow* busy_notice = NoticeWith(BusyText());
         QVERIFY(encryption && busy_notice);
 
@@ -2952,8 +2952,8 @@ void QmlSecurityTests::encryptionNoticeQuits_data()
 {
     QTest::addColumn<bool>("split");
     QTest::addColumn<QString>("text");
-    QTest::newRow("single process") << false << QStringLiteral("Gridcoin will close now to finish the encryption process. Remember that encrypting your wallet cannot fully protect your coins from being stolen by malware infecting your computer.");
-    QTest::newRow("split") << true << QStringLiteral("Your wallet is now encrypted and locked. The Gridcoin core stops to finish the encryption when you close this message, or after a minute if it is left open. The system service starts it again by itself; a core you run yourself, from your own service or task, stays stopped until you start it again. Then reopen the wallet.");
+    QTest::newRow("single process") << false << QStringLiteral("Gridcoin closes now to finish the encryption. After you start it again:");
+    QTest::newRow("split") << true << QStringLiteral("The wallet is encrypted and locked. The Gridcoin core stops to finish the encryption when you close this message, or after a minute. The system service starts it again by itself; a core you run yourself, from your own service or task, stays stopped until you start it. Once it runs again, reopen the wallet:");
 }
 
 // The encryption's notice says what the build does next, is modal, and its
@@ -2975,7 +2975,11 @@ void QmlSecurityTests::encryptionNoticeQuits()
     QCOMPARE(LastResult(spies.finished, id), SecurityAdapter::Encrypted);
     QWindow* notice = WaitNotice();
     QVERIFY(notice);
-    QCOMPARE(NoticeText(notice), text + QStringLiteral("<br><br><b>IMPORTANT: Any earlier backups of your wallet file are not just useless once you use the new encrypted wallet; they are a security risk. They still contain your UNENCRYPTED private keys, so anyone who obtains one can take your coins even after the live wallet is encrypted. This includes the automatic backups Gridcoin writes to the wallet backups directory (\"walletbackups\" by default, or the directory set by -backupdir). After making a fresh backup of the new encrypted wallet, securely delete every backup taken before encryption, including those in that directory.</b>"));
+    // The old backups go last, after the passphrase is known to work and a new
+    // backup exists.
+    QCOMPARE(NoticeText(notice), text + QStringLiteral("<br>1. Check that the new passphrase works."
+                                                       "<br>2. Make a new backup of the wallet."
+                                                       "<br>3. Then delete the backups made before the encryption, including the automatic ones. They hold your keys unencrypted, so anyone who gets one can take your coins."));
     QCOMPARE(notice->property("caption").toString(), QStringLiteral("Wallet encrypted"));
     QCOMPARE(notice->modality(), Qt::ApplicationModal);
     // In the split build no timer of this side ends the wait. In one process the
@@ -3022,9 +3026,9 @@ void QmlSecurityTests::splitEncryptionRefused()
     QCOMPARE(b.fe.quits, 1);
 }
 
-// The notice lists the backups that still hold unencrypted keys: ten by name,
-// all of them in its details, each as plain text. A list that cannot be read
-// still opens the notice.
+// The notice gives the number of the backups that still hold unencrypted keys,
+// and its details each path, as plain text. A list that cannot be read still
+// opens the notice.
 void QmlSecurityTests::oldBackupsListed()
 {
     qml_test::Watchdog watchdog("oldBackupsListed");
@@ -3044,13 +3048,10 @@ void QmlSecurityTests::oldBackupsListed()
         QCOMPARE(listed.count(), 1);
         QWindow* notice = WaitNotice();
         QVERIFY(notice);
-        QObject* shown = Child(notice, "backupNames");
-        QObject* more = Child(notice, "backupsMore");
+        QObject* count = Child(notice, "backupCount");
         QObject* details = Child(notice, "backupDetails");
-        QVERIFY(Visible(Child(notice, "backupList")) && Visible(shown) && Visible(more) && details);
-        QCOMPARE(Text(shown), names.mid(0, 10).join(QLatin1Char('\n')));
-        QCOMPARE(shown->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
-        QCOMPARE(Text(more), QStringLiteral("and 1 more, all listed under Show Details."));
+        QVERIFY(Visible(Child(notice, "backupList")) && Visible(count) && details);
+        QCOMPARE(Text(count), QStringLiteral("Automatic backups from before the encryption: 11"));
         QObject* button = Child(notice, "detailsButton");
         QVERIFY(Visible(button));
         QCOMPARE(Text(button), QStringLiteral("Show Details"));
@@ -3064,11 +3065,10 @@ void QmlSecurityTests::oldBackupsListed()
         QCOMPARE(Text(button), QStringLiteral("Show Details"));
         QVERIFY(!Visible(details));
     }
-    // Ten are all named, so there are no details to show.
+    // One is not named either before its details are asked for.
     {
         Bench b;
-        QStringList names;
-        for (int i = 0; i < 10; ++i) names << QStringLiteral("/b/wallet %1.dat").arg(i);
+        const QStringList names{QStringLiteral("/b/wallet 0.dat")};
         for (const QString& name : std::as_const(names)) b.fake.old_backups.push_back(name.toStdString());
         b.attach();
         Spies spies(b.security());
@@ -3079,10 +3079,11 @@ void QmlSecurityTests::oldBackupsListed()
         QVERIFY(notice);
         QCOMPARE(ShownTexts(notice),
                  (QStringList{QStringLiteral("Wallet encrypted"), MessageAt(spies.finished, 0),
-                              QStringLiteral("These automatic backups were made before the encryption and still hold your unencrypted keys:"),
-                              names.join(QLatin1Char('\n')),
-                              QStringLiteral("Once you have checked that the new passphrase works and made a fresh backup of the encrypted wallet, delete them by hand, with any backup you made by hand before encryption."),
-                              QStringLiteral("OK")}));
+                              QStringLiteral("Automatic backups from before the encryption: 1"),
+                              QStringLiteral("Show Details"), QStringLiteral("OK")}));
+        QVERIFY(Click(Child(notice, "detailsButton")));
+        QVERIFY(Visible(Child(notice, "backupDetails")));
+        QCOMPARE(Text(Child(notice, "backupDetails")), names.first());
     }
     // More than the screen can show: the message scrolls, and both buttons stay
     // inside the window.
@@ -3126,6 +3127,7 @@ void QmlSecurityTests::oldBackupsListed()
         QWindow* notice = WaitNotice();
         QVERIFY(notice);
         QVERIFY(!Visible(Child(notice, "backupList")));
+        QVERIFY(!Visible(Child(notice, "detailsButton")));
         QCOMPARE(b.disconnects.load(), 0);
     }
 }

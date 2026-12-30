@@ -629,9 +629,9 @@ ones the core writes to its backup directory (`walletbackups` in the data direct
 `-backupdir`) included, still holds the unencrypted keys: anyone who has one can spend the coins without the
 passphrase.
 
-`encryptwallet` (and the GUI's closing message after encryption) lists the automatic backups from before the
-encryption by name, such as `wallet.dat-2026-11-05T12-00-00Z`. Nothing deletes them for you: a backup may be the
-last way back to the coins. Delete them yourself, in this order:
+`encryptwallet` (and the GUI's closing message after encryption, in the QML GUI under **Show Details**) lists the
+automatic backups from before the encryption by name, such as `wallet.dat-2026-11-05T12-00-00Z`. Nothing deletes
+them for you: a backup may be the last way back to the coins. Delete them yourself, in this order:
 
 1. **Check that the new passphrase works.** Start the core again (it stops after `encryptwallet`) and unlock the
    wallet with the new passphrase, for example for 60 seconds, staking only:

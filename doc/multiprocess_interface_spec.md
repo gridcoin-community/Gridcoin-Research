@@ -540,7 +540,8 @@ existing unlock to staking-only without one, and has no production callers).
 After `encryptWallet`, `getPreEncryptionBackups` (schema major 5) returns the
 paths of the core's automatic wallet backups made before the encryption
 (`GRC::ListAutomaticWalletBackupsBefore`), which still hold the unencrypted keys;
-the GUI names them in the message after the encryption, and nothing deletes them.
+the GUI names them in the message after the encryption (the QML GUI in its
+details), and nothing deletes them.
 
 Autounlock setup: `setAutoUnlockSecret(passphrase)` stores the wallet passphrase
 for staking-only autounlock, and `clearAutoUnlockSecret(passphrase)` removes it
