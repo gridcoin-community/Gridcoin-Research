@@ -7,6 +7,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <limits>
+#include <vector>
 
 BOOST_AUTO_TEST_SUITE(fees_tests)
 
@@ -93,6 +94,60 @@ BOOST_AUTO_TEST_CASE(max_tx_fee_rate_is_the_absurd_multiple_of_the_send_base_fee
     BOOST_CHECK_EQUAL(ABSURD_FEE_MULTIPLIER, 100);
     BOOST_CHECK_EQUAL(MaxTxFeeRate(), 100 * GetBaseFee(CTransaction(), GMF_SEND));
     BOOST_CHECK_EQUAL(MaxTxFeeRate(), CAmount{10000000});
+}
+
+// Every byte of a transaction is paid for, its signature section's included, at the same price a
+// byte. The price rises as a block's body approaches full, and a section is no part of the body: a
+// transaction whose bytes are mostly its section does not pay the raised price that a transaction of
+// the same size without one pays.
+BOOST_AUTO_TEST_CASE(a_section_is_paid_for_and_is_not_counted_toward_the_blocks_fill)
+{
+    // A base part a little over 94,000 bytes and a section that brings the whole to some 253,000.
+    const std::vector<unsigned char> output_script(94000, 0x61);
+    const std::vector<unsigned char> shown_script(159000, 0x61);
+
+    CMutableTransaction plain;
+    plain.nVersion = 3;
+    plain.vin.resize(1);
+    plain.vout.emplace_back(COIN, CScript(output_script.begin(), output_script.end()));
+
+    TxShownScriptAddress shown;
+    shown.script = CScript(shown_script.begin(), shown_script.end());
+
+    CMutableTransaction with_section = plain;
+    with_section.sig_section.emplace();
+    with_section.sig_section->addresses.emplace_back(shown);
+
+    const unsigned int base_bytes = GetSerializeSize(plain, SER_NETWORK, PROTOCOL_VERSION);
+    const unsigned int whole_bytes = GetSerializeSize(with_section, SER_NETWORK, PROTOCOL_VERSION);
+
+    BOOST_REQUIRE_LT(1000 + base_bytes, MAX_BLOCK_SIZE_GEN / 2);
+    BOOST_REQUIRE_GE(1000 + whole_bytes, MAX_BLOCK_SIZE_GEN / 2);
+    BOOST_REQUIRE_LT(1000 + whole_bytes, MAX_BLOCK_SIZE_GEN);
+
+    const CAmount base_fee = GetBaseFee(CTransaction(plain), GMF_RELAY);
+    const CAmount by_the_byte = (1 + static_cast<CAmount>(whole_bytes) / 1000) * base_fee;
+
+    // With the section: every byte at the plain price.
+    BOOST_CHECK_EQUAL(GetMinFee(CTransaction(with_section), 1000, GMF_RELAY, whole_bytes), by_the_byte);
+
+    // The same count of bytes in a transaction with no section fills half a generated block, and
+    // pays the raised price, as before.
+    const CAmount raised = by_the_byte * (MAX_BLOCK_SIZE_GEN / (MAX_BLOCK_SIZE_GEN - (1000 + whole_bytes)));
+
+    BOOST_REQUIRE_GT(raised, by_the_byte);
+    BOOST_CHECK_EQUAL(GetMinFee(CTransaction(plain), 1000, GMF_RELAY, whole_bytes), raised);
+
+    // The base part alone, with and without the section's bytes held: the same.
+    BOOST_CHECK_EQUAL(GetMinFee(CTransaction(plain), 1000, GMF_RELAY, base_bytes),
+                      (1 + static_cast<CAmount>(base_bytes) / 1000) * base_fee);
+
+    // A size given that is smaller than the section, as a caller with an estimate may give: the
+    // body's size is then none, and nothing is below it.
+    BOOST_CHECK_EQUAL(GetMinFee(CTransaction(with_section), 1000, GMF_RELAY, 5000), (1 + 5) * base_fee);
+
+    // The miner's test gives the block's running body size and no bytes: unchanged by a section.
+    BOOST_CHECK_EQUAL(GetMinFee(CTransaction(with_section), 100000, GMF_BLOCK), GetMinFee(CTransaction(plain), 100000, GMF_BLOCK));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

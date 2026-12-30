@@ -15,6 +15,7 @@
 
 #include "prevector.h"
 #include "pubkey.h"
+#include <sigscheme.h>
 #include "tinyformat.h"
 #include <util/hash_type.h>
 #include <util/strencodings.h>
@@ -48,6 +49,9 @@ static const unsigned int MAX_OP_RETURN_RELAY = 80;      // bytes
 // Maximum script length in bytes
 static const int MAX_SCRIPT_SIZE = 10000;
 
+// The most items the script engine holds on its two stacks together.
+static const unsigned int MAX_STACK_SIZE = 1000;
+
 enum txnouttype
 {
     TX_NONSTANDARD,
@@ -57,6 +61,55 @@ enum txnouttype
     TX_SCRIPTHASH,
     TX_MULTISIG,
     TX_NULL_DATA,
+    //! An output to a two-part address: OP_1 and a push of the address's 32-byte hash.
+    TX_TWO_PART_ADDRESS,
+    //! An output to a script address: OP_2 and a push of the address's 32-byte hash.
+    TX_SCRIPT_ADDRESS,
+};
+
+//! The size of the hash an address of either post-quantum form carries.
+static constexpr size_t POST_QUANTUM_ADDRESS_HASH_SIZE = uint256::size();
+
+/** The hash a two-part address carries: over the network's name, the owner key's identifier and the staker part. */
+class TwoPartAddressHash : public BaseHash<uint256>
+{
+public:
+    TwoPartAddressHash() : BaseHash() {}
+    explicit TwoPartAddressHash(const uint256& in) : BaseHash(in) {}
+
+    //! The hash of the address of an owner key and a staker part on a network.
+    //!
+    //! \param network      The network's name, which keeps an address of one network from being one of another.
+    //! \param owner_key_id The identifier (sigscheme::KeyIdentifier()) of the owner's key.
+    //! \param staker_part  The identifier of the staking key, or zero where the address has no staker.
+    TwoPartAddressHash(const sigscheme::NetworkName& network, const uint256& owner_key_id, const uint256& staker_part);
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(m_hash);
+    }
+};
+
+/** The hash a script address carries: over the network's name and the script's bytes. */
+class ScriptAddressHash : public BaseHash<uint256>
+{
+public:
+    ScriptAddressHash() : BaseHash() {}
+    explicit ScriptAddressHash(const uint256& in) : BaseHash(in) {}
+
+    //! The hash of the address of a script on a network.
+    ScriptAddressHash(const sigscheme::NetworkName& network, const CScript& script);
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(m_hash);
+    }
 };
 
 class CNoDestination {
@@ -77,8 +130,13 @@ public:
  *  * CNoDestination: no destination set
  *  * CKeyID: TX_PUBKEYHASH destination
  *  * CScriptID: TX_SCRIPTHASH destination
+ *  * TwoPartAddressHash: TX_TWO_PART_ADDRESS destination
+ *  * ScriptAddressHash: TX_SCRIPT_ADDRESS destination
+ *
+ * A mandatory sidestake stores the variant with the place of its alternative, so an alternative is
+ * added at the end and none is moved.
  */
-typedef std::variant<CNoDestination, CKeyID, CScriptID> CTxDestination;
+typedef std::variant<CNoDestination, CKeyID, CScriptID, TwoPartAddressHash, ScriptAddressHash> CTxDestination;
 
 const char* GetTxnOutputType(txnouttype t);
 
@@ -859,5 +917,11 @@ public:
 
 /** Check whether a CTxDestination is a CNoDestination. */
 bool IsValidDestination(const CTxDestination& dest);
+
+/** Whether a destination is an address of one of the two post-quantum forms. */
+bool IsPostQuantumDestination(const CTxDestination& dest);
+
+/** Whether an output's type is one of the two post-quantum forms: the output pays to such an address. */
+bool IsPostQuantumOutputType(txnouttype type);
 
 #endif // BITCOIN_SCRIPT_SCRIPT_H

@@ -5,12 +5,15 @@
 #include <validation.h>
 #include <chainparams.h>
 #include <clientversion.h>
+#include <consensus/sigsection.h>
+#include <sigscheme.h>
 #include <policy/policy.h>
 #include <gridcoin/superblock.h>
 #include <gridcoin/contract/contract.h>
 #include <gridcoin/claim.h>
 #include <gridcoin/tx_message.h>
 #include <consensus/consensus.h>
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <vector>
@@ -25,6 +28,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include "test/sigsection_test_helpers.h"
 #include "test/state_guard.h"
 
 
@@ -791,21 +795,31 @@ CBlock BlockOf(const int32_t version, std::vector<CTransaction> vtx)
     return block;
 }
 
-//! CheckBlock with the expensive contextual checks off. Those are not what any
-//! of this is about, and leaving them on would mean forging a proof and a
-//! merkle root to reach the size accounting.
-bool CheckBlockSizeOnly(CBlock& block)
+//! What CheckBlock() says of a block with the expensive contextual checks off: an empty string where it
+//! passes, the reject reason where it gives one, and "refused" where it gives none. Those checks are not
+//! what any of this is about, and leaving them on would mean forging a proof and a merkle root to reach the
+//! size accounting.
+std::string BlockRefusal(CBlock& block)
 {
     CValidationState state;
 
     // CheckBlock is annotated EXCLUSIVE_LOCKS_REQUIRED(cs_main). Taking it here
-    // rather than at each call site keeps the eight BOOST_CHECKs below reading
-    // as the assertions they are.
+    // rather than at each call site keeps the BOOST_CHECKs below reading as the
+    // assertions they are.
     LOCK(cs_main);
 
     // Height below nGrandfather, so the difficulty check does not fire; the
     // rules under test key on the block's version, not on this.
-    return CheckBlock(block, state, 1000, false, false, false);
+    if (CheckBlock(block, state, 1000, false, false, false)) {
+        return "";
+    }
+
+    return state.GetRejectReason().empty() ? "refused" : state.GetRejectReason();
+}
+
+bool CheckBlockSizeOnly(CBlock& block)
+{
+    return BlockRefusal(block).empty();
 }
 } // namespace
 
@@ -858,32 +872,6 @@ BOOST_AUTO_TEST_CASE(a_superblock_over_its_own_bound_is_refused_under_v15_rules)
 
     CBlock block = BlockOf(15, {CoinbaseWithClaim(&oversize), OrdinaryTx(1, nullptr)});
     BOOST_CHECK(!CheckBlockSizeOnly(block));
-}
-
-//!
-//! A block's two measures are its whole: what is measured without the superblock, and the superblock, leave
-//! no byte of the block uncounted and count none twice. So the largest block there can be is the two bounds
-//! together, which is the size a reader with no height at hand takes a block up to.
-//!
-BOOST_AUTO_TEST_CASE(a_blocks_two_measures_are_its_whole_and_their_bounds_are_the_largest_block)
-{
-    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE, 5000000u);
-    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE, MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE);
-
-    const GRC::Superblock superblock = SuperblockOfAtLeast(MAX_BLOCK_SIZE + 1);
-    const CBlock block = BlockOf(15, {CoinbaseWithClaim(&superblock), OrdinaryTx(1, nullptr),
-                                      OrdinaryTx(2, nullptr)});
-
-    const size_t whole = ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
-    const size_t without_superblock = ::GetSerializeSize(block, SER_NETWORK | SER_SKIPSUPERBLOCK, PROTOCOL_VERSION);
-    const size_t superblock_size = ::GetSerializeSize(block.GetSuperblock(), SER_NETWORK, PROTOCOL_VERSION);
-
-    BOOST_REQUIRE_GT(superblock_size, MAX_BLOCK_SIZE);
-    BOOST_CHECK_EQUAL(whole, without_superblock + superblock_size);
-
-    // A block is written to a block data file in as many bytes as it is sent in, and that is the size its
-    // record gives.
-    BOOST_CHECK_EQUAL(::GetSerializeSize(block, SER_DISK, CLIENT_VERSION), whole);
 }
 
 //!
@@ -1045,6 +1033,569 @@ BOOST_AUTO_TEST_CASE(an_empty_block_is_refused_before_vtx_is_read)
     // Must return false rather than crash. Before the guard was hoisted this
     // dereferenced vtx[0] on an empty vector.
     BOOST_CHECK(!CheckBlock(block, state, 1, false, false, false, false));
+}
+
+namespace {
+using sigsection_test::AddSignedEntry;
+using sigsection_test::IdBytes;
+using sigsection_test::OwnerKey;
+using sigsection_test::ScriptAddressScript;
+using sigsection_test::ShowScript;
+using sigsection_test::SignSection;
+using sigsection_test::TwoPartScript;
+using sigsection_test::UnsignedEntry;
+
+//! Connect `tx` at an index of the height given. On the path the pool takes the transaction is judged for
+//! the height after the index's; on the path a block takes, for the index's own. Each previous
+//! transaction's first output is unspent.
+bool ConnectForPool(const std::vector<CTransaction>& previous, const CTransaction& tx, const int index_height,
+                    CValidationState& state, const bool as_block = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    CBlockIndex index;
+    index.nHeight = index_height;
+
+    MapPrevTx inputs;
+
+    for (const CTransaction& prev : previous) {
+        CTxIndex txindex;
+        txindex.vSpent.resize(prev.vout.size());
+        inputs[prev.GetHash()] = {txindex, prev};
+    }
+
+    CTxDB txdb("r");
+    std::map<uint256, CTxIndex> test_pool;
+
+    return ConnectInputs(tx, state, txdb, inputs, test_pool, CDiskTxPos(1, 1, 1), &index, /*fBlock=*/as_block,
+                         /*fMiner=*/false);
+}
+} // namespace
+
+//!
+//! Below the version 16 gate a coin whose script has the shape of a two-part address is what it was:
+//! spendable by anyone before version 15, whose pushes leave a true value on top, and by nobody from
+//! version 15, which holds a spend to one value left on the stack. A signature section changes
+//! neither: below the gate the input connection does not read one, and a transaction that holds one
+//! is refused before it gets here.
+//!
+BOOST_AUTO_TEST_CASE(below_the_v16_gate_a_new_shape_coin_is_judged_by_scripts_as_before)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const OwnerKey owner(0x61);
+
+    CMutableTransaction prev;
+    CMutableTransaction plain;
+    MakeSpend(TwoPartScript(owner), prev, plain);
+
+    // The gate is two blocks after the index, so the transaction is judged one block below it. The
+    // schedule has the algorithm from the gate, which is the height the section is signed for.
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", index_height + 2));
+    BOOST_REQUIRE(!IsV16Enabled(index_height + 1));
+    BOOST_REQUIRE(IsV16Enabled(index_height + 2));
+
+    CMutableTransaction with_section = plain;
+    SignSection(with_section, {CTransaction(prev).vout[0]}, owner, {0}, index_height + 2);
+
+    for (const CMutableTransaction& spender : {plain, with_section}) {
+        {
+            grc_test::V15HeightGuard v15_guard(std::numeric_limits<int>::max());
+            CValidationState state;
+
+            BOOST_CHECK(ConnectForPool({CTransaction(prev)}, CTransaction(spender), index_height, state));
+            BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+        }
+
+        {
+            grc_test::V15HeightGuard v15_guard(0);
+            CValidationState state;
+
+            BOOST_CHECK(!ConnectForPool({CTransaction(prev)}, CTransaction(spender), index_height, state));
+            BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+        }
+    }
+}
+
+//!
+//! From the version 16 gate such a coin is spent by the signature section and by nothing else: an
+//! input with an empty script, the address shown, and the owner's entry, whose signature is verified.
+//!
+BOOST_AUTO_TEST_CASE(from_the_v16_gate_a_new_shape_coin_is_spent_by_its_signature_section)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const int gate = index_height + 1;
+    const OwnerKey owner(0x61);
+    const OwnerKey other(0x62);
+
+    grc_test::V15HeightGuard v15_guard(0);
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+    BOOST_REQUIRE(IsV16Enabled(gate));
+
+    CMutableTransaction prev;
+    CMutableTransaction plain;
+    MakeSpend(TwoPartScript(owner), prev, plain);
+
+    const std::vector<CTransaction> previous = {CTransaction(prev)};
+    const std::vector<CTxOut> coins = {previous[0].vout[0]};
+
+    // With no section: the scripts that judged it below the gate are not asked.
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(plain), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-new-form-input-no-sigsection");
+    }
+
+    // With the owner's entry: accepted, at the cost of one verification.
+    CMutableTransaction good = plain;
+    SignSection(good, coins, owner, {0}, gate);
+
+    {
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(ConnectForPool(previous, CTransaction(good), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 1U);
+    }
+
+    // One bit of the signature changed.
+    {
+        CMutableTransaction bad_signature = good;
+        bad_signature.sig_section->entries[0].signature[1000] ^= 0x01;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(bad_signature), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-signature");
+    }
+
+    // An output changed after signing.
+    {
+        CMutableTransaction other_output = good;
+        other_output.vout[0].nValue -= 1;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(other_output), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-signature");
+    }
+
+    // An entry of a key that is not the owner's, with a signature of that key that verifies: the
+    // section is refused before any signature is verified.
+    {
+        CMutableTransaction by_other = plain;
+        SignSection(by_other, coins, other, {0}, gate);
+        by_other.sig_section->addresses[0] = good.sig_section->addresses[0];
+
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(by_other), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-two-part-input");
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 0U);
+    }
+
+    // A script on the input.
+    {
+        CMutableTransaction with_script = good;
+        with_script.vin[0].scriptSig = CScript() << OP_TRUE;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(with_script), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-new-form-input-script");
+    }
+}
+
+//!
+//! An entry is verified once, however many inputs it signs for, and an input that spends a coin of an
+//! earlier shape in the same transaction is judged by its script as before: its signature is over the
+//! base part and stays good whatever the section holds.
+//!
+BOOST_AUTO_TEST_CASE(from_the_v16_gate_one_entry_serves_its_inputs_beside_an_input_with_a_script)
+{
+    LOCK(cs_main);
+
+    const int index_height = nGrandfather + 1;
+    const int gate = index_height + 1;
+    const OwnerKey owner(0x61);
+    const CKey old_key = FixedKey();
+    const CScript old_script = CScript() << old_key.GetPubKey() << OP_CHECKSIG;
+
+    grc_test::V15HeightGuard v15_guard(0);
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+
+    // Three coins, each the one output of its own transaction: two at the owner's address around one
+    // paid to an elliptic-curve key.
+    std::vector<CTransaction> previous;
+    CMutableTransaction spender;
+    spender.nTime = 1000;
+    spender.vout.resize(1);
+    spender.vout[0].nValue = COIN / 2;
+
+    const std::vector<CScript> scripts = {TwoPartScript(owner), old_script, TwoPartScript(owner)};
+
+    for (size_t i = 0; i < scripts.size(); ++i) {
+        CMutableTransaction prev;
+        prev.nTime = 1000 - static_cast<unsigned int>(i);   // distinct transactions
+        prev.vout.resize(1);
+        prev.vout[0].nValue = 1 * COIN;
+        prev.vout[0].scriptPubKey = scripts[i];
+
+        previous.emplace_back(prev);
+        spender.vin.emplace_back();
+        spender.vin.back().prevout = COutPoint(previous.back().GetHash(), 0);
+    }
+
+    const std::vector<CTxOut> coins = {previous[0].vout[0], previous[1].vout[0], previous[2].vout[0]};
+
+    SignSection(spender, coins, owner, {0, 2}, gate);
+
+    // The elliptic-curve signature is made after the section here, and would be the same before it.
+    const uint256 old_hash = SignatureHash(old_script, CTransaction(spender), 1, SIGHASH_ALL);
+    CMutableTransaction no_section = spender;
+    no_section.nVersion = 3;
+    no_section.sig_section->entries.clear();
+
+    BOOST_CHECK(SignatureHash(old_script, CTransaction(no_section), 1, SIGHASH_ALL) == old_hash);
+
+    std::vector<unsigned char> old_signature;
+    BOOST_REQUIRE(old_key.Sign(old_hash, old_signature));
+    old_signature.push_back(static_cast<unsigned char>(SIGHASH_ALL));
+    spender.vin[1].scriptSig = CScript() << old_signature;
+
+    {
+        CValidationState state;
+        const uint64_t checks_before = g_connectinputs_signature_checks.load();
+
+        BOOST_CHECK(ConnectForPool(previous, CTransaction(spender), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+
+        // One for the entry and one for the input with a script.
+        BOOST_CHECK_EQUAL(g_connectinputs_signature_checks.load() - checks_before, 2U);
+    }
+
+    // The elliptic-curve signature broken: the input's script refuses, as it always did.
+    {
+        CMutableTransaction bad_old = spender;
+        std::vector<unsigned char> broken = old_signature;
+        broken[10] ^= 0x01;
+        bad_old.vin[1].scriptSig = CScript() << broken;
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(bad_old), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
+
+    // The entry signing for one of its two inputs only.
+    {
+        CMutableTransaction one_listed = spender;
+        one_listed.sig_section.reset();
+        SignSection(one_listed, coins, owner, {0}, gate);
+
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(one_listed), index_height, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-two-part-input");
+    }
+}
+
+//!
+//! The script of a script address runs under the block's script flags, as an input's script does, in the
+//! pool and in a block. A script that holds its coin until a lock time is refused while the transaction's
+//! lock time is before it and taken from it. In a block the section is judged at the block's own height,
+//! and an entry whose signature does not verify refuses the block's transaction.
+//!
+BOOST_AUTO_TEST_CASE(from_the_v16_gate_a_script_address_is_spent_under_the_blocks_flags_in_the_pool_and_in_a_block)
+{
+    LOCK(cs_main);
+
+    // A height from which a block's flags hold the lock-time opcode to its meaning (block version 14).
+    const int index_height = std::max(nGrandfather + 1, Params().GetConsensus().BlockV14Height);
+    const int gate = index_height + 1;
+    const OwnerKey owner(0x64);
+
+    grc_test::V15HeightGuard v15_guard(0);
+    const grc_test::ForcedArgGuard v16_guard("blockv16height", strprintf("%d", gate));
+
+    // Below the last checkpoint a block's signatures are not verified. The tip is put at it, so that they are.
+    grc_test::StateGuard state_guard;
+    nBestHeight = Params().Checkpoints().GetHeight();
+
+    BOOST_REQUIRE(GetBlockScriptFlags(gate) & SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY);
+
+    const int64_t lock = 500;
+    const CScript script = CScript() << lock << OP_CHECKLOCKTIMEVERIFY << OP_DROP << IdBytes(owner.id) << OP_CHECKSIG;
+
+    CMutableTransaction prev;
+    CMutableTransaction plain;
+    MakeSpend(ScriptAddressScript(script), prev, plain);
+
+    const std::vector<CTransaction> previous = {CTransaction(prev)};
+    const std::vector<CTxOut> coins = {previous[0].vout[0]};
+
+    // The spend with the lock time given. Where it is refused before any signature is verified, the entry
+    // holds bytes that are no signature.
+    const auto spend_at = [&](const uint32_t lock_time, const bool sign) {
+        CMutableTransaction tx = plain;
+        tx.nVersion = 3;
+        tx.nLockTime = lock_time;
+        tx.vin[0].nSequence = 0;
+        tx.sig_section.emplace();
+        tx.sig_section->addresses.push_back(ShowScript(script));
+
+        if (sign) {
+            AddSignedEntry(tx, coins, owner, {0}, gate);
+        } else {
+            tx.sig_section->entries.push_back(UnsignedEntry(owner, {0}));
+        }
+
+        return tx;
+    };
+
+    const CMutableTransaction early = spend_at(lock - 1, false);
+    const CMutableTransaction in_time = spend_at(lock, true);
+
+    CMutableTransaction bad_signature = in_time;
+    bad_signature.sig_section->entries[0].signature[100] ^= 0x01;
+
+    // The pool judges for the height after the index's, the gate; a block of the gate's height for its own.
+    for (const bool as_block : {false, true}) {
+        const int height = as_block ? gate : index_height;
+
+        {
+            CValidationState state;
+
+            BOOST_CHECK_MESSAGE(!ConnectForPool(previous, CTransaction(early), height, state, as_block), as_block);
+            BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-script-input");
+        }
+
+        {
+            CValidationState state;
+
+            BOOST_CHECK_MESSAGE(ConnectForPool(previous, CTransaction(in_time), height, state, as_block), as_block);
+            BOOST_CHECK_EQUAL(state.GetDoS(), 0);
+        }
+
+        {
+            CValidationState state;
+
+            BOOST_CHECK_MESSAGE(!ConnectForPool(previous, CTransaction(bad_signature), height, state, as_block), as_block);
+            BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+            BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-signature");
+        }
+    }
+
+    // A block one below the gate is judged by the rules below it: the section is not read, and the coin's
+    // script is one that version 15 lets nobody spend.
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!ConnectForPool(previous, CTransaction(in_time), gate - 1, state, /*as_block=*/true));
+        BOOST_CHECK(state.GetRejectReason().find("sigsection") == std::string::npos);
+    }
+}
+
+namespace {
+//! A version 3 transaction whose signature section, with the two bytes of its marker, is exactly
+//! \p section_size bytes: one script address shown with a script that fills it. The block and
+//! transaction checks measure a section and do not judge it.
+CTransaction TxWithSectionOf(const uint32_t nonce, const size_t section_size)
+{
+    // The marker's two bytes, the count of addresses, the kind, the script's length in five bytes, the
+    // count of arguments and the count of entries.
+    const size_t overhead = 2 + 1 + 1 + 5 + 1 + 1;
+
+    BOOST_REQUIRE_GE(section_size, overhead + 65536);
+
+    const std::vector<unsigned char> filler(section_size - overhead, 0x61);
+
+    TxShownScriptAddress shown;
+    shown.script = CScript(filler.begin(), filler.end());
+
+    CMutableTransaction tx(OrdinaryTx(nonce, nullptr));
+    tx.nVersion = 3;
+    tx.sig_section.emplace();
+    tx.sig_section->addresses.emplace_back(shown);
+
+    BOOST_REQUIRE_EQUAL(::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION)
+                            - ::GetSerializeSize(tx, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION),
+                        section_size);
+
+    return CTransaction(tx);
+}
+} // namespace
+
+//!
+//! From version 16 a block has two measures beside its superblock's. Its body, the block without its
+//! transactions' signature sections, is held to MAX_BLOCK_SIZE as a whole block always was. The
+//! sections together, each with the two bytes of its marker, are held to MAX_BLOCK_SIGSECTION_SIZE.
+//! Neither takes room from the other.
+//!
+BOOST_AUTO_TEST_CASE(a_blocks_sections_are_measured_apart_from_its_body_under_v16_rules)
+{
+    // One transaction's section at the bound, and two that reach it together.
+    CBlock one = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE)});
+    CBlock two = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE / 2),
+                              TxWithSectionOf(2, MAX_BLOCK_SIGSECTION_SIZE / 2)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(one), "");
+    BOOST_CHECK_EQUAL(BlockRefusal(two), "");
+    BOOST_CHECK_GT(::GetSerializeSize(one, SER_NETWORK, PROTOCOL_VERSION), 8 * MAX_BLOCK_SIZE);
+    BOOST_CHECK_LT(::GetSerializeSize(one, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION), 1000U);
+
+    // One byte over, in one section and in two.
+    CBlock one_over = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE + 1)});
+    CBlock two_over = BlockOf(16, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE / 2),
+                                   TxWithSectionOf(2, MAX_BLOCK_SIGSECTION_SIZE / 2 + 1)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(one_over), "bad-blk-sigsection-size");
+    BOOST_CHECK_EQUAL(BlockRefusal(two_over), "bad-blk-sigsection-size");
+
+    // A superblock of more than a megabyte beside sections at their bound: the superblock has a measure
+    // of its own and is no part of the sections'.
+    {
+        const GRC::Superblock superblock = SuperblockOfAtLeast(MAX_BLOCK_SIZE + 1);
+        CBlock with_superblock = BlockOf(16, {CoinbaseWithClaim(&superblock),
+                                              TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE)});
+
+        BOOST_CHECK_EQUAL(BlockRefusal(with_superblock), "");
+    }
+
+    // The body at its bound beside sections at theirs: a transaction's output script fills the body.
+    const auto body_size = [](const CBlock& block) {
+        return ::GetSerializeSize(block, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
+    };
+
+    const auto block_with_body_of = [&](const size_t target) {
+        CMutableTransaction filler(OrdinaryTx(7, nullptr));
+        size_t script_size = target;
+        CBlock block;
+
+        // The script's length is written in more bytes as it grows, so the size is approached.
+        for (int round = 0; round < 8; ++round) {
+            const std::vector<unsigned char> script_bytes(script_size, 0x61);
+
+            filler.vout[0].scriptPubKey = CScript(script_bytes.begin(), script_bytes.end());
+            block = BlockOf(16, {CoinbaseWithClaim(nullptr), CTransaction(filler),
+                                 TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE)});
+
+            const size_t size = body_size(block);
+
+            if (size == target) {
+                break;
+            }
+
+            script_size = script_size + target - size;
+        }
+
+        BOOST_REQUIRE_EQUAL(body_size(block), target);
+
+        return block;
+    };
+
+    CBlock full = block_with_body_of(MAX_BLOCK_SIZE);
+    CBlock body_over = block_with_body_of(MAX_BLOCK_SIZE + 1);
+
+    BOOST_CHECK_EQUAL(BlockRefusal(full), "");
+    BOOST_CHECK_EQUAL(::GetSerializeSize(full, SER_NETWORK, PROTOCOL_VERSION), MAX_BLOCK_SIZE + MAX_BLOCK_SIGSECTION_SIZE);
+    BOOST_CHECK_EQUAL(BlockRefusal(body_over), "refused");
+
+    // One version earlier no transaction may hold a section, whatever its size.
+    CBlock v15 = BlockOf(15, {CoinbaseWithClaim(nullptr), TxWithSectionOf(1, 100000)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(v15), "bad-txns-sigsection-early");
+
+    // From version 16 the coinbase holds none: it spends no coin, so nothing would judge a section it held.
+    CMutableTransaction coinbase(CoinbaseWithClaim(nullptr));
+    coinbase.nVersion = 3;
+    coinbase.sig_section.emplace();
+
+    CBlock coinbase_with_section = BlockOf(16, {CTransaction(coinbase), OrdinaryTx(1, nullptr)});
+
+    BOOST_CHECK_EQUAL(BlockRefusal(coinbase_with_section), "bad-cb-sigsection");
+}
+
+//!
+//! A block's three measures are its whole: the body, the superblock and the signature sections leave no
+//! byte uncounted and count none twice. So the largest block there can be is the three bounds together,
+//! which is the size a reader with no height at hand takes a block up to.
+//!
+BOOST_AUTO_TEST_CASE(a_blocks_three_measures_are_its_whole_and_their_bounds_are_the_largest_block)
+{
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE, 13000000u);
+    BOOST_CHECK_EQUAL(MAX_BLOCK_SERIALIZED_SIZE,
+                      MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE + MAX_BLOCK_SIGSECTION_SIZE);
+
+    const GRC::Superblock superblock = SuperblockOfAtLeast(MAX_BLOCK_SIZE + 1);
+    const CBlock block = BlockOf(16, {CoinbaseWithClaim(&superblock), TxWithSectionOf(1, 300000),
+                                      OrdinaryTx(2, nullptr), TxWithSectionOf(3, 70000)});
+
+    const size_t whole = ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
+    const size_t body = ::GetSerializeSize(block, SER_NETWORK | SER_SKIPSUPERBLOCK | SER_SKIPSIGSECTION,
+                                           PROTOCOL_VERSION);
+    const size_t superblock_size = ::GetSerializeSize(block.GetSuperblock(), SER_NETWORK, PROTOCOL_VERSION);
+
+    BOOST_REQUIRE_GT(superblock_size, MAX_BLOCK_SIZE);
+    BOOST_CHECK_EQUAL(whole, body + superblock_size + 300000 + 70000);
+
+    // A block is written to a block data file in as many bytes as it is sent in, and that is the size its
+    // record gives.
+    BOOST_CHECK_EQUAL(::GetSerializeSize(block, SER_DISK, CLIENT_VERSION), whole);
+}
+
+//!
+//! One transaction's section is held to the same bound by the check every transaction passes, and its
+//! base part to the bound a whole transaction always had.
+//!
+BOOST_AUTO_TEST_CASE(a_transactions_section_is_measured_apart_from_its_base_part)
+{
+    {
+        CValidationState state;
+
+        BOOST_CHECK(CheckTransaction(TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE), state));
+    }
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(TxWithSectionOf(1, MAX_BLOCK_SIGSECTION_SIZE + 1), state));
+        BOOST_CHECK_EQUAL(state.GetDoS(), 100);
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-sigsection-size");
+    }
+
+    // A base part over its bound, with a small section and with none.
+    const std::vector<unsigned char> large_script(MAX_BLOCK_SIZE, 0x61);
+
+    CMutableTransaction large(OrdinaryTx(1, nullptr));
+    large.vout[0].scriptPubKey = CScript(large_script.begin(), large_script.end());
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(CTransaction(large), state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
+
+    large.nVersion = 3;
+    large.sig_section.emplace();
+
+    {
+        CValidationState state;
+
+        BOOST_CHECK(!CheckTransaction(CTransaction(large), state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

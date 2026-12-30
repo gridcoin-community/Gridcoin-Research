@@ -37,6 +37,10 @@ unsigned int GetLegacySigOpCount(const CTransaction& tx)
     {
         nSigOps += txout.scriptPubKey.GetSigOpCount(false);
     }
+    if (tx.sig_section.has_value())
+    {
+        nSigOps += tx.sig_section->entries.size();
+    }
     return nSigOps;
 }
 

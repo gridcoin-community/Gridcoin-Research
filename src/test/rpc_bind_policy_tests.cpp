@@ -6,7 +6,7 @@
 #include <rpc/client.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
-#include <alert.h>
+#include <warnings.h>
 #include <test/state_guard.h>
 #include <util.h>
 #include <util/sock.h>

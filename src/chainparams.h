@@ -10,9 +10,12 @@
 #include "chainparamsbase.h"
 #include "consensus/params.h"
 #include "protocol.h"
+#include "sigscheme.h"
+#include "util/check.h"
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -68,7 +71,6 @@ public:
 
     const Consensus::Params& GetConsensus() const { return consensus; }
     const CMessageHeader::MessageStartChars& MessageStart() const { return pchMessageStart; }
-    const std::vector<unsigned char>& AlertKey() const { return vAlertPubKey; }
     const std::vector<unsigned char>& MasterKey(int height) const {
         for (auto it = masterkeys.rbegin(); it != masterkeys.rend(); ++it) {
             if (it->first <= height) return it->second;
@@ -88,22 +90,36 @@ public:
     /** Return the network string */
     std::string NetworkIDString() const { return strNetworkID; }
     const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
+    //! The prefix of this chain's Bech32m address strings (the addresses of the two post-quantum forms).
+    const std::string& Bech32HRP() const { return bech32_hrp; }
     const CCheckpointData& Checkpoints() const { return checkpointData; }
+    //! EXPERIMENTAL. The signature schemes of this chain and the heights their
+    //! rules take effect at, as the chain's own parameters give them: the
+    //! elliptic-curve scheme from the first block, and the post-quantum schemes
+    //! from BlockV16Height. It does not follow the -blockv16height override.
+    //! What signs or judges asks the free function SignatureSchemes() below,
+    //! which does. The reference is good while this chain is the selected one.
+    const sigscheme::Dispatcher& OwnSignatureSchemes() const { return *Assert(m_signature_schemes); }
 protected:
-    CChainParams() {}
+    CChainParams() = default;
+
+    //! Build this chain's schedule from its message start and BlockV16Height.
+    //! Each chain's constructor calls it once both are set.
+    void SetSignatureSchemes();
 
     Consensus::Params consensus;
     CMessageHeader::MessageStartChars pchMessageStart;
     int nDefaultPort;
     uint64_t m_assumed_blockchain_size;
     std::vector<unsigned char> base58Prefixes[MAX_BASE58_TYPES];
+    std::string bech32_hrp;
     std::string strNetworkID;
     // CBlock genesis;
     bool m_is_test_chain;
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
-    std::vector<unsigned char> vAlertPubKey;
     MapMasterKeys masterkeys;
+    std::optional<sigscheme::Dispatcher> m_signature_schemes;
 };
 
 /**
@@ -150,8 +166,9 @@ inline bool OnMainnet()
 
 //! The hidden consensus-override arguments that ConsensusOverridesAllowed()
 //! governs. Each is read through GetConsensusOverride().
-inline constexpr std::array<const char*, 7> CONSENSUS_OVERRIDE_ARGS {
+inline constexpr std::array<const char*, 8> CONSENSUS_OVERRIDE_ARGS {
     "-blockv15height",
+    "-blockv16height",
     "-messagecontractdisableheight",
     "-pendingpoolretention",
     "-pollmultiaddressheight",
@@ -306,6 +323,30 @@ inline bool IsV15Enabled(int nHeight)
 {
     return nHeight >= GetBlockV15Height();
 }
+
+//!
+//! \brief The height of the v16 gate in effect: the hidden -blockv16height
+//! argument where consensus overrides are allowed and it is set, otherwise the
+//! chain's BlockV16Height (std::numeric_limits<int>::max() until a release
+//! sets it). Out of line for the same reason as GetBlockV15Height().
+//!
+int GetBlockV16Height();
+
+inline bool IsV16Enabled(int nHeight)
+{
+    return nHeight >= GetBlockV16Height();
+}
+
+//!
+//! \brief The signature schemes in force on the selected chain. This is the
+//! chain's own schedule (CChainParams::OwnSignatureSchemes()), unless the hidden
+//! -blockv16height argument is honoured and set: the post-quantum schemes then
+//! begin at that height, as IsV16Enabled() says. The node signs through it
+//! (sigscheme_node.h). A schedule made for an override stays valid for the life
+//! of the program. The chain's own is good while that chain is the selected
+//! one, which outside the unit tests is from startup on.
+//!
+const sigscheme::Dispatcher& SignatureSchemes();
 
 //!
 //! \brief GetMessageContractDisableHeight. The block height at which transaction MESSAGE

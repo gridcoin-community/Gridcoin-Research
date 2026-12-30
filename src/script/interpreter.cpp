@@ -291,7 +291,7 @@ static bool CheckSequenceVerify(const CScriptNum& nSequence, const CTransaction&
     return true;
 }
 
-bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn)
+bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker* id_checker)
 {
     CScript::const_iterator pc = script.begin();
     CScript::const_iterator pend = script.end();
@@ -934,6 +934,32 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                 case OP_CHECKSIG:
                 case OP_CHECKSIGVERIFY:
                 {
+                    if (id_checker != nullptr)
+                    {
+                        // (key identifier -- bool)
+                        if (stack.size() < 1)
+                            return false;
+
+                        const valtype& vchKeyId = stacktop(-1);
+
+                        if (vchKeyId.size() != uint256::size())
+                            return false;
+
+                        const bool fSuccess = id_checker->EntryListsInput(uint256(vchKeyId));
+
+                        popstack(stack);
+                        stack.push_back(fSuccess ? vchTrue : vchFalse);
+                        if (opcode == OP_CHECKSIGVERIFY)
+                        {
+                            if (fSuccess)
+                                popstack(stack);
+                            else
+                                return false;
+                        }
+
+                        break;
+                    }
+
                     // (sig pubkey -- bool)
                     if (stack.size() < 2)
                         return false;
@@ -989,6 +1015,47 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     int nSigsCount = CScriptNum(stacktop(-i), false).getint();
                     if (nSigsCount < 0 || nSigsCount > nKeysCount)
                         return false;
+
+                    if (id_checker != nullptr)
+                    {
+                        // (num_required [key identifier ...] num_of_identifiers -- bool)
+                        //
+                        // True when the number of identifiers that have an entry listing this
+                        // input is exactly the number required, so a spend by a given set of
+                        // signers has one form: an entry more than required makes it false.
+                        int nEntries = 0;
+
+                        for (int k = 0; k < nKeysCount; k++)
+                        {
+                            const valtype& vchKeyId = stacktop(-ikey-k);
+
+                            if (vchKeyId.size() != uint256::size())
+                                return false;
+
+                            if (id_checker->EntryListsInput(uint256(vchKeyId)))
+                                nEntries++;
+                        }
+
+                        const bool fSuccess = nEntries == nSigsCount;
+
+                        // The count of identifiers, the identifiers and the number required.
+                        // No further item is taken.
+                        while (i-- > 0)
+                            popstack(stack);
+
+                        stack.push_back(fSuccess ? vchTrue : vchFalse);
+
+                        if (opcode == OP_CHECKMULTISIGVERIFY)
+                        {
+                            if (fSuccess)
+                                popstack(stack);
+                            else
+                                return false;
+                        }
+
+                        break;
+                    }
+
                     int isig = ++i;
                     i += nSigsCount;
                     if ((int)stack.size() < i)
@@ -1067,7 +1134,7 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
             }
 
             // Size limits
-            if (stack.size() + altstack.size() > 1000)
+            if (stack.size() + altstack.size() > MAX_STACK_SIZE)
                 return false;
         }
     }
@@ -1095,7 +1162,9 @@ uint256 SignatureHash(CScript scriptCode, const CTransaction& txTo, unsigned int
         LogPrintf("ERROR: SignatureHash() : nIn=%d out of range", nIn);
         return one;
     }
-    CMutableTransaction txTmp(txTo);
+    // A signature in an input's script is over the transaction's base part. It does not cover a
+    // signature section, whose entries are made after it or beside it.
+    CMutableTransaction txTmp = CMutableTransaction::BasePartOf(txTo);
 
     // In case concatenating two scripts ends up with two codeseparators,
     // or an extra one at the end, this prevents all those possible incompatibilities.
@@ -1174,10 +1243,14 @@ int64_t ResolveMaxSigCacheSize()
 class CSignatureCache
 {
 private:
+    CCriticalSection cs_sigcache;
      // sigdata_type is (signature hash, signature, public key):
     typedef std::tuple<uint256, std::vector<unsigned char>, std::vector<unsigned char> > sigdata_type;
-    std::set< sigdata_type> setValid;
-    CCriticalSection cs_sigcache;
+    std::set< sigdata_type> setValid GUARDED_BY(cs_sigcache);
+    //! Verdicts remembered under one hash each (IsRememberedVerified(), RememberVerified()). They are kept
+    //! apart from the signatures of scripts, so that neither kind can answer for the other, and the two
+    //! kinds together are held to m_max_size.
+    std::set<uint256> m_valid_keys GUARDED_BY(cs_sigcache);
 
     //! Resolved once, at construction, rather than on every insertion.
     //!
@@ -1231,30 +1304,90 @@ public:
         // insert took it one over, and the next call brought it back. One entry
         // over a ceiling expressed as a memory budget is a small lie, but it is
         // a lie the tests and the -maxsigcachesize help text both repeat.
-        while (static_cast<int64_t>(setValid.size()) > m_max_size)
+        while (static_cast<int64_t>(setValid.size() + m_valid_keys.size()) > m_max_size)
         {
-            // Evict a random entry. Random because that helps
-            // foil would-be DoS attackers who might try to pre-generate
-            // and reuse a set of valid signatures just-slightly-greater
-            // than our cache size.
-            std::vector<unsigned char> unused;
-            std::set<sigdata_type>::iterator it =
-                setValid.lower_bound(sigdata_type(randomHash, unused, unused));
-            if (it == setValid.end())
-                it = setValid.begin();
-
-            // erase(it), not erase(*it): the latter copies the tuple -- and so
-            // heap-allocates both of its vectors -- purely to look up the entry
-            // the iterator already names, while holding the lock.
-            setValid.erase(it);
+            EvictOne(randomHash);
         }
     }
+
+    bool HasName(const uint256& key)
+    {
+        LOCK(cs_sigcache);
+
+        return m_valid_keys.count(key) > 0;
+    }
+
+    void AddName(const uint256& key)
+    {
+        if (m_max_size == 0) return;
+
+        // Drawn before the lock is taken, as in Set().
+        const uint256 randomHash = GetRandHash();
+
+        LOCK(cs_sigcache);
+
+        m_valid_keys.insert(key);
+
+        while (static_cast<int64_t>(setValid.size() + m_valid_keys.size()) > m_max_size)
+        {
+            EvictOne(randomHash);
+        }
+    }
+
+private:
+    //! Let one remembered verdict go, from whichever kind holds more, so that neither kind crowds the other
+    //! out. With no verdict of the second kind held this is the eviction the cache always had.
+    void EvictOne(const uint256& randomHash) EXCLUSIVE_LOCKS_REQUIRED(cs_sigcache)
+    {
+        if (m_valid_keys.size() > setValid.size())
+        {
+            std::set<uint256>::iterator it = m_valid_keys.lower_bound(randomHash);
+            if (it == m_valid_keys.end())
+                it = m_valid_keys.begin();
+
+            m_valid_keys.erase(it);
+            return;
+        }
+
+        // Evict a random entry. Random because that helps
+        // foil would-be DoS attackers who might try to pre-generate
+        // and reuse a set of valid signatures just-slightly-greater
+        // than our cache size.
+        std::vector<unsigned char> unused;
+        std::set<sigdata_type>::iterator it =
+            setValid.lower_bound(sigdata_type(randomHash, unused, unused));
+        if (it == setValid.end())
+            it = setValid.begin();
+
+        // erase(it), not erase(*it): the latter copies the tuple -- and so
+        // heap-allocates both of its vectors -- purely to look up the entry
+        // the iterator already names, while holding the lock.
+        setValid.erase(it);
+    }
 };
+
+//! The one cache of the process. It is made at its first use, which is after the settings are read.
+static CSignatureCache& SignatureCache()
+{
+    static CSignatureCache signatureCache;
+
+    return signatureCache;
+}
+
+bool IsRememberedVerified(const uint256& key)
+{
+    return SignatureCache().HasName(key);
+}
+
+void RememberVerified(const uint256& key)
+{
+    SignatureCache().AddName(key);
+}
 
 bool CheckSig(vector<unsigned char> vchSig, vector<unsigned char> vchPubKey, CScript scriptCode,
               const CTransaction& txTo, unsigned int nIn)
 {
-    static CSignatureCache signatureCache;
+    CSignatureCache& signatureCache = SignatureCache();
 
     // Hash type is one byte tacked on to the end of the signature
     if (vchSig.empty())
@@ -1336,6 +1469,16 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigne
     }
 
     return true;
+}
+
+bool VerifyScriptAddressScript(const CScript& script, const std::vector<std::vector<unsigned char>>& arguments, unsigned int flags, const CTransaction& txTo, unsigned int nIn, KeyIdentifierChecker& id_checker)
+{
+    vector<vector<unsigned char> > stack = arguments;
+
+    if (!EvalScript(stack, script, flags, txTo, nIn, &id_checker))
+        return false;
+
+    return stack.size() == 1 && CastToBool(stack.back());
 }
 
 bool VerifySignature(const CTransaction& txFrom, const CTransaction& txTo, unsigned int flags, unsigned int nIn, int nHashType)

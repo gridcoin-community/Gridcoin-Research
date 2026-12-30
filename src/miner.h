@@ -11,6 +11,7 @@
 #include "gridcoin/sidestake.h"
 
 
+class ArgsManager;
 class CWallet;
 class CWalletTx;
 struct CMutableTransaction;
@@ -32,6 +33,14 @@ extern CAmount nMinerMinTxFee;
 //! Defined in miner.cpp (moved from main.{h,cpp}, issue #3125 C9).
 extern CScript COINBASE_FLAGS;
 
+//! The default of -blockmaxsigsectionsize: the bytes of signature sections taken into a block this node stakes.
+static const unsigned int DEFAULT_BLOCK_MAX_SIGSECTION_SIZE = 2000000;
+
+//! \brief The most bytes of signature sections taken into a block this node stakes: -blockmaxsigsectionsize,
+//! held to what a block may carry (MAX_BLOCK_SIGSECTION_SIZE). A block's signature sections are measured apart
+//! from its body, which -blockmaxsize bounds.
+unsigned int BlockMaxSigSectionSize(const ArgsManager& args);
+
 //! \brief Select the block header version the miner must stamp for a block at
 //! the given height. Mirrors Bitcoin Core's ComputeBlockVersion: a pure,
 //! side-effect-free function of \p height and the active chain parameters, so
@@ -40,12 +49,13 @@ extern CScript COINBASE_FLAGS;
 //!
 //! \param height The height of the block being produced, i.e.
 //!               pindexPrev->nHeight + 1.
-//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), and
-//!         CBlock::CURRENT_VERSION at or above V15. The V15 rung must return
-//!         CURRENT_VERSION (not a literal 15) so that a future CURRENT_VERSION
-//!         bump keeps the miner default aligned with the AcceptBlock lower
-//!         bound (issue #3121 / #2955: the miner emitting a stale version its
-//!         own validator rejects self-halts the chain at the gate).
+//! \return 12 below V13, 13 in [V13, V14), 14 in [V14, V15), 15 in
+//!         [V15, V16), and CBlock::CURRENT_VERSION at or above V16. The last
+//!         rung must return CURRENT_VERSION (not a literal 16) so that a
+//!         future CURRENT_VERSION bump keeps the miner default aligned with
+//!         the AcceptBlock lower bound (issue #3121 / #2955: the miner
+//!         emitting a stale version its own validator rejects self-halts the
+//!         chain at the gate).
 int32_t ComputeBlockVersion(int height);
 
 // Regtest-only staking-height ceiling. When > 0, ThreadStakeMiner pauses
@@ -93,6 +103,7 @@ bool GetStakeSplitStatusAndParams(int64_t& nMinStakeSplitValue, double& dEfficie
 //! \param pwallet Supplies beacon private keys for signing.
 //! \param claim   An initialized claim to sign for a block.
 //! \param block   Block that contains the claim.
+//! \param height  Height of that block.
 //! \param dry_run If true, only check that the node can sign.
 //!
 //! \return \c true if the miner holds active beacon keys used to successfully
@@ -102,7 +113,8 @@ bool TrySignClaim(
     CWallet* pwallet,
     GRC::Claim& claim,
     const CBlock& block,
-    const bool dry_run = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    const int height,
+    const bool dry_run) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtxCoinstake,
                       CBlock &blocknew,

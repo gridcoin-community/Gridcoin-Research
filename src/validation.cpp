@@ -5,6 +5,7 @@
 
 #include "checkpoints.h"
 #include "consensus/merkle.h"
+#include "consensus/sigsection.h"
 #include "consensus/tx_verify.h"
 #include "dbwrapper.h"
 #include "validationinterface.h"
@@ -16,6 +17,7 @@
 #include "gridcoin/mrc.h"
 #include "gridcoin/quorum.h"
 #include "gridcoin/researcher.h"
+#include "gridcoin/sidestake.h"
 #include "gridcoin/staking/chain_trust.h"
 #include "gridcoin/staking/reward.h"
 #include "gridcoin/voting/payloads.h"
@@ -200,10 +202,21 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_
     // spelled out in CheckBlock(): the height available there is the tip's next
     // height, not necessarily this block's. Defaults to false, so the callers
     // with no block context are unaffected -- only CheckBlock() passes it.
+    //
+    // A signature section is measured apart from the rest: the transaction's base part is held to the
+    // bound a whole transaction always was, and the section to its own. A transaction with no section
+    // is its base part, so nothing changes for it.
     const int serialize_type = v15_rules ? (SER_NETWORK | SER_SKIPSUPERBLOCK) : 0;
+    const size_t base_size = GetSerializeSize(tx, serialize_type | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
 
-    if (GetSerializeSize(tx, serialize_type, PROTOCOL_VERSION) > MAX_BLOCK_SIZE)
+    if (base_size > MAX_BLOCK_SIZE)
         return state.DoS(100, error("CheckTransaction() : size limits failed"));
+
+    if (GetSigSectionSize(tx) > MAX_BLOCK_SIGSECTION_SIZE)
+    {
+        return state.DoS(100, error("CheckTransaction() : signature section size limit failed"),
+                         "bad-txns-sigsection-size");
+    }
 
     // Check for negative or overflow output values (see CVE-2010-5139)
     CAmount nValueOut = 0;
@@ -239,6 +252,38 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_
         for (auto const& txin : tx.vin)
             if (txin.prevout.IsNull())
                 return state.DoS(10, error("CheckTransaction() : prevout is null"));
+    }
+
+    return true;
+}
+
+bool CheckTransactionForm(const CTransaction& tx, CValidationState& state, const bool v16_rules)
+{
+    if (!v16_rules) {
+        // The score is the one a release that does not know the marker gives the same bytes where it reads
+        // them: without the marker they are a transaction with no inputs.
+        if (tx.sig_section.has_value()) {
+            return state.DoS(10, error("%s: a signature section below block version 16", __func__),
+                             "bad-txns-sigsection-early");
+        }
+
+        return true;
+    }
+
+    if (tx.nVersion < 1 || tx.nVersion > TX_SIGSECTION_VERSION) {
+        return state.DoS(100, error("%s: transaction version %d", __func__, tx.nVersion), "bad-txns-version");
+    }
+
+    // A coinbase spends no coin, so nothing would ever judge a section it held: it holds none.
+    if (tx.IsCoinBase() && tx.sig_section.has_value()) {
+        return state.DoS(100, error("%s: a coinbase with a signature section", __func__), "bad-cb-sigsection");
+    }
+
+    // A section in a transaction of another version cannot be read or written, so what is left to
+    // refuse is a version 3 transaction written without one.
+    if ((tx.nVersion == TX_SIGSECTION_VERSION) != tx.sig_section.has_value()) {
+        return state.DoS(100, error("%s: a version 3 transaction with no signature section", __func__),
+                         "bad-txns-sigsection-missing");
     }
 
     return true;
@@ -630,6 +675,55 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
             return RejectSpentInput(tx, txindex.vSpent[prevout.n], fBlock);
         }
 
+        // Signature verification is skipped when connecting blocks (fBlock=true) before the last
+        // blockchain checkpoint: block merkle hashes are still computed and checked, and any change
+        // will be caught at the next checkpoint.
+        const bool verify_signatures = !(fBlock && (nBestHeight < Params().Checkpoints().GetHeight()));
+
+        // From block version 16 a coin at an address of one of the two post-quantum forms is spent by
+        // an input with an empty script, and what satisfies it is the transaction's signature
+        // section. The section is judged here against the coins the transaction spends, after the
+        // inexpensive checks above. Below the gate a coin of such a shape is what it always was, and
+        // its spend is judged by the scripts below like any other.
+        sigsection::InputsResult section_result;
+        const bool v16_rules = IsV16Enabled(script_flag_height);
+
+        if (v16_rules)
+        {
+            std::vector<CTxOut> coins;
+            coins.reserve(tx.vin.size());
+
+            for (const CTxIn& txin : tx.vin)
+            {
+                coins.push_back(inputs[txin.prevout.hash].second.vout[txin.prevout.n]);
+            }
+
+            std::string reason;
+
+            if (!sigsection::CheckInputs(tx, coins, script_flag_height, consensus_flags, SignatureSchemes(),
+                                         section_result, reason))
+            {
+                return state.DoS(100, error("ConnectInputs() : %s signature section refused: %s",
+                                            tx.GetHash().ToString().substr(0,10), reason), reason);
+            }
+
+            // One verification for each entry, however many inputs the entry signs for.
+            if (verify_signatures)
+            {
+                for (const sigsection::EntryCheck& check : section_result.to_verify)
+                {
+                    g_connectinputs_signature_checks.fetch_add(1, std::memory_order_relaxed);
+
+                    if (!sigsection::VerifyEntry(check, script_flag_height, SignatureSchemes()))
+                    {
+                        return state.DoS(100, error("ConnectInputs() : %s signature entry does not verify",
+                                                    tx.GetHash().ToString().substr(0,10)),
+                                         "bad-txns-sigsection-signature");
+                    }
+                }
+            }
+        }
+
         for (unsigned int i = 0; i < tx.vin.size(); i++)
         {
             COutPoint prevout = tx.vin[i].prevout;
@@ -667,8 +761,11 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
             // Skip ECDSA signature verification when connecting blocks (fBlock=true)
             // before the last blockchain checkpoint. This is safe because block merkle hashes are
             // still computed and checked, and any change will be caught at the next checkpoint.
+            //
+            // An input that the signature section satisfied has no script to run here.
+            const bool satisfied_by_section = v16_rules && section_result.new_form[i];
 
-            if (!(fBlock && (nBestHeight < Params().Checkpoints().GetHeight())))
+            if (verify_signatures && !satisfied_by_section)
             {
                 // Counted so the ordering above can be asserted rather than
                 // just asserted about. The whole point of the conflict pre-scan
@@ -1492,10 +1589,10 @@ bool AddToBlockIndex(CBlock& block, unsigned int nFile, unsigned int nBlockPos, 
     return true;
 }
 
-// The two bounds CheckBlock() holds a block to from version 15, together, are the largest block a reader with no
-// height at hand has to take.
-static_assert(MAX_BLOCK_SERIALIZED_SIZE == MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE,
-              "MAX_BLOCK_SERIALIZED_SIZE is the bound on a block without its superblock and the superblock's together");
+// The three bounds CheckBlock() holds a block to, together, are the largest block a reader with no height at
+// hand has to take.
+static_assert(MAX_BLOCK_SERIALIZED_SIZE == MAX_BLOCK_SIZE + GRC::Superblock::MAX_SIZE + MAX_BLOCK_SIGSECTION_SIZE,
+              "MAX_BLOCK_SERIALIZED_SIZE is the body's, the superblock's and the signature sections' bounds together");
 
 bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool fCheckPOW, bool fCheckMerkleRoot, bool fCheckSig, bool fLoadingIndex)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main)
@@ -1600,6 +1697,10 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
 
     const bool v15_rules = block.nVersion >= 15;
 
+    // As for v15_rules: the block's own version says which rules it is under. AcceptBlock() holds the
+    // version to the height.
+    const bool v16_rules = block.nVersion >= 16;
+
     // A claim rides in the coinbase, and only there.
     //
     // The accounting below takes that as given. It measures the block with
@@ -1633,11 +1734,21 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
         ? (SER_NETWORK | SER_SKIPSUPERBLOCK)
         : 0;
 
+    // The body is the block without its transactions' signature sections, which have a bound of their
+    // own. A block that holds no section is its body, so this is the measure it always had.
+    const size_t body_size = ::GetSerializeSize(block, block_size_type | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
+
     if (block.vtx.size() > MAX_BLOCK_SIZE
-        || ::GetSerializeSize(block, block_size_type, PROTOCOL_VERSION) > MAX_BLOCK_SIZE
+        || body_size > MAX_BLOCK_SIZE
         || ::GetSerializeSize(block.GetSuperblock(), SER_NETWORK, PROTOCOL_VERSION) > GRC::Superblock::MAX_SIZE)
     {
         return state.DoS(100, error("%s: size limits failed", __func__));
+    }
+
+    // The sections of all the block's transactions together, each with the two bytes of its marker.
+    if (::GetSerializeSize(block, block_size_type, PROTOCOL_VERSION) - body_size > MAX_BLOCK_SIGSECTION_SIZE)
+    {
+        return state.DoS(100, error("%s: signature sections size limit failed", __func__), "bad-blk-sigsection-size");
     }
 
     // Check proof of work matches claimed amount
@@ -1690,6 +1801,9 @@ bool CheckBlock(const CBlock& block, CValidationState& state, int height1, bool 
     {
         if (!CheckTransaction(tx, state, v15_rules))
             return error("%s: CheckTransaction failed", __func__);
+
+        if (!CheckTransactionForm(tx, state, v16_rules))
+            return error("%s: CheckTransactionForm failed", __func__);
 
         // ppcoin: check transaction timestamp
         if (block.GetBlockTime() < (int64_t)tx.nTime)
@@ -1788,6 +1902,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
             || (IsV13Enabled(nHeight) && block.nVersion < 13)
             || (IsV14Enabled(nHeight) && block.nVersion < 14)
             || (IsV15Enabled(nHeight) && block.nVersion < 15)
+            || (IsV16Enabled(nHeight) && block.nVersion < 16)
             ) {
         return state.DoS(20, error("%s: reject too old nVersion = %d", __func__, block.nVersion));
     } else if ((!IsProtocolV2(nHeight) && block.nVersion >= 7)
@@ -1799,6 +1914,7 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
                || (!IsV13Enabled(nHeight) && block.nVersion >= 13)
                || (!IsV14Enabled(nHeight) && block.nVersion >= 14)
                || (!IsV15Enabled(nHeight) && block.nVersion >= 15)
+               || (!IsV16Enabled(nHeight) && block.nVersion >= 16)
                ) {
         return state.DoS(100, error("%s: reject too new nVersion = %d", __func__, block.nVersion));
     }
@@ -1965,11 +2081,8 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
     return true;
 }
 
-bool CheckBlockSignature(const CBlock& block)
+bool GetBlockSigningKey(const CBlock& block, CPubKey& public_key)
 {
-    if (block.IsProofOfWork())
-        return block.vchBlockSig.empty();
-
     std::vector<valtype> vSolutions;
     txnouttype whichType;
 
@@ -1978,15 +2091,28 @@ bool CheckBlockSignature(const CBlock& block)
     if (!Solver(txout.scriptPubKey, whichType, vSolutions))
         return false;
 
-    if (whichType == TX_PUBKEY)
-    {
-        valtype& vchPubKey = vSolutions[0];
-        if (block.vchBlockSig.empty())
-            return false;
-        return CPubKey(vchPubKey).Verify(block.GetHash(true), block.vchBlockSig);
-    }
+    if (whichType != TX_PUBKEY)
+        return false;
 
-    return false;
+    public_key = CPubKey(vSolutions[0]);
+
+    return true;
+}
+
+bool CheckBlockSignature(const CBlock& block)
+{
+    if (block.IsProofOfWork())
+        return block.vchBlockSig.empty();
+
+    CPubKey public_key;
+
+    if (!GetBlockSigningKey(block, public_key))
+        return false;
+
+    if (block.vchBlockSig.empty())
+        return false;
+
+    return public_key.Verify(block.GetHash(true), block.vchBlockSig);
 }
 
 //!
@@ -2275,6 +2401,22 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
     if (!CheckTransaction(tx, state))
         return error("AcceptToMemoryPool : CheckTransaction failed");
 
+    // The form is judged by the next block's version. While that is below 16 the one refusal is of a transaction
+    // written with a signature section. That refusal depends on this node's height and carries no misbehaviour
+    // score. In a block it keeps its score: there the block's own version decides.
+    const bool v16_form = IsV16Enabled(nBestHeight + 1);
+    CValidationState form_state;
+
+    if (!CheckTransactionForm(tx, form_state, v16_form)) {
+        // The form check has written its own line for this refusal: no second one here.
+        if (!v16_form) {
+            return state.Invalid(false, form_state.GetRejectReason());
+        }
+
+        return state.DoS(form_state.GetDoS(), error("AcceptToMemoryPool : CheckTransactionForm failed"),
+                         form_state.GetRejectReason());
+    }
+
     // Coinbase is only valid in a block, not as a loose transaction
     if (tx.IsCoinBase())
         return state.DoS(100, error("AcceptToMemoryPool : coinbase as individual tx"), "coinbase");
@@ -2301,6 +2443,17 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
         if (!GRC::BeaconRegistry::PayloadVersionFitsHeight(contract, nBestHeight + 1)) {
             return state.Invalid(error("%s: beacon payload of a version the next block does not carry", __func__),
                                  "bad-beacon-version");
+        }
+    }
+
+    // A sidestake entry names an address of a post-quantum form from block version 16, by the rules of the block
+    // it would be mined in. SideStakeRegistry::BlockValidate requires this of a block. The refusal depends on this
+    // node's height and carries no misbehaviour score.
+    for (const auto& contract : tx.GetContracts()) {
+        if (!GRC::SideStakeRegistry::DestinationFitsHeight(contract, nBestHeight + 1)) {
+            return state.Invalid(error("%s: sidestake entry names an address of a post-quantum form before block "
+                                       "version 16", __func__),
+                                 "bad-sidestake-destination");
         }
     }
 
@@ -2483,7 +2636,7 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CTransaction &tx, CValidationState& st
         }
 
         // Check for non-standard pay-to-script-hash in inputs. Every network applies the check.
-        if (!AreInputsStandard(tx, mapInputs))
+        if (!AreInputsStandard(tx, mapInputs, IsV16Enabled(nBestHeight + 1)))
             return state.Invalid(error("AcceptToMemoryPool : nonstandard transaction input"),
                                  "bad-txns-nonstandard-inputs");
 

@@ -382,9 +382,11 @@ std::vector<unsigned char> SerializePSGT(const PartiallySignedTransaction& psgt)
     // Magic bytes.
     result.insert(result.end(), PSGT_MAGIC.begin(), PSGT_MAGIC.end());
 
-    // Global: unsigned transaction.
+    // Global: unsigned transaction. It is written as its base part: a transaction that holds a
+    // signature section is carried without the marker and the section, and one with no inputs yet
+    // is read back as such whatever its count of outputs.
     {
-        CDataStream ssTx(SER_NETWORK, PROTOCOL_VERSION);
+        CDataStream ssTx(SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
         ssTx << psgt.tx;
         std::vector<unsigned char> txData = StreamToUCharVec(ssTx);
 
@@ -630,7 +632,7 @@ bool DecodePSGTBytes(PartiallySignedTransaction& psgt,
 
         if (key[0] == PSGT_GLOBAL_UNSIGNED_TX && !found_tx)
         {
-            CDataStream ssTx(val, SER_NETWORK, PROTOCOL_VERSION);
+            CDataStream ssTx(val, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
             try {
                 ssTx >> psgt.tx;
             } catch (const std::exception& e) {

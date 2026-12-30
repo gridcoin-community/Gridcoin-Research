@@ -517,9 +517,9 @@ void RPCResult::ToSections(Sections& sections, const OuterType outer_type, const
         // RPCResults::ToDescriptionString used to skip it outright. Upstream has
         // since converged on rendering it (master commits 6a1a66c180cb and
         // fa2264791490). Here it is used for genuinely polymorphic
-        // returns -- dumpprivkey, getaddednodeinfo, sendalert2 and versionreport --
+        // returns -- dumpprivkey, getaddednodeinfo and versionreport --
         // each of which carries a description written for a reader. Skipping meant
-        // those four commands printed no Result section at all while the text sat in
+        // those commands printed no Result section at all while the text sat in
         // the spec unused. Render the description against upstream's "xxx" value
         // placeholder ("..." would collide with the ELISION rendering above).
         sections.PushSection({indent + maybe_key + "xxx" + maybe_separator, Description("any")});

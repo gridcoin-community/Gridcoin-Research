@@ -271,11 +271,13 @@ public:
     //! \brief Sign the claim.
     //!
     //! \param private_key Beacon private key for the CPID in the claim.
+    //! \param public_key  The public key of that beacon, as the beacon holds
+    //! it. The claim is signed only if the signature verifies against it.
     //! \param message     Message to sign the claim for.
     //!
     //! \return \c false if signing fails.
     //!
-    bool Sign(CKey& private_key, const ClaimMessage& message);
+    bool Sign(CKey& private_key, const CPubKey& public_key, const ClaimMessage& message);
 
     //!
     //! \brief Validate authenticity of the claim by verifying the signature.

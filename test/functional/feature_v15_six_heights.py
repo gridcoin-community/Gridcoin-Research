@@ -19,20 +19,12 @@ import os
 
 from test_framework.test_framework import GridcoinTestFramework
 from test_framework.util import assert_equal
+from test_framework.v15_chain import V15_HEIGHT_ARGS, V15ChainMixin
 
 CPID = "00010203040506070809101112131415"
-STAKE_TIMESTAMP_MASK = 15
 # GetSuperblockAgeSpacing on regtest: a superblock needs this long since the last one.
 SUPERBLOCK_SPACING = 43200
 V15_HEIGHT = 30
-HEIGHT_ARGS = [
-    "blockv15height",
-    "pollmultiaddressheight",
-    "autogreylistdeepcopyheight",
-    "autogreylisttotalcreditfixheight",
-    "autogreylistredesignheight",
-    "messagecontractdisableheight",
-]
 # The startup lines that name the heights (PollMultiAddressHeight has none).
 STARTUP_LINES = [
     f"Block version 15 hard fork configured for block {V15_HEIGHT}",
@@ -53,12 +45,12 @@ REGISTRY_RPCS = [
 ]
 
 
-class V15SixHeightsTest(GridcoinTestFramework):
+class V15SixHeightsTest(V15ChainMixin, GridcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.chain = "regtest"
         self.setup_clean_chain = True
-        heights = [f"-{arg}={V15_HEIGHT}" for arg in HEIGHT_ARGS]
+        heights = [f"-{arg}={V15_HEIGHT}" for arg in V15_HEIGHT_ARGS]
         self.extra_args = [
             ["-staking=0", f"-forcecpid={CPID}"] + heights,
             ["-staking=0"] + heights,
@@ -75,23 +67,6 @@ class V15SixHeightsTest(GridcoinTestFramework):
         self.add_nodes(self.num_nodes, self.extra_args)
         self.start_nodes()
         self.connect_nodes(1, 0)
-
-    def advance(self, seconds=128):
-        """Move every node's clock to the next stake slot at least `seconds` past node0's tip."""
-        tip_time = self.nodes[0].getblock(self.nodes[0].getbestblockhash())["time"]
-        slot = (tip_time + seconds) & ~STAKE_TIMESTAMP_MASK
-        for node in self.nodes:
-            node.setmocktime(slot)
-
-    def mine(self, count=1):
-        node0 = self.nodes[0]
-        for _ in range(count):
-            self.advance()
-            node0.generatetoaddress(1, node0.getnewaddress())
-
-    def mine_to(self, height):
-        self.mine(height - self.nodes[0].getblockcount())
-        assert_equal(self.nodes[0].getblockcount(), height)
 
     def superblock(self, verified_keys=None):
         """Stage a superblock on node0 and mine the block that carries it; return its height."""

@@ -34,6 +34,8 @@ private slots:
     void coinSelectionModelReportsAFailedLoad();
     void anOlderContextDoesNotEndALaterOperationsCapability();
     void addExistingListIsReadOnTheModalWorker();
+    void anAddressEditKeepsTheEntryWhenTheWalletRefusesTheNewAddress();
+    void aNewSendingAddressIsRefusedWhenTheWalletDoesNotBookIt();
 
 private:
     // The QSettings redirect OptionsModel needs (as in OptionsModelTests), and

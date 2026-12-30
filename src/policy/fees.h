@@ -9,7 +9,10 @@
 #include "amount.h"
 #include "primitives/transaction.h"
 #include "consensus/consensus.h"
+#include "serialize.h"
+#include "version.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 
@@ -107,7 +110,12 @@ inline CAmount GetMinFee(const CTransaction& tx, unsigned int nBlockSize = 1, en
 {
     CAmount nBaseFee = GetBaseFee(tx, mode);
 
-    unsigned int nNewBlockSize = nBlockSize + nBytes;
+    // Every byte is paid for, a signature section's included. The price rises as a block's body
+    // approaches full, and a section is no part of the body, so its bytes are left out of the size
+    // that test reads. A transaction with no section is priced as it always was.
+    const unsigned int nBodyBytes = nBytes - std::min(nBytes, GetSigSectionSize(tx));
+
+    unsigned int nNewBlockSize = nBlockSize + nBodyBytes;
     CAmount nMinFee = (1 + (int64_t)nBytes / 1000) * nBaseFee;
 
     // To limit dust spam, require MIN_TX_FEE/MIN_RELAY_TX_FEE if any output is less than 0.01

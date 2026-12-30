@@ -216,6 +216,12 @@ class InterfaceCLIStdinTest(GridcoinTestFramework):
         assert "given key material on the command line" not in result.stderr, result.stderr
         assert '"code":-5' in result.stderr and "Invalid private key" in result.stderr, result.stderr
 
+        self.log.info("A retired alert command still warns, because earlier releases still accept the alert key")
+        for retired in (["sendalert", "upgrade", "notakey"], ["sendalert2", "notakey"]):
+            result = self.run_client(*retired)
+            assert "given key material on the command line" in result.stderr, result.stderr
+            assert '"code":-32601' in result.stderr and "Method not found" in result.stderr, result.stderr
+
         self.log.info("With -stdinelevate the passphrase line comes first, then the -stdin parameters")
         port = rpc_port(1)
         server = CaptureServer(port)

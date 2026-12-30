@@ -309,11 +309,11 @@ const std::set<std::string> SENSITIVE_ARG_COMMANDS = {
     // phrase.
     "makeseedphrase",
     "restoreseedphrase",
-    // Both alert commands take the WIF-encoded alert master private key as an
-    // argument. The console echoes the line into the pane and the Up-arrow
-    // history, and writes it verbatim to debug.log when the call fails -- and a
-    // failed call is the common case here, since these are hand-typed by an
-    // operator under time pressure.
+    // The alert commands are retired and their names no longer run. They stay
+    // listed because the WIF-encoded alert key they took still signs alerts
+    // that earlier releases accept. A key holder who types one of them out of
+    // habit gets an error, and the key on that line is still kept out of the
+    // pane, the Up-arrow history and debug.log.
     "sendalert",
     "sendalert2",
     "setautounlock",

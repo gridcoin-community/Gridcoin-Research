@@ -201,7 +201,7 @@ const std::vector<std::string> INVENTORY_RPCS{
     "walletprocesspsgt", "walletcreatefundedpsgt", "signpsgtinpool",
     "advertisebeacon", "advertisebeaconv3", "beaconauth", "createmrcrequest", "revokebeacon",
     "registerpool", "withdrawpool", "approvepool", "authorizepool", "removepool", "addkey",
-    "sendalert", "sendalert2", "sendscraperfilemanifest",
+    "sendscraperfilemanifest",
     "addpoll", "removepoll", "vote", "votebyid", "votewithclaim",
 };
 

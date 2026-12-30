@@ -8,6 +8,7 @@
 #include <hash.h>
 #include <logging.h>
 #include <util.h>
+#include <version.h>
 
 CMutableTransaction::CMutableTransaction()
     : nVersion(CMutableTransaction::CURRENT_VERSION)
@@ -16,7 +17,7 @@ CMutableTransaction::CMutableTransaction()
 {
 }
 
-CMutableTransaction::CMutableTransaction(const CTransaction& tx)
+CMutableTransaction::CMutableTransaction(const CTransaction& tx, const bool with_section)
     : nVersion(tx.nVersion)
     , nTime(tx.nTime)
     , vin(tx.vin)
@@ -24,6 +25,12 @@ CMutableTransaction::CMutableTransaction(const CTransaction& tx)
     , nLockTime(tx.nLockTime)
     , hashBoinc(tx.hashBoinc)
     , vContracts(tx.vContracts)
+    , sig_section(with_section ? tx.sig_section : std::nullopt)
+{
+}
+
+CMutableTransaction::CMutableTransaction(const CTransaction& tx)
+    : CMutableTransaction(tx, true)
 {
 }
 
@@ -53,6 +60,7 @@ CTransaction::CTransaction(const CTransaction& tx)
     , nLockTime(tx.nLockTime)
     , hashBoinc(tx.hashBoinc)
     , vContracts(tx.vContracts)
+    , sig_section(tx.sig_section)
     , hash(tx.hash)
 {
 }
@@ -65,6 +73,7 @@ CTransaction::CTransaction(CTransaction&& tx) noexcept
     , nLockTime(tx.nLockTime)
     , hashBoinc(std::move(const_cast<std::string&>(tx.hashBoinc)))
     , vContracts(std::move(const_cast<std::vector<GRC::Contract>&>(tx.vContracts)))
+    , sig_section(std::move(const_cast<std::optional<TxSignatureSection>&>(tx.sig_section)))
     , hash(tx.hash)
 {
 }
@@ -77,6 +86,7 @@ CTransaction::CTransaction(const CMutableTransaction& tx)
     , nLockTime(tx.nLockTime)
     , hashBoinc(tx.hashBoinc)
     , vContracts(tx.vContracts)
+    , sig_section(tx.sig_section)
     , hash(ComputeHash())
 {
 }
@@ -89,6 +99,7 @@ CTransaction::CTransaction(CMutableTransaction&& tx)
     , nLockTime(tx.nLockTime)
     , hashBoinc(std::move(tx.hashBoinc))
     , vContracts(std::move(tx.vContracts))
+    , sig_section(std::move(tx.sig_section))
     , hash(ComputeHash())
 {
 }
@@ -194,4 +205,19 @@ bool CTransaction::IsNewerThan(const CTransaction& old) const
         }
     }
     return fNewer;
+}
+
+CMutableTransaction CMutableTransaction::BasePartOf(const CTransaction& tx)
+{
+    return CMutableTransaction(tx, false);
+}
+
+unsigned int GetSigSectionSize(const CTransaction& tx)
+{
+    if (!tx.sig_section.has_value()) {
+        return 0;
+    }
+
+    return GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION)
+        - GetSerializeSize(tx, SER_NETWORK | SER_SKIPSIGSECTION, PROTOCOL_VERSION);
 }

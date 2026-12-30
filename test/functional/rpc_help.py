@@ -118,7 +118,7 @@ VARIADIC_ACCEPTS_EXTRA_ARGS = {
     "parselegacysb",  # src/rpc/blockchain.cpp: body uses params[0] only
 }
 
-# Four commands declare RPCResult::Type::ANY; since src/rpc/util.cpp renders
+# Three commands declare RPCResult::Type::ANY; since src/rpc/util.cpp renders
 # ANY (it used to skip it), they classify as converted like everything else.
 # They stay pinned by name purely as a discovery-walk vacuity guard: a broken
 # walk that discovers nothing would otherwise satisfy the no-legacy assertion
@@ -126,7 +126,6 @@ VARIADIC_ACCEPTS_EXTRA_ARGS = {
 PINNED_DISCOVERY_COMMANDS = frozenset({
     "dumpprivkey",       # src/wallet/rpcdump.cpp
     "getaddednodeinfo",  # src/rpc/net.cpp
-    "sendalert2",        # src/rpc/net.cpp
     "versionreport",     # src/rpc/blockchain.cpp
 })
 

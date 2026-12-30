@@ -22,6 +22,10 @@ CExtPubKey DecodeExtPubKey(const std::string& str);
 std::string EncodeExtPubKey(const CExtPubKey& extpubkey);
 
 std::string EncodeDestination(const CTxDestination& dest);
+//! Decode an address string. The answer does not depend on the height: a string of a post-quantum form is read
+//! as its address before block version 16 too. What may be done with such an address before then is decided
+//! where it is done: relay (IsStandardTx()), the miner's sidestakes, the reward rules, the sidestake contract
+//! and the address book (CWallet::CanBookAddress()).
 CTxDestination DecodeDestination(const std::string& str);
 CTxDestination DecodeDestination(const std::string& str, std::string& error_msg, std::vector<int>* error_locations = nullptr);
 bool IsValidDestinationString(const std::string& str);

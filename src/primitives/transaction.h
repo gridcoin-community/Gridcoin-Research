@@ -9,9 +9,12 @@
 #include "amount.h"
 #include "fwd.h"
 #include "gridcoin/contract/contract.h"
+#include "primitives/sigsection.h"
 #include "script/script.h"
 #include "serialize.h"
 
+#include <ios>
+#include <optional>
 #include <stdexcept>
 
 struct CMutableTransaction;
@@ -234,6 +237,128 @@ public:
     std::string ToString() const;
 };
 
+/** The version of a transaction that may be written with a signature section. */
+static constexpr int TX_SIGSECTION_VERSION = 3;
+
+/** The two bytes that stand where the count of inputs would be in a transaction written with a
+ * signature section. The first reads as a count of no inputs, which no valid transaction of the
+ * earlier form has, and the second is the flag that says a section follows.
+ */
+static constexpr uint8_t TX_SIGSECTION_MARKER = 0x00;
+static constexpr uint8_t TX_SIGSECTION_FLAG = 0x01;
+
+/** Write a transaction: the one writer of CTransaction and CMutableTransaction.
+ *
+ * A transaction that holds a signature section is written with the marker and the flag before its
+ * inputs and with the section after its contracts. Every other transaction is written as it always
+ * was. Under SER_SKIPSIGSECTION a transaction that holds a section is written without the marker, the
+ * flag and the section: that is its base part, the bytes a block's body is measured by.
+ *
+ * Only a version 3 transaction is read with a section, so a section held by a transaction of another
+ * version cannot be written.
+ *
+ * One form is written that is not read back as it was written: a version 3 transaction with no section, no
+ * inputs and exactly one output, whose bytes are those of a transaction written with the marker. It is not
+ * a valid transaction in either reading. What writes an unfinished version 3 transaction writes its base
+ * part, under SER_SKIPSIGSECTION, where the reader looks for no marker.
+ */
+template <typename Stream, typename TxType>
+inline void SerializeTransaction(const TxType& tx, Stream& s)
+{
+    if (tx.sig_section.has_value() && tx.nVersion != TX_SIGSECTION_VERSION) {
+        throw std::ios_base::failure("transaction: a signature section in a transaction that is not version 3");
+    }
+
+    const bool with_section = tx.sig_section.has_value() && !(s.GetType() & SER_SKIPSIGSECTION);
+
+    ::Serialize(s, tx.nVersion);
+    ::Serialize(s, tx.nTime);
+
+    if (with_section) {
+        ::Serialize(s, TX_SIGSECTION_MARKER);
+        ::Serialize(s, TX_SIGSECTION_FLAG);
+    }
+
+    ::Serialize(s, tx.vin);
+    ::Serialize(s, tx.vout);
+    ::Serialize(s, tx.nLockTime);
+
+    if (tx.nVersion >= 2) {
+        ::Serialize(s, tx.vContracts);
+    } else {
+        ::Serialize(s, tx.hashBoinc);
+    }
+
+    if (with_section) {
+        ::Serialize(s, *tx.sig_section);
+    }
+}
+
+/** Read a transaction: the one reader of CTransaction and CMutableTransaction.
+ *
+ * The bytes say whether a signature section follows, so a transaction is read without a height and
+ * without the coins it spends. A version 3 transaction whose count of inputs reads as none, followed
+ * by the flag, was written with a section. A valid transaction has an input, so no transaction that
+ * is valid without a section has those bytes there.
+ *
+ * The marker is looked for in a version 3 transaction alone. In a transaction of any other version
+ * the same bytes are what they always were, no inputs and one output, so every transaction made
+ * before version 3 had a meaning is read byte for byte as before, the invalid ones included. Under
+ * SER_SKIPSIGSECTION the bytes are a base part, and no marker is looked for in any version.
+ *
+ * Whether a transaction may hold a section at a height, and whether the section is valid, is judged
+ * where transactions are checked.
+ */
+template <typename Stream, typename TxType>
+inline void UnserializeTransaction(TxType& tx, Stream& s)
+{
+    ::Unserialize(s, tx.nVersion);
+    ::Unserialize(s, tx.nTime);
+
+    const bool look_for_marker = tx.nVersion == TX_SIGSECTION_VERSION && !(s.GetType() & SER_SKIPSIGSECTION);
+    bool with_section = false;
+
+    tx.sig_section.reset();
+
+    ::Unserialize(s, tx.vin);
+
+    if (tx.vin.empty() && look_for_marker) {
+        // The marker, or a version 3 transaction with no inputs. In the second case what was read
+        // here is the count of outputs, and the outputs follow as they do in any transaction.
+        const uint64_t flag_or_count = ReadCompactSize(s);
+
+        if (flag_or_count == TX_SIGSECTION_FLAG) {
+            with_section = true;
+            ::Unserialize(s, tx.vin);
+            ::Unserialize(s, tx.vout);
+        } else {
+            tx.vout.clear();
+
+            // No room is set aside for a count that is not trusted: each output read is bytes of the
+            // stream, so the list grows only as far as the bytes at hand allow.
+            for (uint64_t i = 0; i < flag_or_count; ++i) {
+                tx.vout.emplace_back();
+                ::Unserialize(s, tx.vout.back());
+            }
+        }
+    } else {
+        ::Unserialize(s, tx.vout);
+    }
+
+    ::Unserialize(s, tx.nLockTime);
+
+    if (tx.nVersion >= 2) {
+        ::Unserialize(s, tx.vContracts);
+    } else {
+        ::Unserialize(s, tx.hashBoinc);
+    }
+
+    if (with_section) {
+        tx.sig_section.emplace();
+        ::Unserialize(s, *tx.sig_section);
+    }
+}
+
 /** The basic transaction that is broadcasted on the network and contained in
  * blocks.  A transaction can contain multiple inputs and outputs.
  *
@@ -251,6 +376,12 @@ public:
     const unsigned int nLockTime;
     const std::string hashBoinc;
     const std::vector<GRC::Contract> vContracts;
+
+    /** The signature section, held by a transaction that was written with the marker. A version 3
+     * transaction holds one exactly when its bytes have the marker, whatever the section contains. A
+     * transaction of another version never holds one.
+     */
+    const std::optional<TxSignatureSection> sig_section;
 
 private:
     /** Lazy cache for parsed legacy v1 contracts (from hashBoinc). */
@@ -295,17 +426,7 @@ public:
     template<typename Stream>
     void Serialize(Stream& s) const
     {
-        ::Serialize(s, nVersion);
-        ::Serialize(s, nTime);
-        ::Serialize(s, vin);
-        ::Serialize(s, vout);
-        ::Serialize(s, nLockTime);
-
-        if (nVersion >= 2) {
-            ::Serialize(s, vContracts);
-        } else {
-            ::Serialize(s, hashBoinc);
-        }
+        SerializeTransaction(*this, s);
     }
 
     template<typename Stream>
@@ -410,26 +531,25 @@ struct CMutableTransaction
     unsigned int nLockTime;
     std::string hashBoinc;
     std::vector<GRC::Contract> vContracts;
+    std::optional<TxSignatureSection> sig_section; //!< As CTransaction::sig_section.
 
     CMutableTransaction();
     explicit CMutableTransaction(const CTransaction& tx);
 
-    ADD_SERIALIZE_METHODS;
+    //! A copy of a transaction's base part: every field but its signature section. What signs or hashes a
+    //! base part starts from this, so that the section is not copied to be dropped.
+    static CMutableTransaction BasePartOf(const CTransaction& tx);
 
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action)
+    template <typename Stream>
+    void Serialize(Stream& s) const
     {
-        READWRITE(nVersion);
-        READWRITE(nTime);
-        READWRITE(vin);
-        READWRITE(vout);
-        READWRITE(nLockTime);
+        SerializeTransaction(*this, s);
+    }
 
-        if (nVersion >= 2) {
-            READWRITE(vContracts);
-        } else {
-            READWRITE(hashBoinc);
-        }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        UnserializeTransaction(*this, s);
     }
 
     /** Compute the hash of this CMutableTransaction. This is computed on the
@@ -437,6 +557,10 @@ struct CMutableTransaction
      * result once CTransaction fields become const.
      */
     uint256 GetHash() const;
+
+private:
+    //! The one list of the fields a copy takes from a transaction, with its signature section or without.
+    CMutableTransaction(const CTransaction& tx, bool with_section);
 };
 
 template<typename Stream>
@@ -446,6 +570,14 @@ void CTransaction::Unserialize(Stream& s)
     s >> mtx;
     *this = CTransaction(std::move(mtx));
 }
+
+/** The bytes a transaction's signature section takes as the transaction is written for the network: its
+ * whole size less its base part's, so the marker and the flag are counted. Zero for a transaction that
+ * holds no section. A block's sections are bounded by the sum of this over its transactions, relay
+ * bounds it for one transaction, and it is the part of a transaction's size that no test of a block's
+ * body reads.
+ */
+unsigned int GetSigSectionSize(const CTransaction& tx);
 
 /** Helper function to create a shared transaction reference */
 inline CTransactionRef MakeTransactionRef(const CTransaction& tx)

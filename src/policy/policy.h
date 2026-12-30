@@ -63,7 +63,18 @@ static constexpr unsigned int V15_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_LOW_S |
  *  one, to add a relay-policy script rule. */
 static constexpr unsigned int STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};
 
+/** The largest signature section relay passes with one transaction, in bytes, the two bytes of its marker
+ *  included. A transaction's base part is held to MAX_STANDARD_TX_SIZE, as a whole transaction always was. */
+static constexpr unsigned int MAX_STANDARD_TX_SIGSECTION_SIZE = 160000;
+
 bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType);
+
+/** Whether relay passes what a signature section shows for its script addresses: each script is a known
+ *  template, the multisignature over key identifiers or the hash time-locked contract over them, with the
+ *  arguments that template takes and no others. Any other script is valid where the rules allow it and
+ *  waits for a staker's own block, as a script that is not standard always did.
+ */
+bool AreShownScriptsStandard(const TxSignatureSection& section);
 
 /** Check for standard transaction types
     @return True if all outputs (scriptPubKeys) use only standard transaction forms
@@ -73,10 +84,14 @@ bool IsStandardTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 /** Check for standard transaction types
     @param[in] tx   Transaction to check
     @param[in] mapInputs	Map of previous transactions that have outputs tx is spending
+    @param[in] v16_rules  The caller's determination that the next block, the first that can hold tx, is
+                         version 16 or more. An input that spends a coin at an address of a post-quantum
+                         form is standard only then. Defaults to false, so a caller with no chain at hand
+                         is unaffected.
     @return True if all inputs (scriptSigs) use only standard transaction forms
     @see FetchInputs
 */
-bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs);
+bool AreInputsStandard(const CTransaction& tx, const MapPrevTx& mapInputs, bool v16_rules = false);
 
 //!
 //! \brief Gets the minimum number of connections required for a wallet to stake.

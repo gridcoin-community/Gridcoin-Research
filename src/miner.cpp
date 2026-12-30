@@ -29,6 +29,7 @@
 #include "policy/policy.h"
 #include "policy/fees.h"
 #include "random.h"
+#include "sigscheme_node.h"
 #include "util.h"
 #include "util/threadnames.h"
 #include "validation.h"
@@ -58,6 +59,13 @@ void SetDevbuildCripple(bool crippled) { fDevbuildCripple = crippled; }
 // issue #3125 C9; declared in miner.h):
 CScript COINBASE_FLAGS;
 
+unsigned int BlockMaxSigSectionSize(const ArgsManager& args)
+{
+    const int64_t setting = args.GetArg("-blockmaxsigsectionsize", DEFAULT_BLOCK_MAX_SIGSECTION_SIZE);
+
+    return static_cast<unsigned int>(std::clamp<int64_t>(setting, 0, MAX_BLOCK_SIGSECTION_SIZE));
+}
+
 std::atomic<int> g_stakelimit_height{0};
 
 int32_t ComputeBlockVersion(int height)
@@ -65,7 +73,7 @@ int32_t ComputeBlockVersion(int height)
     // Block version transition ladder. Handling for versions prior to v13 was
     // removed because no block of an earlier version than v13 can be staked
     // now; below the v13 gate we still stamp 12 for completeness. The final
-    // rung returns CBlock::CURRENT_VERSION rather than a literal 15 so the
+    // rung returns CBlock::CURRENT_VERSION rather than a literal 16 so the
     // miner default tracks any future CURRENT_VERSION bump (see the header and
     // issue #3121). This must stay in lockstep with the AcceptBlock version
     // lower bound in validation.cpp.
@@ -75,6 +83,8 @@ int32_t ComputeBlockVersion(int height)
         return 13;
     } else if (!IsV15Enabled(height)) {
         return 14;
+    } else if (!IsV16Enabled(height)) {
+        return 15;
     }
 
     return CBlock::CURRENT_VERSION;
@@ -134,6 +144,7 @@ bool TrySignClaim(
     CWallet* pwallet,
     GRC::Claim& claim,
     const CBlock& block,
+    const int height,
     const bool dry_run) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     // lock needs to be taken on pwallet here.
@@ -172,7 +183,7 @@ bool TrySignClaim(
         return true;
     }
 
-    if (!claim.Sign(beacon_key, block.hashPrevBlock, block.vtx[1])) {
+    if (!claim.Sign(beacon_key, beacon->m_public_key, block.hashPrevBlock, block.vtx[1], height)) {
         return error("%s: Signature failed. Check beacon key", __func__);
     }
 
@@ -308,7 +319,7 @@ bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtx
     // researcher claim. We generate the final signature when signing all of
     // the block:
     //
-    if (!TrySignClaim(pwallet, claim, blocknew, true)) {
+    if (!TrySignClaim(pwallet, claim, blocknew, nBestHeight + 1, true)) {
         error("%s: Failed to sign researcher claim. Staking as non-cruncher", __func__);
 
         // CreateGridcoinReward added the research subsidy to both the coinstake output and the reward, and
@@ -406,6 +417,9 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
     unsigned int nBlockMaxSize = gArgs.GetArg("-blockmaxsize", MAX_BLOCK_SIZE_GEN/2);
     // Limit to between 1K and MAX_BLOCK_SIZE-1K for sanity:
     nBlockMaxSize = std::clamp<unsigned int>(nBlockMaxSize, 1000, MAX_BLOCK_SIZE - 1000);
+
+    // That is the block's body. Signature sections are measured apart from it, against a bound of their own.
+    const unsigned int nBlockMaxSigSectionSize = BlockMaxSigSectionSize(gArgs);
 
     // Fee-per-kilobyte amount considered the same as "free"
     // Be careful setting this: if you set it to zero then
@@ -645,6 +659,9 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
                        - 2) * coinstake_output_ser_size;
         }
 
+        // The signature sections taken so far. The coinbase and the coinstake hold none.
+        uint64_t nBlockSigSectionSize = 0;
+
         int nBlockSigOps = 100;
         unsigned int nMinTxFeeRejected = 0;
 
@@ -659,13 +676,33 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
             std::pop_heap(vecPriority.begin(), vecPriority.end());
             vecPriority.pop_back();
 
-            // Size limits
-            unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+            // The transaction's form is judged as CheckBlock() judges it, by the block's version. The pool takes
+            // a transaction by the height it would enter at, so one with a signature section can still be pooled
+            // when a block below version 16 is built, after a reorganization to below the version 16 height.
+            CValidationState form_state;
+            if (!CheckTransactionForm(tx, form_state, block.nVersion >= 16))
+            {
+                LogPrintf("Not including tx %s: its form is not valid in a block of version %d",
+                          tx.GetHash().GetHex(), block.nVersion);
+                continue;
+            }
+
+            // Size limits. The body is measured without signature sections, as CheckBlock() measures it, and the
+            // sections against their own bound. For a transaction with no section the first is its whole size.
+            const unsigned int nTxSigSectionSize = GetSigSectionSize(tx);
+            const unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) - nTxSigSectionSize;
 
             if (nBlockSize + nTxSize >= nBlockMaxSize)
             {
                 LogPrintf("Tx size too large for tx %s blksize %" PRIu64 ", tx size %" PRId64,
                           tx.GetHash().GetHex(), nBlockSize, nTxSize);
+                continue;
+            }
+
+            if (nBlockSigSectionSize + nTxSigSectionSize > nBlockMaxSigSectionSize)
+            {
+                LogPrintf("Tx signature section too large for tx %s: sections so far %" PRIu64 ", this one %u",
+                          tx.GetHash().GetHex(), nBlockSigSectionSize, nTxSigSectionSize);
                 continue;
             }
 
@@ -869,6 +906,7 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
 
             block.vtx.push_back(tx);
             nBlockSize += nTxSize;
+            nBlockSigSectionSize += nTxSigSectionSize;
             nBlockSigOps += nTxSigOps;
             nFees += nTxFees;
 
@@ -903,7 +941,8 @@ bool CreateRestOfTheBlock(CBlock &block, CMutableTransaction& mtxCoinbase,
         }
 
         if (LogInstance().WillLogCategory(BCLog::LogFlags::NOISY) || gArgs.GetBoolArg("-printpriority"))
-            LogPrintf("CreateNewBlock(): total size %" PRIu64, nBlockSize);
+            LogPrintf("CreateNewBlock(): total size %" PRIu64 ", signature sections %" PRIu64,
+                      nBlockSize, nBlockSigSectionSize);
     }
 
     //Add fees to coinbase
@@ -1229,6 +1268,15 @@ void SplitCoinStakeOutput(CMutableTransaction& mtxCoinstake, CBlock &blocknew, i
                 continue;
             }
 
+            // Before block version 16 a coinstake with an output to an address of a post-quantum form is refused,
+            // and the stake with it.
+            if (blocknew.nVersion < 16 && IsPostQuantumDestination(address))
+            {
+                LogPrintf("WARN: SplitCoinStakeOutput: ignoring sidestake to %s until block version 16.",
+                          EncodeDestination(address));
+                continue;
+            }
+
             // Do not process a distribution that would result in an output less than 1 CENT. This will flow back into
             // the coinstake below. Prevents dust build-up. For mandatory sidestakes, dust elimination is handled by
             // the shared spec (ComputeEligibleMandatorySidestakes) above — this check applies to voluntary sidestakes
@@ -1466,7 +1514,8 @@ unsigned int GetNumberOfStakeOutputs(int64_t &nValue, int64_t &nMinStakeSplitVal
 }
 
 bool SignStakeBlock(CBlock &block, CKey &key,
-                    vector<const CWalletTx*> &StakeInputs, CWallet *pwallet) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+                    vector<const CWalletTx*> &StakeInputs, CWallet *pwallet,
+                    const int height) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     //Sign the coinstake transaction. Post-F3 CTransaction fields are const, so
     //sign on a local CMutableTransaction and copy back when complete.
@@ -1497,7 +1546,7 @@ bool SignStakeBlock(CBlock &block, CKey &key,
     // the cached hash reflects the final on-wire content.
     assert(!block.vtx[0].vContracts.empty());
     GRC::Claim signed_claim = block.PullClaim();
-    if (!TrySignClaim(pwallet, signed_claim, block)) {
+    if (!TrySignClaim(pwallet, signed_claim, block, height, false)) {
         return error("%s: failed to sign claim", __func__);
     }
 
@@ -1517,7 +1566,17 @@ bool SignStakeBlock(CBlock &block, CKey &key,
 
     //Sign the whole block
     block.hashMerkleRoot = BlockMerkleRoot(block);
-    if( !key.Sign(block.GetHash(), block.vchBlockSig) )
+
+    // The block is judged against the key its coinstake pays, so the signature
+    // is released only if it verifies against that key.
+    CPubKey block_public_key;
+    if (!GetBlockSigningKey(block, block_public_key))
+    {
+        return error("SignStakeBlock: the coinstake does not pay a public key");
+    }
+
+    if (!sigscheme::SignDigest(key, block_public_key, sigscheme::Role::STAKE, sigscheme::SignedKind::BLOCK,
+                               height, block.GetHash(), block.vchBlockSig))
     {
         return error("SignStakeBlock: failed to sign block");
     }
@@ -1971,7 +2030,7 @@ void StakeMiner(CWallet *pwallet)
         LogPrintf("INFO: %s: performed stakesplitting/sidestaking", __func__);
 
         // * sign boinchash, coinstake, wholeblock
-        if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet)) continue;
+        if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet, pindexPrev->nHeight + 1)) continue;
 
         g_timer.GetTimes(function + "SignStakeBlock", "miner");
 
@@ -2158,7 +2217,7 @@ bool TryMineRegtestBlock(CWallet* pwallet,
     // Copy back coinstake AFTER SplitCoinStakeOutput
     StakeBlock.vtx[1] = CTransaction(mtxCoinstake);
 
-    if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet)) {
+    if (!SignStakeBlock(StakeBlock, BlockKey, StakeInputs, pwallet, pindexPrev->nHeight + 1)) {
         g_regtest_staged_superblock = std::move(staged_backup);
         err = "SignStakeBlock failed (check beacon / investor mode)";
         return false;

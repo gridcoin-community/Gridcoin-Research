@@ -514,6 +514,56 @@ BOOST_AUTO_TEST_CASE(self_sidestake_to_staking_address_is_suppressed)
 }
 
 // --------------------------------------------------------------------------
+// Test 5c: A voluntary sidestake to an address of a post-quantum form is left
+// out of a coinstake before block version 16, where the coinstake would be
+// refused and the stake lost, and is paid from version 16.
+// --------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(sidestake_to_post_quantum_address_waits_for_v16)
+{
+    const CTxDestination sidestake_dest = TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51)));
+
+    GRC::LocalSideStake sidestake(
+        sidestake_dest,
+        GRC::Allocation(0.10), // 10%
+        "post-quantum sidestake",
+        GRC::LocalSideStake::LocalSideStakeStatus::ACTIVE
+    );
+    GRC::GetSideStakeRegistry().NonContractAdd(sidestake, false);
+
+    gArgs.ForceSetArg("-enablesidestaking", "1");
+
+    CScript sidestake_script;
+    sidestake_script.SetDestination(sidestake_dest);
+
+    LOCK(cs_main);
+
+    for (const auto& [version, paid] : std::vector<std::pair<int, size_t>> {{15, 0}, {16, 1}}) {
+        CMutableTransaction coinstake = MakeCoinstake(10000 * COIN);
+        CBlock block = MakeBlock();
+        block.nVersion = version;
+
+        int64_t nReward = 100 * COIN;
+        bool fEnableStakeSplit = false;
+        bool fEnableSideStaking = true;
+        int64_t nMinStakeSplitValue = 800;
+        double dEfficiency = 98.0;
+
+        SplitCoinStakeOutput(coinstake, block, nReward, fEnableStakeSplit, fEnableSideStaking,
+                             nMinStakeSplitValue, dEfficiency);
+
+        BOOST_CHECK_MESSAGE(CountOutputsTo(coinstake, sidestake_script) == paid,
+                            "block version " << version);
+
+        // Value is conserved either way.
+        CAmount total = 0;
+        for (const auto& out : coinstake.vout) {
+            total += out.nValue;
+        }
+        BOOST_CHECK_EQUAL(total, 10000 * COIN);
+    }
+}
+
+// --------------------------------------------------------------------------
 // Test 6: Full pipeline round-trip — reward, MRC, split, then serialize.
 // --------------------------------------------------------------------------
 BOOST_AUTO_TEST_CASE(full_pipeline_roundtrip)

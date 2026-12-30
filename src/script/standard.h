@@ -16,6 +16,19 @@ class SigningProvider;
 
 bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::vector<unsigned char>>& vSolutionsRet);
 int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned char>>& vSolutions);
+
+//! The most key identifiers the multisignature template of a script address names: every key one
+//! multisignature check can take.
+static constexpr int MAX_KEY_IDS_PER_MULTISIG = 20;
+
+//! Whether a script is the multisignature template of a script address (block version 16):
+//! "m <id> ... <id> n OP_CHECKMULTISIG" over n key identifiers of 32 bytes, n from 1 to 20 and m from 1
+//! to n. A number up to 16 is written as its opcode. The numbers 17 to 20 have none and are written as a
+//! push of one byte.
+//!
+//! It is a template of its own beside Solver()'s, which takes public keys and counts up to 16 and is
+//! not changed.
+bool MatchKeyIdMultisig(const CScript& script, int& required_out, std::vector<uint256>& key_ids_out);
 unsigned int HaveKeys(const std::vector<valtype>& pubkeys, const SigningProvider& provider);
 
 /**

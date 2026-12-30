@@ -10,10 +10,13 @@
 // rules of block version 15 require.
 static_assert(HTLC_PREIMAGE_SIZE > 16 && HTLC_PREIMAGE_SIZE < 128, "HTLC_PREIMAGE_SIZE must be from 17 to 127");
 
-CScript CreateHTLCScript(
+namespace {
+//! Write the template for the two parties' items: public keys in a redeem script, key identifiers in the script of
+//! a script address.
+CScript WriteHTLCTemplate(
     const std::vector<unsigned char>& hash,
-    const CPubKey& receiver_pubkey,
-    const CPubKey& sender_pubkey,
+    const std::vector<unsigned char>& receiver_item,
+    const std::vector<unsigned char>& sender_item,
     int64_t timeout,
     HTLCForm form)
 {
@@ -30,17 +33,54 @@ CScript CreateHTLCScript(
     script << OP_SHA256;
     script << hash;
     script << OP_EQUALVERIFY;
-    script << receiver_pubkey;
+    script << receiver_item;
     script << OP_CHECKSIG;
     script << OP_ELSE;
     script << CScriptNum(timeout);
     script << OP_CHECKLOCKTIMEVERIFY;
     script << OP_DROP;
-    script << sender_pubkey;
+    script << sender_item;
     script << OP_CHECKSIG;
     script << OP_ENDIF;
 
     return script;
+}
+
+//! Read the template, whatever the two parties' items are. The caller judges the items.
+bool ReadHTLCTemplate(
+    const CScript& script,
+    std::vector<unsigned char>& hash_out,
+    std::vector<unsigned char>& receiver_item_out,
+    std::vector<unsigned char>& sender_item_out,
+    int64_t& timeout_out,
+    HTLCForm& form_out);
+} // anonymous namespace
+
+CScript CreateHTLCScript(
+    const std::vector<unsigned char>& hash,
+    const CPubKey& receiver_pubkey,
+    const CPubKey& sender_pubkey,
+    int64_t timeout,
+    HTLCForm form)
+{
+    return WriteHTLCTemplate(hash,
+                             std::vector<unsigned char>(receiver_pubkey.begin(), receiver_pubkey.end()),
+                             std::vector<unsigned char>(sender_pubkey.begin(), sender_pubkey.end()),
+                             timeout,
+                             form);
+}
+
+CScript CreateHTLCKeyIdScript(
+    const std::vector<unsigned char>& hash,
+    const uint256& receiver_key_id,
+    const uint256& sender_key_id,
+    int64_t timeout)
+{
+    return WriteHTLCTemplate(hash,
+                             std::vector<unsigned char>(receiver_key_id.begin(), receiver_key_id.end()),
+                             std::vector<unsigned char>(sender_key_id.begin(), sender_key_id.end()),
+                             timeout,
+                             HTLCForm::SECRET_32);
 }
 
 CScript CreateHTLCClaimScript(
@@ -75,19 +115,20 @@ CScript CreateHTLCRefundScript(
     return scriptSig;
 }
 
-bool ParseHTLCScript(
+namespace {
+bool ReadHTLCTemplate(
     const CScript& script,
     std::vector<unsigned char>& hash_out,
-    CPubKey& receiver_out,
-    CPubKey& sender_out,
+    std::vector<unsigned char>& receiver_item_out,
+    std::vector<unsigned char>& sender_item_out,
     int64_t& timeout_out,
     HTLCForm& form_out)
 {
     // Expected structure:
     //   OP_IF
-    //     [OP_SIZE <32> OP_EQUALVERIFY] OP_SHA256 <hash:32> OP_EQUALVERIFY <receiver_pubkey> OP_CHECKSIG
+    //     [OP_SIZE <32> OP_EQUALVERIFY] OP_SHA256 <hash:32> OP_EQUALVERIFY <receiver> OP_CHECKSIG
     //   OP_ELSE
-    //     <timeout> OP_CHECKLOCKTIMEVERIFY OP_DROP <sender_pubkey> OP_CHECKSIG
+    //     <timeout> OP_CHECKLOCKTIMEVERIFY OP_DROP <sender> OP_CHECKSIG
     //   OP_ENDIF
     //
     // The SECRET_32 form has the three items in brackets. The ANY_SECRET_SIZE form does not.
@@ -133,12 +174,10 @@ bool ParseHTLCScript(
     if (!script.GetOp(pc, opcode) || opcode != OP_EQUALVERIFY)
         return false;
 
-    // 5. <receiver_pubkey>
+    // 5. <receiver>
     if (!script.GetOp(pc, opcode, data))
         return false;
-    receiver_out = CPubKey(data.begin(), data.end());
-    if (!receiver_out.IsValid())
-        return false;
+    receiver_item_out = data;
 
     // 6. OP_CHECKSIG
     if (!script.GetOp(pc, opcode) || opcode != OP_CHECKSIG)
@@ -167,12 +206,10 @@ bool ParseHTLCScript(
     if (!script.GetOp(pc, opcode) || opcode != OP_DROP)
         return false;
 
-    // 11. <sender_pubkey>
+    // 11. <sender>
     if (!script.GetOp(pc, opcode, data))
         return false;
-    sender_out = CPubKey(data.begin(), data.end());
-    if (!sender_out.IsValid())
-        return false;
+    sender_item_out = data;
 
     // 12. OP_CHECKSIG
     if (!script.GetOp(pc, opcode) || opcode != OP_CHECKSIG)
@@ -185,6 +222,67 @@ bool ParseHTLCScript(
     // Should be at the end of the script
     if (pc != script.end())
         return false;
+
+    return true;
+}
+
+//! The branch a selector picks. The one byte 0x01, which OP_TRUE leaves, is the claim. An empty item, which
+//! OP_FALSE leaves, is the refund.
+enum class HTLCBranch { NONE, CLAIM, REFUND };
+
+HTLCBranch BranchOf(const std::vector<unsigned char>& selector)
+{
+    if (selector.size() == 1 && selector[0] == 1) {
+        return HTLCBranch::CLAIM;
+    }
+
+    if (selector.empty()) {
+        return HTLCBranch::REFUND;
+    }
+
+    return HTLCBranch::NONE;
+}
+} // anonymous namespace
+
+bool ParseHTLCScript(
+    const CScript& script,
+    std::vector<unsigned char>& hash_out,
+    CPubKey& receiver_out,
+    CPubKey& sender_out,
+    int64_t& timeout_out,
+    HTLCForm& form_out)
+{
+    std::vector<unsigned char> receiver_item;
+    std::vector<unsigned char> sender_item;
+
+    if (!ReadHTLCTemplate(script, hash_out, receiver_item, sender_item, timeout_out, form_out))
+        return false;
+
+    receiver_out = CPubKey(receiver_item.begin(), receiver_item.end());
+    sender_out = CPubKey(sender_item.begin(), sender_item.end());
+
+    return receiver_out.IsValid() && sender_out.IsValid();
+}
+
+bool ParseHTLCKeyIdScript(
+    const CScript& script,
+    std::vector<unsigned char>& hash_out,
+    uint256& receiver_out,
+    uint256& sender_out,
+    int64_t& timeout_out)
+{
+    std::vector<unsigned char> receiver_item;
+    std::vector<unsigned char> sender_item;
+    HTLCForm form;
+
+    if (!ReadHTLCTemplate(script, hash_out, receiver_item, sender_item, timeout_out, form))
+        return false;
+
+    if (form != HTLCForm::SECRET_32 || receiver_item.size() != uint256::size() || sender_item.size() != uint256::size())
+        return false;
+
+    receiver_out = uint256(receiver_item);
+    sender_out = uint256(sender_item);
 
     return true;
 }
@@ -213,16 +311,45 @@ int HTLCScriptSigArgsExpected(
         return -1;
     }
 
-    const std::vector<unsigned char>& selector = stack[stack.size() - 2];
-
-    // OP_TRUE leaves the one byte 0x01, which selects the claim branch.
-    if (selector.size() == 1 && selector[0] == 1) {
-        return 3;
+    // The claim takes the preimage and a signature below the selector, the refund a signature.
+    switch (BranchOf(stack[stack.size() - 2])) {
+        case HTLCBranch::CLAIM:  return 3;
+        case HTLCBranch::REFUND: return 2;
+        case HTLCBranch::NONE:   break;
     }
 
-    // OP_FALSE leaves an empty item, which selects the refund branch.
-    if (selector.empty()) {
-        return 2;
+    return -1;
+}
+
+int HTLCKeyIdArgsExpected(
+    const CScript& script,
+    const std::vector<std::vector<unsigned char>>& arguments)
+{
+    std::vector<unsigned char> hash;
+    uint256 receiver;
+    uint256 sender;
+    int64_t timeout;
+
+    if (!ParseHTLCKeyIdScript(script, hash, receiver, sender, timeout)) {
+        return -1;
+    }
+
+    // The script must be the one CreateHTLCKeyIdScript() writes for the fields.
+    if (script != CreateHTLCKeyIdScript(hash, receiver, sender, timeout)) {
+        return -1;
+    }
+
+    // The selector is the last argument, the one on top of the stack when the script starts.
+    if (arguments.empty()) {
+        return -1;
+    }
+
+    // The claim takes the preimage below the selector, the refund nothing: the parties' signatures are entries
+    // of the signature section.
+    switch (BranchOf(arguments.back())) {
+        case HTLCBranch::CLAIM:  return 2;
+        case HTLCBranch::REFUND: return 1;
+        case HTLCBranch::NONE:   break;
     }
 
     return -1;

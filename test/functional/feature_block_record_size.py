@@ -8,20 +8,21 @@ A block data file is a run of records: the network's message start, the size
 of the block in four bytes, and the block. A -reindex, a -loadblock and a
 bootstrap.dat all read such files through one function, which has no height at
 hand and so holds each record's size to one bound for every version of block.
-That bound was MAX_BLOCK_SIZE, 1,000,000 bytes. From block version 15 a
-superblock is measured apart from the rest of its block, each against a bound
-of its own, so a block can be larger than that. The reader's bound is now the
-two together, 5,000,000 bytes.
+A block's body is held to MAX_BLOCK_SIZE, 1,000,000 bytes. From block version
+15 a superblock is measured apart from the rest of its block, and from block
+version 16 its transactions' signature sections are too, each against a bound
+of its own, so a block can be larger than that. The reader's bound is the
+three together, 13,000,000 bytes.
 
 The reader holds the size in the record to the bound before it reads the
 block, and a record over it is passed over: its block is not read, and the
 blocks after it are dropped, their parent being missing. So the test does not
-need a block of 5,000,000 bytes. It writes that size into the record of an
+need a block of 13,000,000 bytes. It writes that size into the record of an
 ordinary block and reindexes:
 
-- With 5,000,000 in the record of block 6 the whole chain is read. The reader
+- With 13,000,000 in the record of block 6 the whole chain is read. The reader
   finds the next record where reading the block ended.
-- With 5,000,001 there the chain stops at block 5.
+- With 13,000,001 there the chain stops at block 5.
 """
 
 import os
@@ -38,7 +39,7 @@ TARGET_SPACING = 90
 # order the blocks were accepted, so in a chain mined by one node the record
 # at a position is the block at that height, with the genesis block first.
 REWRITTEN = 6
-LARGEST_BLOCK = 5000000
+LARGEST_BLOCK = 13000000
 
 
 class BlockRecordSizeTest(GridcoinTestFramework):

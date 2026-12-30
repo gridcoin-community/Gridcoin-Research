@@ -904,6 +904,84 @@ BOOST_AUTO_TEST_CASE(sidestake_v15_allocation_rules)
 }
 
 
+// From v16 a mandatory sidestake can name an address of a post-quantum form. Before it a node that does not know the
+// form reads no destination in such an entry and refuses it, so this node refuses it too, whatever the action. An
+// entry that names an elliptic-curve address is judged the same on both sides.
+BOOST_AUTO_TEST_CASE(sidestake_post_quantum_destination_waits_for_v16)
+{
+    constexpr int V16_TEST_HEIGHT = V15_TEST_HEIGHT + 1000;
+
+    grc_test::StateGuard state_guard; // nBestHeight
+    grc_test::V15HeightGuard v15(V15_TEST_HEIGHT);
+    const grc_test::ForcedArgGuard v16("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+    BOOST_REQUIRE_EQUAL(GetBlockV16Height(), V16_TEST_HEIGHT);
+
+    const std::vector<std::pair<std::string, CTxDestination>> new_forms = {
+        {"two-part address", TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51)))},
+        {"script address", ScriptAddressHash(uint256(std::vector<unsigned char>(32, 0x52)))},
+    };
+
+    for (const auto& [form, destination] : new_forms) {
+        for (const auto& [action_name, action] : std::vector<std::pair<std::string, GRC::ContractAction>> {
+                 {"ADD", GRC::ContractAction::ADD}, {"REMOVE", GRC::ContractAction::REMOVE}}) {
+            const GRC::Contract contract = MakeSideStakeContract(action, destination, GRC::Allocation(1, 10));
+            const std::string what = action_name + " to a " + form;
+
+            ExpectSideStakeVerdict(contract, V15_TEST_HEIGHT, false, what + " at v15");
+            ExpectSideStakeVerdict(contract, V16_TEST_HEIGHT - 1, false, what + " one block below v16");
+            ExpectSideStakeVerdict(contract, V16_TEST_HEIGHT, true, what + " at v16");
+            ExpectSideStakeVerdict(contract, V16_TEST_HEIGHT + 1, true, what + " above v16");
+        }
+    }
+
+    const GRC::Contract elliptic_curve
+        = MakeSideStakeContract(GRC::ContractAction::ADD, SideStakeDestination(0x41), GRC::Allocation(1, 10));
+
+    for (const int height : {V16_TEST_HEIGHT - 1, V16_TEST_HEIGHT}) {
+        ExpectSideStakeVerdict(elliptic_curve, height, true, strprintf("ADD to an elliptic-curve address at %d", height));
+    }
+}
+
+// At v16 the registry holds an accepted entry that names a post-quantum address as it holds any other: found by its
+// destination among the mandatory entries, and gone again when its block is disconnected.
+BOOST_AUTO_TEST_CASE(sidestake_post_quantum_destination_is_added_and_reverted)
+{
+    constexpr int V16_TEST_HEIGHT = V15_TEST_HEIGHT + 1000;
+
+    grc_test::StateGuard state_guard; // nBestHeight
+    grc_test::V15HeightGuard v15(V15_TEST_HEIGHT);
+    const grc_test::ForcedArgGuard v16("blockv16height", strprintf("%d", V16_TEST_HEIGHT));
+
+    const CTxDestination destination = TwoPartAddressHash(uint256(std::vector<unsigned char>(32, 0x51)));
+    const GRC::Contract contract = MakeSideStakeContract(GRC::ContractAction::ADD, destination, GRC::Allocation(1, 10));
+
+    ExpectSideStakeVerdict(contract, V16_TEST_HEIGHT, true, "ADD to a two-part address at v16");
+
+    LOCK(cs_main);
+
+    GRC::SideStakeRegistry& registry = GRC::GetSideStakeRegistry();
+
+    CMutableTransaction mtx;
+    mtx.vContracts.push_back(contract);
+    const CTransaction tx(mtx);
+
+    CBlockIndex index {};
+    index.nHeight = V16_TEST_HEIGHT;
+
+    BOOST_REQUIRE(registry.TryActive(destination, GRC::SideStake::FilterFlag::MANDATORY).empty());
+
+    registry.Add({contract, tx, &index});
+
+    const std::vector<GRC::SideStake_ptr> found = registry.TryActive(destination, GRC::SideStake::FilterFlag::MANDATORY);
+    BOOST_REQUIRE_EQUAL(found.size(), 1U);
+    BOOST_CHECK(found[0]->GetDestination() == destination);
+    BOOST_CHECK(found[0]->GetAllocation() == GRC::Allocation(1, 10));
+
+    registry.Revert({contract, tx, &index});
+
+    BOOST_CHECK(registry.TryActive(destination, GRC::SideStake::FilterFlag::MANDATORY).empty());
+}
+
 // The total check counts each destination once from v15: an ADD for a destination that already has an active
 // allocation is judged on the total it would leave, and a REMOVE never raises the total. Below v15 the old check
 // stands, which adds the contract's allocation to the active total whatever the action or destination.

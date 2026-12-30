@@ -2050,12 +2050,9 @@ struct WindowChain
     const LinkedTip late;
 };
 
-//! A transaction paying \p amount to \p key, its input made unique by \p salt.
-CTransaction PayTo(const CKey& key, const CAmount amount, const int64_t tx_time, const uint32_t salt)
+//! A transaction paying \p amount to \p script, its input made unique by \p salt.
+CTransaction PayToScript(const CScript& script, const CAmount amount, const int64_t tx_time, const uint32_t salt)
 {
-    CScript script;
-    script.SetDestination(CTxDestination(key.GetPubKey().GetID()));
-
     CMutableTransaction mtx;
     mtx.nTime = tx_time;
     mtx.vin.resize(1);
@@ -2063,6 +2060,21 @@ CTransaction PayTo(const CKey& key, const CAmount amount, const int64_t tx_time,
     mtx.vout.emplace_back(amount, script);
 
     return CTransaction(mtx);
+}
+
+//! The script that pays the address of \p key.
+CScript KeyHashScript(const CKey& key)
+{
+    CScript script;
+    script.SetDestination(CTxDestination(key.GetPubKey().GetID()));
+
+    return script;
+}
+
+//! A transaction paying \p amount to \p key, its input made unique by \p salt.
+CTransaction PayTo(const CKey& key, const CAmount amount, const int64_t tx_time, const uint32_t salt)
+{
+    return PayToScript(KeyHashScript(key), amount, tx_time, salt);
 }
 
 //! A version 2 vote for \p poll_txid whose claim names output 0 of \p coin, signed by \p key, which \p coin pays.
@@ -4311,6 +4323,215 @@ BOOST_AUTO_TEST_CASE(active_vote_weight_takes_a_superblock_inside_the_poll_from_
     // walked divided by their number, rounded down.
     BOOST_CHECK_EQUAL(*two, CAmount {721342938154026});
     BOOST_CHECK_EQUAL(*three, CAmount {562592185929844});
+}
+
+//
+// The solver knows the two post-quantum output shapes (OP_1 or OP_2, then a 32-byte push). Until a later stage gives a
+// vote's or a poll's claim a post-quantum form, the three readers below take an output of either shape as they take an
+// output of a script that no version knows (here OP_3 and a 32-byte push): a claim names a key, the output is not at
+// that key's address, and so it carries no weight and proves no balance. None of the three reads the v16 height.
+//
+namespace {
+//! What a tally found: the votes it counted, their weight, and the votes it refused.
+struct TallyOutcome
+{
+    size_t m_votes;
+    GRC::PollResult::Weight m_total_weight;
+    size_t m_invalid_votes;
+
+    bool operator==(const TallyOutcome& other) const
+    {
+        return m_votes == other.m_votes
+            && m_total_weight == other.m_total_weight
+            && m_invalid_votes == other.m_invalid_votes;
+    }
+};
+
+//! The script of an opcode and a push of 32 bytes: a post-quantum shape for OP_1 and OP_2, none for OP_3.
+CScript OpcodeAndHashPush(const opcodetype opcode)
+{
+    return CScript() << opcode << std::vector<unsigned char>(32, 0x51);
+}
+
+//! The tally of a poll with one vote of \p key, whose claim names output 0 of a coin of 100 that pays \p coin_script.
+TallyOutcome TallyOfAVoteThatClaims(const CScript& coin_script, const CKey& key)
+{
+    grc_test::StateGuard guard;
+    RegistryReset reset;
+    LOCK(cs_main);
+
+    const unsigned int bits = pindexGenesisBlock->nBits;
+    const int64_t t0 = GetAdjustedTime() - DAY;
+    const PollTx poll = MakePollTx("Title", t0);
+    const CTransaction coin = PayToScript(coin_script, 100 * COIN, t0, 1);
+    const CTransaction vote = MakeClaimedVoteTx(poll.tx.GetHash(), coin, key, t0 + 60);
+    const LinkedTip polled = LinkBlock(pindexGenesisBlock, t0, GRC::Claim(), {poll.tx, coin}, bits);
+    const LinkedTip voted = LinkBlock(polled.m_pindex, t0 + 60, GRC::Claim(), {vote}, bits);
+    const LinkedTip above = LinkBlock(voted.m_pindex, t0 + 120, GRC::Claim(), {}, bits);
+    const TxIndexScope poll_indexed(poll.tx, polled.m_tx_positions[0]);
+    const TxIndexScope coin_indexed(coin, polled.m_tx_positions[1]);
+    const TxIndexScope vote_indexed(vote, voted.m_tx_positions[0]);
+    grc_test::V15HeightGuard v15(0);
+    GRC::GetPollRegistry().Add({poll.contract, poll.tx, polled.m_pindex});
+    GRC::GetPollRegistry().Add({vote.vContracts[0], vote, voted.m_pindex});
+
+    const GRC::PollResultOption result = GRC::PollResult::BuildFor(TakeSnapshot(poll.tx.GetHash(), above.m_pindex));
+    BOOST_REQUIRE(result);
+
+    return {result->m_votes.size(), result->m_total_weight, result->m_invalid_votes};
+}
+
+//! The tally of a poll with one vote of \p key, whose claim names a coin of 100 at the key's address that a
+//! transaction of a coinstake's form then spent: 60 back to the key's address and 40 to \p other_script.
+TallyOutcome TallyOfAVoteWhoseCoinWasStakedTo(const CScript& other_script, const CKey& key)
+{
+    grc_test::StateGuard guard;
+    RegistryReset reset;
+    LOCK(cs_main);
+
+    const unsigned int bits = pindexGenesisBlock->nBits;
+    const int64_t t0 = GetAdjustedTime() - DAY;
+    const PollTx poll = MakePollTx("Title", t0);
+    const CTransaction coin = PayTo(key, 100 * COIN, t0, 1);
+
+    CMutableTransaction mtx_stake;
+    mtx_stake.nTime = t0 + 30;
+    mtx_stake.vin.resize(1);
+    mtx_stake.vin[0].prevout = COutPoint(coin.GetHash(), 0);
+    mtx_stake.vout.resize(3);
+    mtx_stake.vout[0].SetEmpty();
+    mtx_stake.vout[1] = CTxOut(60 * COIN, KeyHashScript(key));
+    mtx_stake.vout[2] = CTxOut(40 * COIN, other_script);
+    const CTransaction stake(mtx_stake);
+    BOOST_REQUIRE(stake.IsCoinStake());
+
+    const CTransaction vote = MakeClaimedVoteTx(poll.tx.GetHash(), coin, key, t0 + 60);
+    const LinkedTip polled = LinkBlock(pindexGenesisBlock, t0, GRC::Claim(), {poll.tx, coin}, bits);
+    const LinkedTip staked = LinkBlock(polled.m_pindex, t0 + 30, GRC::Claim(), {stake}, bits);
+    const LinkedTip voted = LinkBlock(staked.m_pindex, t0 + 60, GRC::Claim(), {vote}, bits);
+    const LinkedTip above = LinkBlock(voted.m_pindex, t0 + 120, GRC::Claim(), {}, bits);
+    const TxIndexScope poll_indexed(poll.tx, polled.m_tx_positions[0]);
+    const TxIndexScope coin_indexed(coin, polled.m_tx_positions[1]);
+    const TxIndexScope stake_indexed(stake, staked.m_tx_positions[0]);
+    const TxIndexScope vote_indexed(vote, voted.m_tx_positions[0]);
+
+    // The coin's output is spent by the stake.
+    {
+        CTxDB txdb;
+        CTxIndex coin_index;
+        BOOST_REQUIRE(txdb.ReadTxIndex(coin.GetHash(), coin_index));
+        coin_index.vSpent[0] = staked.m_tx_positions[0];
+        BOOST_REQUIRE(txdb.UpdateTxIndex(coin.GetHash(), coin_index));
+    }
+
+    grc_test::V15HeightGuard v15(0);
+    GRC::GetPollRegistry().Add({poll.contract, poll.tx, polled.m_pindex});
+    GRC::GetPollRegistry().Add({vote.vContracts[0], vote, voted.m_pindex});
+
+    const GRC::PollResultOption result = GRC::PollResult::BuildFor(TakeSnapshot(poll.tx.GetHash(), above.m_pindex));
+    BOOST_REQUIRE(result);
+
+    return {result->m_votes.size(), result->m_total_weight, result->m_invalid_votes};
+}
+
+//! Whether the registry takes a poll of \p key whose eligibility claim names output 0 of a coin of the required
+//! balance that pays \p coin_script.
+bool APollIsProvedByACoinThatPays(const CScript& coin_script, const CKey& key)
+{
+    grc_test::StateGuard guard;
+    RegistryReset reset;
+    LOCK(cs_main);
+
+    const unsigned int bits = pindexGenesisBlock->nBits;
+    const int64_t t0 = GetAdjustedTime() - DAY;
+    const CTransaction coin = PayToScript(coin_script, GRC::POLL_REQUIRED_BALANCE, t0, 1);
+    const LinkedTip funded = LinkBlock(pindexGenesisBlock, t0, GRC::Claim(), {coin}, bits);
+    const TxIndexScope coin_indexed(coin, funded.m_tx_positions[0]);
+
+    GRC::Poll poll(
+        GRC::PollType::SURVEY,
+        GRC::PollWeightType::BALANCE,
+        GRC::PollResponseType::YES_NO_ABSTAIN,
+        7,
+        "Title",
+        "https://gridcoin.us",
+        "Question?",
+        GRC::Poll::ChoiceList(),
+        0,
+        Fraction());
+
+    CMutableTransaction mtx;
+    mtx.nTime = t0 + 60;
+
+    GRC::AddressClaim address_claim;
+    address_claim.m_public_key = key.GetPubKey();
+    address_claim.m_outpoints = {COutPoint(coin.GetHash(), 0)};
+    CKey signer = key; // AddressClaim::Sign takes a mutable key.
+    BOOST_REQUIRE(address_claim.Sign(signer, GRC::PackPollMessage(poll, CTransaction(mtx))));
+
+    GRC::PollEligibilityClaim claim;
+    claim.m_version = GRC::PollEligibilityClaim::CURRENT_VERSION;
+    claim.m_balance_claim.m_address_claims.push_back(std::move(address_claim));
+
+    // Claim version 2 and payload version 3, which this suite's chain asks for from its first block.
+    const GRC::Contract contract = GRC::MakeContract<GRC::PollPayload>(
+        uint32_t {2}, GRC::ContractAction::ADD, uint32_t {3}, std::move(poll), std::move(claim));
+    mtx.vContracts.push_back(contract);
+
+    int DoS = 0;
+
+    return GRC::GetPollRegistry().Validate(contract, CTransaction(mtx), DoS);
+}
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(a_claimed_output_of_a_post_quantum_shape_counts_as_one_of_an_unknown_script)
+{
+    CKey key;
+    key.MakeNewKey(true);
+
+    // A coin at the key's address is the claim's own case: one vote of 100.
+    const TallyOutcome at_the_key = TallyOfAVoteThatClaims(KeyHashScript(key), key);
+    BOOST_CHECK_EQUAL(at_the_key.m_votes, 1U);
+    // sign-compare checked: m_total_weight is Weight (uint64_t); 100 * COIN is a positive constant, so the cast keeps its value.
+    BOOST_CHECK_EQUAL(at_the_key.m_total_weight, static_cast<GRC::PollResult::Weight>(100 * COIN));
+
+    const TallyOutcome unknown_script = TallyOfAVoteThatClaims(OpcodeAndHashPush(OP_3), key);
+    BOOST_CHECK_EQUAL(unknown_script.m_total_weight, 0U);
+    BOOST_CHECK(!(unknown_script == at_the_key));
+
+    BOOST_CHECK(TallyOfAVoteThatClaims(OpcodeAndHashPush(OP_1), key) == unknown_script);
+    BOOST_CHECK(TallyOfAVoteThatClaims(OpcodeAndHashPush(OP_2), key) == unknown_script);
+}
+
+BOOST_AUTO_TEST_CASE(a_staked_coins_output_of_a_post_quantum_shape_counts_as_one_of_an_unknown_script)
+{
+    CKey key;
+    key.MakeNewKey(true);
+
+    // Both of the stake's outputs at the key's address: the whole 100 is still the voter's.
+    const TallyOutcome at_the_key = TallyOfAVoteWhoseCoinWasStakedTo(KeyHashScript(key), key);
+    BOOST_CHECK_EQUAL(at_the_key.m_votes, 1U);
+    // sign-compare checked: m_total_weight is Weight (uint64_t); the products are positive constants, so the casts keep their values.
+    BOOST_CHECK_EQUAL(at_the_key.m_total_weight, static_cast<GRC::PollResult::Weight>(100 * COIN));
+
+    // The 40 that went to a script no version knows is not at the key's address: 60 is left.
+    const TallyOutcome unknown_script = TallyOfAVoteWhoseCoinWasStakedTo(OpcodeAndHashPush(OP_3), key);
+    BOOST_CHECK_EQUAL(unknown_script.m_votes, 1U);
+    BOOST_CHECK_EQUAL(unknown_script.m_total_weight, static_cast<GRC::PollResult::Weight>(60 * COIN));
+
+    BOOST_CHECK(TallyOfAVoteWhoseCoinWasStakedTo(OpcodeAndHashPush(OP_1), key) == unknown_script);
+    BOOST_CHECK(TallyOfAVoteWhoseCoinWasStakedTo(OpcodeAndHashPush(OP_2), key) == unknown_script);
+}
+
+BOOST_AUTO_TEST_CASE(a_polls_claimed_output_of_a_post_quantum_shape_proves_no_balance)
+{
+    CKey key;
+    key.MakeNewKey(true);
+
+    BOOST_CHECK(APollIsProvedByACoinThatPays(KeyHashScript(key), key));
+    BOOST_CHECK(!APollIsProvedByACoinThatPays(OpcodeAndHashPush(OP_3), key));
+    BOOST_CHECK(!APollIsProvedByACoinThatPays(OpcodeAndHashPush(OP_1), key));
+    BOOST_CHECK(!APollIsProvedByACoinThatPays(OpcodeAndHashPush(OP_2), key));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

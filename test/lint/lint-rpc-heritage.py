@@ -293,7 +293,7 @@ def fingerprint(name):
 
 
 # Buckets whose surface is fingerprint-tracked. removed-upstream is a fingerprinted sibling of
-# mixed: upstream-derived RPCs that current upstream deleted (legacy-wallet sunset, alert system,
+# mixed: upstream-derived RPCs that current upstream deleted (legacy-wallet sunset,
 # the account family, signrawtransaction split, ...). They have no current backport target, but
 # they are frozen Bitcoin-lineage forks -- the fingerprint pins the frozen surface so any change
 # (including a deliberate pull up to the last valid pre-removal upstream version) is a controlled,

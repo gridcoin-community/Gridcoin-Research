@@ -14,6 +14,7 @@
 #include "util.h"
 #include "consensus/validation.h"
 #include "script/interpreter.h"
+#include "script/standard.h"
 
 #include <node/blockstorage.h>
 
@@ -803,6 +804,24 @@ bool GRC::CheckProofOfStakeV8(
 
     if (!VerifySignature(txPrev, tx, SCRIPT_VERIFY_P2SH, 0, 0))
         return state.DoS(100, error("%s: VerifySignature failed on coinstake %s", __func__, tx.GetHash().ToString()));
+
+    // From block version 16 a coin at a two-part or a script address is not staked yet. The check above runs the
+    // coin's script with the P2SH flag alone, and a script of either shape is true there for an empty input
+    // script, whoever offers it. sigsection::CheckInputs() refuses such a coinstake when the block is connected;
+    // this refuses it before the block is stored. The stage that has the staking key of such a coin sign the block
+    // replaces both. The check above has shown that the coinstake's first input names an output of txPrev.
+    if (Block.nVersion >= 16) {
+        txnouttype kernel_type;
+        std::vector<std::vector<unsigned char>> solutions;
+
+        if (Solver(txPrev.vout[prevout.n].scriptPubKey, kernel_type, solutions)
+            && IsPostQuantumOutputType(kernel_type))
+        {
+            return state.DoS(100, error("%s: the kernel of coinstake %s is a coin at a post-quantum address",
+                                        __func__, tx.GetHash().ToString()),
+                             "bad-cs-new-form-kernel");
+        }
+    }
 
     // Check times
     if (tx.nTime < txPrev.nTime)

@@ -1012,13 +1012,17 @@ void SetupServerArgs()
     argsman.AddArg("-enforcecanonical", "Enforce transaction scripts to use canonical PUSH operators (default: 1)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
-    argsman.AddArg("-alertnotify=<cmd>", "Execute command when a relevant alert is received or we see a really long fork"
-                                         " (%s in cmd is replaced by message)",
+    argsman.AddArg("-alertnotify=<cmd>", "Retired with the alert system. The setting is accepted and does nothing",
                    ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::OPTIONS);
 #endif
     argsman.AddArg("-blockminsize=<n>", "Set minimum block size in bytes (default: 0)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
     argsman.AddArg("-blockmaxsize=<n>", strprintf("Set maximum block size in bytes (default: %u)", MAX_BLOCK_SIZE_GEN/2),
+                   ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
+    argsman.AddArg("-blockmaxsigsectionsize=<n>",
+                   strprintf("Set the most bytes of signature sections taken into a block this node stakes, apart from "
+                             "-blockmaxsize (default: %u, maximum: %u)",
+                             DEFAULT_BLOCK_MAX_SIGSECTION_SIZE, MAX_BLOCK_SIGSECTION_SIZE),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
     argsman.AddArg("-disableupdatecheck", "Optional: Disable update checks by wallet",
                    ArgsManager::ALLOW_ANY | ArgsManager::IMMEDIATE_EFFECT | ArgsManager::SETTING_FREE,
@@ -1254,7 +1258,10 @@ void SetupServerArgs()
     argsman.AddArg("-bantime=<n>", strprintf("Default duration (in seconds) of manually configured bans (default: %u)",
                                              DEFAULT_MISBEHAVING_BANTIME),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
-    argsman.AddArg("-maxreceivebuffer=<n>", "Maximum per-connection receive buffer, <n>*1000 bytes (default: 5000)",
+    argsman.AddArg("-maxreceivebuffer=<n>",
+                   strprintf("Maximum per-connection receive buffer, <n>*1000 bytes (default: %u, minimum: %u). "
+                             "Each connection can hold this much in memory: 2 GB for 125 connections at the default",
+                             DEFAULT_MAX_RECEIVE_BUFFER, MIN_MAX_RECEIVE_BUFFER),
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
     argsman.AddArg("-maxsendbuffer=<n>", "Maximum per-connection send buffer, <n>*1000 bytes (default: 1000)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::CONNECTION);
@@ -1453,6 +1460,13 @@ void SetupServerArgs()
     // full lifecycle can be exercised end-to-end. Read via GetBlockV15Height
     // in chainparams.cpp.
     hidden_args.emplace_back("-blockv15height");
+
+    // Regtest override for the v16 gate, the height from which the rules of the
+    // post-quantum transition apply. The chain's value is
+    // std::numeric_limits<int>::max() until a release sets it. Read through
+    // GetBlockV16Height() in chainparams.cpp. It must not be below
+    // -blockv15height: AppInit2 refuses to start otherwise.
+    hidden_args.emplace_back("-blockv16height");
 
     // Regtest override for the message contract disable height.
     // The default chainparams value is std::numeric_limits<int>::max() until
@@ -2192,6 +2206,14 @@ bool AppInit2(ThreadHandlerPtr threads)
         PEER_TIMEOUT = nNewPeerTimeout;
     }
 
+    // The receive limit is never under the largest block. A lower setting is raised, and the log says so.
+    if (gArgs.IsArgSet("-maxreceivebuffer")
+        && gArgs.GetArg("-maxreceivebuffer", DEFAULT_MAX_RECEIVE_BUFFER) < MIN_MAX_RECEIVE_BUFFER)
+    {
+        LogPrintf("-maxreceivebuffer=%s is under the least the receive limit can be: %u is used",
+                  gArgs.GetArg("-maxreceivebuffer", ""), MIN_MAX_RECEIVE_BUFFER);
+    }
+
     if (gArgs.IsArgSet("-paytxfee"))
     {
         if (!ParseMoney(gArgs.GetArg("-paytxfee", ""), nTransactionFee))
@@ -2227,12 +2249,19 @@ bool AppInit2(ThreadHandlerPtr threads)
         }
     }
 
+    // The alert system is retired. -alertnotify is still accepted, so that a configuration file
+    // that has it does not stop the node from starting, and it does nothing. Say so once here.
+    if (gArgs.IsArgSet("-alertnotify")) {
+        InitWarning(_("Warning: -alertnotify is set and does nothing. The alert system is retired. "
+                      "Remove the setting from the configuration file or the command line."));
+    }
+
 #ifdef WIN32
     // runCommand() hands a command to the wide-character API, so it refuses one that is not
     // UTF-8 -- from a configuration file saved in a legacy code page -- and logs that each time
     // the command would have run. Say so once here, where the operator will see it.
     // GetArgs, not GetArg: -shutdownnotify runs every value it is given.
-    for (const char* notify : {"-alertnotify", "-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
+    for (const char* notify : {"-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
                                "-shutdownnotify", "-startupnotify", "-walletnotify"}) {
         for (const std::string& cmd : gArgs.GetArgs(notify)) {
             try {
@@ -2274,6 +2303,16 @@ bool AppInit2(ThreadHandlerPtr threads)
     LogPrintf("Block version 13 hard fork configured for block %d", Params().GetConsensus().BlockV13Height);
     LogPrintf("Block version 14 hard fork configured for block %d", Params().GetConsensus().BlockV14Height);
     LogPrintf("Block version 15 hard fork configured for block %d", GetBlockV15Height());
+    LogPrintf("Block version 16 hard fork configured for block %d", GetBlockV16Height());
+
+    // A block's version rises with its height, so the v16 gate cannot come
+    // before the v15 gate: between the two no block version would be valid.
+    // Only an override can ask for that. Refused, not clamped, so that the node
+    // that is configured wrongly is the one that says so.
+    if (GetBlockV16Height() < GetBlockV15Height()) {
+        return InitError(strprintf(_("-blockv16height (%d) must not be below -blockv15height (%d)."),
+                                   GetBlockV16Height(), GetBlockV15Height()));
+    }
 
     // Same rationale as the heights above and the retention below: this value is
     // consensus-affecting and carries a hidden regtest override, so a

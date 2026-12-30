@@ -68,8 +68,6 @@
     {"name": "encryptwallet", "reason": "Makes key material only on an unencrypted wallet; an encrypted one refuses it."},
     {"name": "makekeypair", "reason": "Returns a fresh random key it never stores; no wallet key is read or written."},
     {"name": "signrawtransactionwithkey", "reason": "Signs only with the private keys the caller passes, in a keystore of their own."},
-    {"name": "sendalert", "reason": "Signs with the alert key the caller passes."},
-    {"name": "sendalert2", "reason": "Signs with the alert key the caller passes."},
     {"name": "walletlock", "reason": "Discards the master key; reads no key."},
     {"name": "walletpassphrase", "reason": "The unlock itself, proved by the passphrase. A full unlock reads the HD seeds to make again keys whose records do not open (CWallet::RepairFromSeeds); one for staking only reads no key."},
     {"name": "walletpassphrasechange", "reason": "Re-encrypts the master key, proved by the old passphrase."},

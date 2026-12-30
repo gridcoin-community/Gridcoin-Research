@@ -45,6 +45,12 @@ struct Params {
       * decision. See doc/consensus.md.
       */
     int BlockV15Height;
+    /** Block height at which v16 blocks are created: the gate of the
+      * post-quantum transition. std::numeric_limits<int>::max() keeps every
+      * rule behind it inert until a mandatory release sets the height. It is
+      * never below BlockV15Height.
+      */
+    int BlockV16Height;
     /** Retention window (in blocks) after which a PENDING pool registration
       * or a POOL_APPROVE OPEN pre-authorization is treated as expired for
       * query and takeover-defense purposes. Pure query-time check, no state

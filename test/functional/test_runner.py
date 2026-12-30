@@ -84,6 +84,8 @@ TEST_FRAMEWORK_MODULES = [
     "test_node",
     "port_window",
     "test_framework",
+    "messages",
+    "pq",
 ]
 
 EXTENDED_SCRIPTS = [
@@ -233,6 +235,13 @@ BASE_SCRIPTS = [
     # p2p_message_exceptions.py: a malformed message is logged to debug.log;
     # it does not set the node's warning string or write to stderr.
     'p2p_message_exceptions.py',
+    # p2p_receive_limit.py: a message of 6,000,000 bytes is read, 20,000,000
+    # bytes in one burst are all processed, and a header for a message that
+    # could not complete within the limit is refused.
+    'p2p_receive_limit.py',
+    # p2p_alert_ignored.py: an "alert" from a peer of an earlier release is an
+    # unknown command; it costs the sender nothing and is not read.
+    'p2p_alert_ignored.py',
     'p2p_mempool_request.py',
     'p2p_block_tx_relay.py',
     'p2p_part_announcement.py',
@@ -348,6 +357,16 @@ BASE_SCRIPTS = [
     'feature_reorg.py',
     # feature_v15_six_heights.py: all six v15 heights at one block, the first superblocks past it, and a reorg back.
     'feature_v15_six_heights.py',
+    # feature_v16_gate.py: a block's version below the v16 gate and from it; a node with no v16 height refuses the
+    # first block at the gate; a v16 height below the v15 height is refused at startup.
+    'feature_v16_gate.py',
+    # feature_v16_addresses.py: the two address forms of block version 16; the node reads the strings at any height,
+    # and books one, and pays, relays and mines an output to one, only when the next block is version 16.
+    'feature_v16_addresses.py',
+    # feature_v16_transaction_form.py: the version 3 transaction and its signature section; below the gate a section
+    # is refused and nothing else changes, and from it a spend of a new-form coin that breaks one rule of the
+    # section is refused for that rule.
+    'feature_v16_transaction_form.py',
     # feature_reorg_conflicted.py: a wallet transaction conflicted by a block
     # stops being conflicted when that block is disconnected, provided whatever
     # took its outpoint went with the block; also the refused, descendant and
@@ -383,7 +402,7 @@ BASE_SCRIPTS = [
     # imports them and restores the whole chain.
     'feature_reindex_interrupted.py',
     # feature_block_record_size.py: a reader of block data files takes a record
-    # whose size is the largest block's, 5,000,000 bytes, and passes over one
+    # whose size is the largest block's, 13,000,000 bytes, and passes over one
     # that gives a byte more.
     'feature_block_record_size.py',
     # feature_reindex_loadblock.py: -reindex together with -loadblock is

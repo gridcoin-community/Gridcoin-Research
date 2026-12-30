@@ -277,8 +277,9 @@ public:
     //! value (pure conversion; no chain state read).
     virtual double getBlockDifficulty(uint32_t target_bits) = 0;
 
-    //! Status-bar message of the alert with the given hash, or an empty
-    //! string when no such alert exists.
+    //! Always an empty string. The alert system is retired, and the method
+    //! stays because a released ordinal of the IPC schema cannot be dropped.
+    //! No production callers.
     virtual std::string getAlertStatusBarMessage(const uint256& hash) = 0;
 
     //! Current ban list.
@@ -381,8 +382,9 @@ public:
     using BannedListChangedFn = std::function<void()>;
     virtual std::unique_ptr<Handler> handleBannedListChanged(BannedListChangedFn fn) = 0;
 
-    //! Register a handler for alert changes. The hash is a key; consumers
-    //! refetch the alert body through query methods.
+    //! Gives a handler that is never called. The alert system is retired, and
+    //! the method stays because a released ordinal of the IPC schema cannot be
+    //! dropped. No production callers.
     using NotifyAlertChangedFn = std::function<void(const uint256& hash, ChangeType status)>;
     virtual std::unique_ptr<Handler> handleNotifyAlertChanged(NotifyAlertChangedFn fn) = 0;
 

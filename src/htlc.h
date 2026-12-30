@@ -113,4 +113,48 @@ int HTLCScriptSigArgsExpected(
     const CScript& redeem_script,
     const std::vector<std::vector<unsigned char>>& stack);
 
+/**
+ * Create the script of an HTLC at a script address (block version 16). It is the template of the SECRET_32 form with
+ * each party named by the 32-byte identifier of its key where a redeem script has the key: inside the script of a
+ * script address a check names a key by its identifier, and the key's signature is in the transaction's signature
+ * section.
+ *
+ * A spend shows the script with its arguments. A claim's arguments are the preimage and then the selector of the
+ * claim branch, the one byte 0x01. A refund's argument is the selector of the refund branch alone, an empty item.
+ *
+ * The timeout is written as pushed bytes. For a timeout of 1 to 16 the block's script rules ask for the number's
+ * own opcode, so the refund branch of such a script fails. Every such time is long past; a caller that takes a
+ * timeout from a user refuses those values.
+ */
+CScript CreateHTLCKeyIdScript(
+    const std::vector<unsigned char>& hash,
+    const uint256& receiver_key_id,
+    const uint256& sender_key_id,
+    int64_t timeout);
+
+/**
+ * Parse the script of an HTLC at a script address.
+ *
+ * @return true if the script matches the HTLC template in the SECRET_32 form with two 32-byte items for the parties
+ */
+bool ParseHTLCKeyIdScript(
+    const CScript& script,
+    std::vector<unsigned char>& hash_out,
+    uint256& receiver_out,
+    uint256& sender_out,
+    int64_t& timeout_out);
+
+/**
+ * Get the number of arguments that a spend of an HTLC at a script address shows with the script. The memory pool
+ * takes such a spend as standard in these two forms and no other.
+ *
+ * @param script     The script shown.
+ * @param arguments  The arguments shown, in order, the selector last.
+ * @return 2 for a claim and 1 for a refund; -1 if the script is not the script CreateHTLCKeyIdScript() writes for
+ * the fields ParseHTLCKeyIdScript() reads from it, or the last argument is neither selector.
+ */
+int HTLCKeyIdArgsExpected(
+    const CScript& script,
+    const std::vector<std::vector<unsigned char>>& arguments);
+
 #endif // GRIDCOIN_HTLC_H

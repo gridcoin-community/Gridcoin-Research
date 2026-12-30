@@ -4,6 +4,7 @@
 
 #include <vector>
 #include <sstream>
+#include <random.h>
 #include <script/interpreter.h>
 #include <util/strencodings.h>
 #include <boost/algorithm/string/classification.hpp>
@@ -626,6 +627,47 @@ BOOST_AUTO_TEST_CASE(script_FindAndDelete)
     expect = ScriptFromHex("03feed");
     BOOST_CHECK_EQUAL(s.FindAndDelete(d), 1);
     BOOST_CHECK(s == expect);
+}
+
+// The signature cache also remembers verdicts named by one hash. One that was remembered is found,
+// one that was not is not, and the cache holds no more of them than its bound.
+//
+// The cache is the process's one, and this case leaves it full of names no other case asks for. A full
+// cache lets a name go at random for each one it takes, so the cases that count on a verdict staying
+// remembered (consensus_sigsection_tests, connectinputs_tests) run before this suite, as the list of
+// test sources orders them.
+BOOST_AUTO_TEST_CASE(a_verdict_named_by_a_hash_is_remembered_within_the_caches_bound)
+{
+    const int64_t bound = ResolveMaxSigCacheSize();
+
+    BOOST_REQUIRE_GT(bound, 0);
+
+    const uint256 remembered = GetRandHash();
+    const uint256 never_seen = GetRandHash();
+
+    BOOST_CHECK(!IsRememberedVerified(remembered));
+
+    RememberVerified(remembered);
+
+    BOOST_CHECK(IsRememberedVerified(remembered));
+    BOOST_CHECK(!IsRememberedVerified(never_seen));
+
+    // More names than the cache holds: what it keeps of them is within its bound.
+    std::vector<uint256> names(bound + 500);
+
+    for (uint256& name : names) {
+        name = GetRandHash();
+        RememberVerified(name);
+    }
+
+    int64_t kept = 0;
+
+    for (const uint256& name : names) {
+        kept += IsRememberedVerified(name) ? 1 : 0;
+    }
+
+    BOOST_CHECK_LE(kept, bound);
+    BOOST_CHECK_GT(kept, 0);
 }
 
 // -maxsigcachesize resolution. The value is operator-supplied and feeds an
