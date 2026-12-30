@@ -371,6 +371,44 @@ struct GuiStateInner : interfaces::Init {
     GuiStateStore& m_store;
 };
 
+//! A GuiState whose changed subscription does not end at once: the Handler's
+//! destructor sets \p ending, then waits until it is released, or 20 s, which
+//! only bounds a failing run. It does not keep the client's fn: releasing one
+//! waits for the event loop, so a failing run would never finish.
+struct SlowEndingGuiState : StoringGuiState {
+    SlowEndingGuiState(GuiStateStore& store, std::promise<void>& ending, std::shared_future<void> release)
+        : StoringGuiState(store), m_ending(ending), m_release(std::move(release))
+    {
+    }
+
+    std::unique_ptr<interfaces::Handler> handleChanged(ChangedFn /*fn*/) override
+    {
+        return interfaces::MakeCleanupHandler([ending = &m_ending, release = m_release]() {
+            ending->set_value();
+            release.wait_for(std::chrono::seconds{20});
+        });
+    }
+
+    std::promise<void>& m_ending;
+    std::shared_future<void> m_release;
+};
+
+struct SlowEndingInner : interfaces::Init {
+    SlowEndingInner(GuiStateStore& store, std::promise<void>& ending, std::shared_future<void> release)
+        : m_store(store), m_ending(ending), m_release(std::move(release))
+    {
+    }
+
+    std::unique_ptr<interfaces::GuiState> makeGuiState() override
+    {
+        return std::make_unique<SlowEndingGuiState>(m_store, m_ending, m_release);
+    }
+
+    GuiStateStore& m_store;
+    std::promise<void>& m_ending;
+    std::shared_future<void> m_release;
+};
+
 using namespace std::chrono_literals;
 
 //! Long enough for the node's cache timer to have acted on anything it was
@@ -1281,6 +1319,45 @@ BOOST_AUTO_TEST_CASE(a_dropped_gui_connection_ends_its_subscription)
     std::this_thread::sleep_for(TIMER_CHANCE);
     BOOST_CHECK_EQUAL(compute.chain_calls.load(), chain_calls);
     BOOST_CHECK_EQUAL(compute.cs_main_runs.load(), runs);
+}
+
+// A GUI and a node that stop at the same time: the node drops the connection
+// while it is still ending one of the GUI's subscriptions. The drop does not wait
+// for the subscription to end, and both sides finish.
+BOOST_AUTO_TEST_CASE(a_connection_drops_while_its_subscription_is_ending)
+{
+    GuiStateStore store;
+    std::promise<void> ending;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+
+    interfaces::NodeIdentity id;
+    id.network = "main";
+    WireLink link([&, slot = ipc::MakeAttachSlot()](int) -> std::unique_ptr<interfaces::Init> {
+        return ipc::MakeServeInit(std::make_unique<SlowEndingInner>(store, ending, released), "the-cookie", id, slot, {});
+    });
+    BOOST_REQUIRE(ipc::ClientHandshake(*link.client, "the-cookie", "main").ok);
+
+    std::unique_ptr<interfaces::GuiState> gui_state = link.client->makeGuiState();
+    BOOST_REQUIRE(gui_state);
+    std::unique_ptr<interfaces::Handler> handler = gui_state->handleChanged([](const interfaces::GuiStateSnapshot&) {});
+    BOOST_REQUIRE(handler);
+
+    // The GUI ends its subscription; the node is in the middle of it.
+    std::thread gui([&handler] { handler.reset(); });
+    const bool is_ending = ending.get_future().wait_for(20s) == std::future_status::ready;
+
+    // The node drops the connection. Every wait here is over before the first
+    // check, so a failure leaves no thread behind.
+    std::future<void> drop = std::async(std::launch::async, [&link] { link.server->disconnectIncoming(); });
+    const bool dropped = drop.wait_for(10s) == std::future_status::ready;
+
+    release.set_value();
+    drop.get();
+    gui.join();
+
+    BOOST_CHECK(is_ending);
+    BOOST_CHECK_MESSAGE(dropped, "dropping the connection waited for the subscription to end");
 }
 
 // A connection served with the identity check required refuses the cookie over the

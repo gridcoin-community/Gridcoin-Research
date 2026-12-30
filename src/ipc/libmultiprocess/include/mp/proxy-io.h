@@ -73,6 +73,32 @@ struct ServerInvokeContext : InvokeContext
         : InvokeContext{*proxy_server.m_context.connection}, proxy_server{proxy_server}, call_context{call_context}, req{req}
     {
     }
+
+    //! Call fn() with cancel_lock released, so the event loop thread can
+    //! handle a cancellation while fn() runs, and reacquire it afterwards.
+    //!
+    //! Use this for code that can wait for the event loop thread
+    //! (EventLoop::sync(), a remote call, destroying a ProxyClient), because
+    //! the event loop thread locks cancel_lock's mutex to cancel the request,
+    //! so waiting for it with the lock held can deadlock. fn() must not access
+    //! the request's params or results structs (call_context.getParams() and
+    //! getResults()) from this thread, because the event loop thread can free
+    //! them while the lock is released.
+    //!
+    //! After reacquiring the lock, throw InterruptException if the request was
+    //! canceled, so the caller stops instead of accessing the freed structs. If
+    //! fn() itself threw, the InterruptException takes precedence over its
+    //! exception, which could not be returned to the canceled caller anyway.
+    template <typename Fn>
+    decltype(auto) unlocked(Fn&& fn)
+    {
+        if (!cancel_lock) return std::forward<Fn>(fn)();
+        cancel_lock->m_lock.unlock();
+        return TryFinally(std::forward<Fn>(fn), [&] {
+            cancel_lock->m_lock.lock();
+            if (request_canceled) throw InterruptException{"canceled"};
+        });
+    }
 };
 
 template <typename Interface, typename Params, typename Results>
