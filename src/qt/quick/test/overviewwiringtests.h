@@ -25,6 +25,7 @@ private Q_SLOTS:
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();
     void historyScreenWiring();
+    void overviewClickOpensHistory();
     void listTextIsPlain();
     void rowAccessibleName();
     void historyRowContents();

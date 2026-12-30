@@ -1344,6 +1344,78 @@ void QmlOverviewWiringTests::historyScreenWiring()
     QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
 }
 
+void QmlOverviewWiringTests::overviewClickOpensHistory()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 200; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN)}));
+    }
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QVERIFY(PrepareHistoryWindow(fe, harness));
+    TransactionHistory& history = fe.provider().transactionHistory();
+
+    // The oldest first, so that the recent transactions are at the end.
+    history.setSort(1, true);
+    QVERIFY(qml_test::PumpUntil([&] { return !history.busy(); }, qml_test::WAIT_BOUND));
+
+    QQuickItem* row = ListRow(MainItem(fe, "recentTransactionList"), 1);
+    QVERIFY2(row, "the recent list shows no second row");
+    QCOMPARE(Text(row->findChild<QObject*>(QStringLiteral("addressLabel"))), QStringLiteral("addr198"));
+    QVERIFY(ClickArea(row->findChild<QObject*>(QStringLiteral("recentTransactionArea"))));
+
+    QObject* loader = MainItem(fe, "viewLoader");
+    QVERIFY(loader);
+    QVERIFY2(qml_test::PumpUntil(
+                 [&] {
+                     return loader->property("source").toUrl().toString().endsWith(QStringLiteral("HistoryView.qml")) &&
+                            loader->property("item").value<QObject*>();
+                 },
+                 qml_test::WAIT_BOUND),
+             qPrintable(loader->property("source").toUrl().toString()));
+    QVERIFY(qml_test::PumpUntil([&] { return !history.busy(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(history.currentRow(), 198);
+    QCOMPARE(history.data(history.index(history.currentRow(), 0), TransactionHistory::AddressTextRole).toString(),
+             QStringLiteral("addr198"));
+
+    // The whole row is inside the list.
+    QObject* list = MainItem(fe, "historyList");
+    QVERIFY(list);
+    const auto top = [list] { return list->property("contentY").toReal() - list->property("originY").toReal(); };
+    QVERIFY2(qml_test::PumpUntil(
+                 [&] {
+                     const qreal height = list->property("height").toReal();
+                     return height > 0 && top() <= 198 * 25 && 199 * 25 <= top() + height;
+                 },
+                 qml_test::WAIT_BOUND),
+             qPrintable(QStringLiteral("the list's top is at %1").arg(top())));
+
+    // Back, and a real click on the first recent transaction: it takes the
+    // place of the one the history page still has.
+    QVERIFY(OpenView(fe, QStringLiteral("OverviewView.qml")));
+    // The page the loader dropped is destroyed on a later turn.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    row = ListRow(MainItem(fe, "recentTransactionList"), 0);
+    QVERIFY2(row, "the recent list shows no row");
+    QCOMPARE(Text(row->findChild<QObject*>(QStringLiteral("addressLabel"))), QStringLiteral("addr199"));
+    QVERIFY(MouseClick(row));
+    QVERIFY2(qml_test::PumpUntil(
+                 [&] {
+                     return loader->property("source").toUrl().toString().endsWith(QStringLiteral("HistoryView.qml")) &&
+                            loader->property("item").value<QObject*>();
+                 },
+                 qml_test::WAIT_BOUND),
+             "a click on the row did not open the history page");
+    QVERIFY(qml_test::PumpUntil([&] { return !history.busy(); }, qml_test::WAIT_BOUND));
+    QCOMPARE(history.currentRow(), 199);
+    QVERIFY(ShowsRow(MainItem(fe, "historyList"), 199));
+}
+
 void QmlOverviewWiringTests::listTextIsPlain()
 {
     NoQuitOnLastWindow no_quit;
