@@ -12,14 +12,24 @@ export LC_ALL=C
 #
 # Outputs:
 #   gridcoin-<VERSION>-x86_64.flatpak in the repo root
+#
+# Another manifest can be built by setting GRC_FLATPAK_MANIFEST (its path),
+# GRC_FLATPAK_APP_ID and GRC_FLATPAK_BUNDLE_NAME, all three together.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-MANIFEST="${SCRIPT_DIR}/us.gridcoin.GridcoinResearch.yml"
-APP_ID="us.gridcoin.GridcoinResearch"
+# With only some of them the bundle could hold the app of an earlier build.
+SET="${GRC_FLATPAK_MANIFEST:+m}${GRC_FLATPAK_APP_ID:+a}${GRC_FLATPAK_BUNDLE_NAME:+b}"
+if [ -n "$SET" ] && [ "$SET" != "mab" ]; then
+    echo "Error: set GRC_FLATPAK_MANIFEST, GRC_FLATPAK_APP_ID and GRC_FLATPAK_BUNDLE_NAME together, or none of them" >&2
+    exit 1
+fi
+
+MANIFEST="${GRC_FLATPAK_MANIFEST:-${SCRIPT_DIR}/us.gridcoin.GridcoinResearch.yml}"
+APP_ID="${GRC_FLATPAK_APP_ID:-us.gridcoin.GridcoinResearch}"
 BUILD_DIR="${REPO_ROOT}/flatpak-build"
 REPO_DIR="${REPO_ROOT}/flatpak-repo"
 
@@ -31,7 +41,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 ARCH=$(flatpak --default-arch)
-BUNDLE_NAME="gridcoin-${VERSION}-${ARCH}.flatpak"
+BUNDLE_NAME="${GRC_FLATPAK_BUNDLE_NAME:-gridcoin-${VERSION}-${ARCH}.flatpak}"
 
 echo "=== Gridcoin Flatpak Builder ==="
 echo "Version:  ${VERSION}"

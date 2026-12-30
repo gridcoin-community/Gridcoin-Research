@@ -75,6 +75,22 @@ License: OFL-1.1
 Comment: The full licence text is also embedded in the GUI
   (src/qt/res/fonts/OFL-Inconsolata.txt) and shown by the Third-Party Licenses button in the About Gridcoin dialog.
 
+Files: src/qt/qml/assets/fonts/Inter-*.otf
+Copyright: 2020, The Inter Project Authors
+License: OFL-1.1
+Comment: "Inter" is a trademark of Rasmus Andersson. https://github.com/rsms/inter
+  The licence text is also in src/qt/qml/assets/fonts/OFL-Inter.txt.
+
+Files: src/qt/qml/assets/fonts/Montserrat-*.ttf
+Copyright: 2011, The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+License: OFL-1.1
+Comment: The licence text is also in src/qt/qml/assets/fonts/OFL-Montserrat.txt.
+
+Files: src/qt/qml/assets/icons/*
+Copyright: 2020, madmaxpayne
+  The Gridcoin developers
+License: Expat
+
 License: MIT/X11
   Copyright (c) 2009-2015 The Bitcoin/Peercoin/Black-coin/Litecoin/Gridcoin Developers
   .
