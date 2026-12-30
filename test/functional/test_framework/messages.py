@@ -858,6 +858,22 @@ class msg_mempool:
         return "msg_mempool()"
 
 
+class msg_raw:
+    """A message with a given command and payload, for bytes the typed message
+    classes will not produce."""
+    __slots__ = ("command", "payload")
+
+    def __init__(self, command, payload):
+        self.command = command
+        self.payload = payload
+
+    def serialize(self):
+        return self.payload
+
+    def __repr__(self):
+        return "msg_raw(%s, %d bytes)" % (self.command.decode(), len(self.payload))
+
+
 class msg_ping:
     __slots__ = ("nonce",)
     command = b"ping"

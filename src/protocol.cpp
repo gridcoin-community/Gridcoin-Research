@@ -27,7 +27,6 @@ namespace NetMsgType {
     const char *MEMPOOL="mempool";
     const char *PING="ping";
     const char *PONG="pong";
-    const char *ALERT="alert";
 
     // Gridcoin aliases (to be removed)
     const char *ENCRYPT="encrypt";
@@ -69,7 +68,6 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::MEMPOOL,
     NetMsgType::PING,
     NetMsgType::PONG,
-    NetMsgType::ALERT,
 
     // Gridcoin aliases (to be removed)
     NetMsgType::ENCRYPT,

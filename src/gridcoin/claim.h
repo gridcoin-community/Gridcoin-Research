@@ -311,18 +311,23 @@ public:
     //!
     //! \param private_key     The private key of the beacon to sign the claim
     //! with.
+    //! \param public_key      The public key of that beacon, as the beacon
+    //! holds it. The claim is signed only if the signature verifies against it.
     //! \param last_block_hash Hash of the block that precedes the block that
     //! contains the claim.
     //! \param coinstake_tx    Coinstake transaction of the block that contains
     //! the claim.
+    //! \param height          Height of the block that contains the claim.
     //!
     //! \return \c false if the claim does not contain a valid CPID or if the
     //! signing fails.
     //!
     bool Sign(
         CKey& private_key,
+        const CPubKey& public_key,
         const uint256& last_block_hash,
-        const CTransaction& coinstake_tx);
+        const CTransaction& coinstake_tx,
+        const int height);
 
     //!
     //! \brief Validate the authenticity of a research reward claim by verifying

@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/licenses/mit-license.php.
 
 #include "hash.h"
+#include "sigscheme_node.h"
 #include "gridcoin/voting/claims.h"
 
 #include <set>
@@ -55,7 +56,9 @@ uint256 HashClaim(const MagnitudeClaim& claim, const ClaimMessage& message)
 
 bool AddressClaim::Sign(CKey& private_key, const ClaimMessage& message)
 {
-    if (!private_key.Sign(HashClaim(*this, message), m_signature)) {
+    if (!sigscheme::SignDigest(private_key, m_public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::BALANCE_CLAIM, sigscheme::NextBlockHeight(),
+                               HashClaim(*this, message), m_signature)) {
         m_signature.clear();
         return false;
     }
@@ -72,9 +75,11 @@ bool AddressClaim::VerifySignature(const ClaimMessage& message) const
 // Class: MagnitudeClaim
 // -----------------------------------------------------------------------------
 
-bool MagnitudeClaim::Sign(CKey& private_key, const ClaimMessage& message)
+bool MagnitudeClaim::Sign(CKey& private_key, const CPubKey& public_key, const ClaimMessage& message)
 {
-    if (!private_key.Sign(HashClaim(*this, message), m_signature)) {
+    if (!sigscheme::SignDigest(private_key, public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::MAGNITUDE_CLAIM, sigscheme::NextBlockHeight(),
+                               HashClaim(*this, message), m_signature)) {
         m_signature.clear();
         return false;
     }

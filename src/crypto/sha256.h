@@ -39,4 +39,14 @@ std::string SHA256AutoDetect();
  */
 void SHA256D64(unsigned char* output, const unsigned char* input, size_t blocks);
 
+/** Run the selected SHA-256 compression function over whole 64-byte blocks.
+ *  state:   the eight working words in host byte order, updated in place
+ *  chunk:   pointer to a blocks*64 byte input buffer
+ *  blocks:  the number of 64-byte blocks to process
+ *  This is the function CSHA256 itself calls, the one SHA256AutoDetect()
+ *  selects. It does no padding and keeps no length. It is for code that keeps
+ *  its own SHA-256 state, such as the vendored SLH-DSA library.
+ */
+void SHA256Transform(uint32_t* state, const unsigned char* chunk, size_t blocks);
+
 #endif // BITCOIN_CRYPTO_SHA256_H

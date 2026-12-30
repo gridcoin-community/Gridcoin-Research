@@ -682,6 +682,7 @@ bool CTxDB::LoadBlockIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         return error("CTxDB::LoadBlockIndex() : hashBestChain not found in the block index");
     pindexBest = mapBlockIndex[hashBestChain];
     nBestHeight = pindexBest->nHeight;
+    g_tip_height.store(nBestHeight);
 
     LogPrintf("LoadBlockIndex(): hashBestChain=%s  height=%d  date=%s",
       hashBestChain.ToString().substr(0,20),

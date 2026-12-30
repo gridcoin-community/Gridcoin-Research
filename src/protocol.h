@@ -205,14 +205,6 @@ namespace NetMsgType {
     extern const char *PONG;
 
     /**
-    * The alert message warns nodes of problems that may affect them or the rest
-    * of the network.
-    * @since protocol version 311.
-    * @see https://bitcoin.org/en/developer-reference#alert
-    */
-    extern const char *ALERT;
-
-    /**
     * The getaddr message requests an addr message from the receiving node,
     * preferably one with lots of IP addresses of other receiving nodes.
     * @see https://bitcoin.org/en/developer-reference#getaddr

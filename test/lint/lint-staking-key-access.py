@@ -229,7 +229,7 @@ CAPNP_DIR = "src/ipc/capnp/"
 
 # Subtrees that are not ours.
 EXCLUDE_RE = re.compile(
-    r"^src/(crypto/ctaes|leveldb|secp256k1|univalue|bdb53|ipc/libmultiprocess|minisketch|crc32c)/")
+    r"^src/(crypto/ctaes|crypto/slhdsa-c|crypto/mldsa-native|leveldb|secp256k1|univalue|bdb53|ipc/libmultiprocess|minisketch|crc32c)/")
 
 # Comments and string and character literals, matched in one left-to-right pass
 # so that whichever starts first wins: a quote inside a comment, or a // inside

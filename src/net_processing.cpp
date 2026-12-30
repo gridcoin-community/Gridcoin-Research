@@ -14,7 +14,6 @@
 #include "node/shutdown.h"
 #include "net.h"
 #include "streams.h"
-#include "alert.h"
 #include "banman.h"
 #include "checkpoints.h"
 #include "txdb.h"
@@ -62,11 +61,6 @@
 #include "txmempool.h"
 
 using namespace std;
-
-// mapAlerts / cs_mapAlerts are defined in alert.cpp and reached via the
-// same extern idiom rpc/net.cpp uses.
-extern CCriticalSection cs_mapAlerts;
-extern std::map<uint256, CAlert> mapAlerts GUARDED_BY(cs_mapAlerts);
 
 // cPeerBlockCounts stays in validation.cpp (read by GetNumBlocksOfPeers --
 // homing it here would mint a validation <-> net_processing cycle); the moved
@@ -1062,13 +1056,6 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
             cPeerBlockCounts.input(pfrom->nStartingHeight);
         }
 
-        // Relay alerts
-        {
-            LOCK(cs_mapAlerts);
-            for (auto const& item : mapAlerts)
-                item.second.RelayTo(pfrom);
-        }
-
         // Notify the peer about pooled PSGTs (#2910): only peers that
         // understand MSG_PSGT, and only when the fork is active and this
         // node is in sync enough to serve what it advertises.
@@ -1587,39 +1574,6 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
         }
         if (bPingFinished) {
             pfrom->nPingNonceSent = 0;
-        }
-    }
-    else if (strCommand == NetMsgType::ALERT)
-    {
-        CAlert alert;
-        vRecv >> alert;
-
-        uint256 alertHash = alert.GetHash();
-        if (pfrom->setKnown.count(alertHash) == 0)
-        {
-            if (alert.ProcessAlert())
-            {
-                // Relay (issue #2558 PR 9c: iterate via the node-access API).
-                // RelayTo pushes a message, taking each peer's cs_vSend, so the
-                // fan-out holds cs_main -- see the lock rule on
-                // CConnman::ForEachNode.
-                pfrom->setKnown.insert(alertHash);
-                if (g_connman) {
-                    LOCK(cs_main);
-                    g_connman->ForEachNodeUnderLock([&alert](CNode* pnode) {
-                        alert.RelayTo(pnode);
-                    });
-                }
-            }
-            else {
-                // Small DoS penalty so peers that send us lots of
-                // duplicate/expired/invalid-signature/whatever alerts
-                // eventually get banned.
-                // This isn't a Misbehaving(100) (immediate ban) because the
-                // peer might be an older or different implementation with
-                // a different signature key, etc.
-                pfrom->Misbehaving(10);
-            }
         }
     }
 

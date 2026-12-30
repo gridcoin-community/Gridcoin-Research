@@ -212,7 +212,7 @@ struct Setup {
         mrc.m_research_subsidy = research_subsidy;
         mrc.m_fee = fee;
 
-        BOOST_REQUIRE(mrc.Sign(key));
+        BOOST_REQUIRE(mrc.Sign(key, key.GetPubKey()));
 
         return mrc;
     }
@@ -544,7 +544,7 @@ BOOST_AUTO_TEST_CASE(it_rejects_invalid_claims)
     mrc.m_research_subsidy = 72;
     account.m_accrual = 72;
 
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(mrc.WellFormed());
 
     BOOST_CHECK(!ValidateMRC(pindex, mrc));
@@ -552,7 +552,7 @@ BOOST_AUTO_TEST_CASE(it_rejects_invalid_claims)
     mrc.m_fee = mrc.ComputeMRCFee();
 
     // The hash now includes the fee.
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(ValidateMRC(pindex, mrc));
 
     mrc.m_research_subsidy = 9223372036854775807; // Get rich.
@@ -560,10 +560,10 @@ BOOST_AUTO_TEST_CASE(it_rejects_invalid_claims)
     mrc.m_research_subsidy = 72;
 
     mrc.m_last_block_hash = pindex->pprev->GetBlockHash(); // Older request.
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(!ValidateMRC(pindex, mrc));
     mrc.m_last_block_hash = pindex->GetBlockHash();
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
 
     mrc.m_fee = 0; // Tax evasion.
     BOOST_CHECK(!ValidateMRC(pindex, mrc));
@@ -597,16 +597,16 @@ BOOST_AUTO_TEST_CASE(it_accepts_valid_fees)
     GRC::CreateMRC(pindex->pprev, mrc, reward, fee, wallet);
 
     mrc.m_fee = 14;
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(!ValidateMRC(pindex->pprev, mrc));
     mrc.m_fee = 28;
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(ValidateMRC(pindex->pprev, mrc));
     mrc.m_fee = 56;
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(ValidateMRC(pindex->pprev, mrc));
     mrc.m_fee = 73;
-    mrc.Sign(key);
+    mrc.Sign(key, key.GetPubKey());
     BOOST_CHECK(!ValidateMRC(pindex->pprev, mrc));
 }
 
@@ -1058,10 +1058,10 @@ BOOST_AUTO_TEST_CASE(claim_signed_under_staking_only)
 
     // The dry run that CreateMRCRewards makes before it commits to a research
     // claim checks only that the key can be had.
-    BOOST_CHECK(TrySignClaim(wallet, claim, block, /*dry_run=*/true));
+    BOOST_CHECK(TrySignClaim(wallet, claim, block, pindex->nHeight, /*dry_run=*/true));
     BOOST_CHECK(claim.m_signature.empty());
 
-    BOOST_REQUIRE(TrySignClaim(wallet, claim, block, /*dry_run=*/false));
+    BOOST_REQUIRE(TrySignClaim(wallet, claim, block, pindex->nHeight, /*dry_run=*/false));
     BOOST_CHECK(claim.VerifySignature(key.GetPubKey(), block.hashPrevBlock, block.vtx[1]));
 }
 
@@ -1200,7 +1200,7 @@ BOOST_AUTO_TEST_CASE(an_mrc_is_of_the_version_of_the_block_that_pays_it)
         mrc.m_research_subsidy = 72;
         mrc.m_fee = 28;
 
-        BOOST_REQUIRE(mrc.Sign(key));
+        BOOST_REQUIRE(mrc.Sign(key, key.GetPubKey()));
         BOOST_REQUIRE(mrc.WellFormed());
 
         return mrc;

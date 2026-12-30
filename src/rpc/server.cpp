@@ -703,7 +703,6 @@ static const CRPCCommand vRPCCommands[] =
     { "getrecentblocks",         &rpc_getrecentblocks,     cat_developer, &rpc_getrecentblocks_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "getrawprojectstatus",     &getrawprojectstatus,     cat_developer, &getrawprojectstatus_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "inspectaccrualsnapshot",  &inspectaccrualsnapshot,  cat_developer, &inspectaccrualsnapshot_helpman, heritage_pure_gridcoin, "", access_read_only },
-    { "listalerts",              &listalerts,              cat_developer, &listalerts_helpman, heritage_removed_upstream, "1b838be933d7", access_read_only },
     { "listprojects",            &listprojects,            cat_developer, &listprojects_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "getautogreylist",         &getautogreylist,         cat_developer, &getautogreylist_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "listprotocolentries",     &listprotocolentries,     cat_developer, &listprotocolentries_helpman, heritage_pure_gridcoin, "", access_read_only },
@@ -719,8 +718,6 @@ static const CRPCCommand vRPCCommands[] =
     { "projects",                &projects,                cat_developer, &projects_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "readdata",                &readdata,                cat_developer, &readdata_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "reorganize",              &rpc_reorganize,          cat_developer, &rpc_reorganize_helpman, heritage_pure_gridcoin, "", access_free },
-    { "sendalert",               &sendalert,               cat_developer, &sendalert_helpman, heritage_removed_upstream, "23feaca9b1f5", access_free },
-    { "sendalert2",              &sendalert2,              cat_developer, &sendalert2_helpman, heritage_removed_upstream, "088679c27b11", access_free },
     { "sendblock",               &sendblock,               cat_developer, &sendblock_helpman, heritage_pure_gridcoin, "", access_free },
     { "superblockaverage",       &superblockaverage,       cat_developer, &superblockaverage_helpman, heritage_pure_gridcoin, "", access_read_only },
     { "versionreport",           &versionreport,           cat_developer, &versionreport_helpman, heritage_pure_gridcoin, "", access_read_only },
@@ -1290,9 +1287,7 @@ std::string MissingRpcPasswordMessage(const fs::path& conf)
                        "The username and password MUST NOT be the same.\n"
                        "When this account owns that file and can write it, the core adds whichever of the two is "
                        "missing itself at its next start; it never changes one that is set.\n"
-                       "If the file does not exist, create it with owner-readable-only file permissions.\n"
-                       "It is also recommended to set alertnotify so you are notified of problems;\n"
-                       "for example: alertnotify=echo %%s | mail -s \"Gridcoin Alert\" admin@foo.com\n"),
+                       "If the file does not exist, create it with owner-readable-only file permissions.\n"),
                      conf.string());
 }
 

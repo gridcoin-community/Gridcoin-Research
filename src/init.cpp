@@ -1012,8 +1012,7 @@ void SetupServerArgs()
     argsman.AddArg("-enforcecanonical", "Enforce transaction scripts to use canonical PUSH operators (default: 1)",
                    ArgsManager::ALLOW_ANY | ArgsManager::SETTING_FREE, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
-    argsman.AddArg("-alertnotify=<cmd>", "Execute command when a relevant alert is received or we see a really long fork"
-                                         " (%s in cmd is replaced by message)",
+    argsman.AddArg("-alertnotify=<cmd>", "Retired with the alert system. The setting is accepted and does nothing",
                    ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::OPTIONS);
 #endif
     argsman.AddArg("-blockminsize=<n>", "Set minimum block size in bytes (default: 0)",
@@ -2227,12 +2226,19 @@ bool AppInit2(ThreadHandlerPtr threads)
         }
     }
 
+    // The alert system is retired. -alertnotify is still accepted, so that a configuration file
+    // that has it does not stop the node from starting, and it does nothing. Say so once here.
+    if (gArgs.IsArgSet("-alertnotify")) {
+        InitWarning(_("Warning: -alertnotify is set and does nothing. The alert system is retired. "
+                      "Remove the setting from the configuration file or the command line."));
+    }
+
 #ifdef WIN32
     // runCommand() hands a command to the wide-character API, so it refuses one that is not
     // UTF-8 -- from a configuration file saved in a legacy code page -- and logs that each time
     // the command would have run. Say so once here, where the operator will see it.
     // GetArgs, not GetArg: -shutdownnotify runs every value it is given.
-    for (const char* notify : {"-alertnotify", "-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
+    for (const char* notify : {"-blocknotify", "-pollnotify", "-projectnotify", "-psgtnotify",
                                "-shutdownnotify", "-startupnotify", "-walletnotify"}) {
         for (const std::string& cmd : gArgs.GetArgs(notify)) {
             try {

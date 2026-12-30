@@ -8,10 +8,10 @@ Each RPC's bucket + fingerprint baseline is a **column on its `vRPCCommands[]` r
 - **presence** on every registered RPC (the row's `heritage_<bucket>` parses to a known bucket; classify-at-birth is also compiler-enforced by the required constructor field);
 - **surface-fingerprint drift** on `pure-upstream`, `mixed` & `removed-upstream` -- `fp` = `sha256("ARGS:" + args[in RPCHelpMan declaration order] + "|KEYS:" + sorted(result pushKV keys, gathered by cycle-safe recursive descent through called result-builder helpers))[:12]`. A mismatch means the input/output surface changed; re-confirm the bucket and update the row + this doc. `pure-gridcoin` is not fingerprinted (`heritage_fp` empty), and any fingerprinted RPC whose output isn't literal-key-trackable -- a dynamically-keyed object, or a positional array of scalars -- uses `heritage_fp` `manual` (drift reviewed by hand).
 
-## Tally (223)
+## Tally (220)
 - pure-upstream (backport-safe): **10**
 - mixed (careful porting): **63**
-- removed-upstream (frozen fork, deleted from current upstream): **16**
+- removed-upstream (frozen fork, deleted from current upstream): **13**
 - pure-gridcoin (no current upstream analogue): **134**
 
 ## pure-upstream -- backport-safe (fingerprint-tracked)
@@ -96,7 +96,7 @@ Each RPC's bucket + fingerprint baseline is a **column on its `vRPCCommands[]` r
 | `walletprocesspsgt` | src/rpc/psgt.cpp | `(psgt, sighashtype)` | `{complete, psgt}` | `07d707e85e80` | Renamed port of upstream `walletprocesspsbt` (PSGT = Partially Signed Gridcoin Transaction). Upstream PSBT changes port with the psbt->psgt rename plus Gridcoin transaction-format adaptation. |
 
 ## removed-upstream -- frozen Bitcoin-lineage fork, deleted from current upstream (fingerprint-tracked)
-Upstream-derived RPCs that current upstream has **removed** (legacy/BDB-wallet sunset, the `CAlert` system, the legacy account family, the `signrawtransaction` split). No current backport target exists, but they are frozen forks: the fingerprint pins the surface so any change -- including a deliberate pull up to the **last valid pre-removal upstream version** -- is a controlled, re-confirmed event, not silent drift.
+Upstream-derived RPCs that current upstream has **removed** (legacy/BDB-wallet sunset, the legacy account family, the `signrawtransaction` split). No current backport target exists, but they are frozen forks: the fingerprint pins the surface so any change -- including a deliberate pull up to the **last valid pre-removal upstream version** -- is a controlled, re-confirmed event, not silent drift.
 
 | RPC | file | args | result-keys | fp | diverges / porting note |
 |---|---|---|---|---|---|
@@ -108,10 +108,7 @@ Upstream-derived RPCs that current upstream has **removed** (legacy/BDB-wallet s
 | `getunconfirmedbalance` | src/wallet/rpcwallet.cpp | `()` | `{}` | `e169db2f48c0` | removed from current upstream (superseded by getbalances). |
 | `importprivkey` | src/wallet/rpcdump.cpp | `(gridcoinprivkey, label, rescan)` | `{}` | `907321bb2292` | removed from current upstream (legacy-wallet sunset); first arg renamed privkey->gridcoinprivkey (cosmetic). |
 | `importwallet` | src/wallet/rpcdump.cpp | `(filename)` | `{}` | `eaad3c94f6a6` | removed from current upstream (legacy-wallet sunset). |
-| `listalerts` | src/rpc/net.cpp | `()` | `{alerts, applies_to_me, cancel_upto, cancels, comment, expiration, hash, id, in_effect, maximum_version, minimum_version, priority, relay_until, reserved, status_bar, subversions, version}` | `1b838be933d7` | removed from current upstream (CAlert network-alert system retired in 0.14); GRC-side listing of retained alerts. |
 | `resendtx` | src/wallet/rpcwallet.cpp | `()` | `{}` | `e169db2f48c0` | rename of upstream's resendwallettransactions, which upstream removed (rebroadcast became automatic); removed-upstream via its renamed ancestor. |
-| `sendalert` | src/rpc/net.cpp | `(message, privatekey, minver, maxver, priority, id, cancelupto)` | `{nCancel, nID, nMaxVer, nMinVer, nPriority, nVersion, strStatusBar}` | `23feaca9b1f5` | removed from current upstream (CAlert network-alert system retired in 0.14); GRC retains its alert infrastructure + payload. |
-| `sendalert2` | src/rpc/net.cpp | `(privatekey, id, subverlist, cancellist, expire, priority, message)` | `{Content, Success}` | `088679c27b11` | removed from current upstream (CAlert network-alert system retired in 0.14); GRC retains its alert infrastructure + payload. |
 | `sethdseed` | src/wallet/rpcwallet.cpp | `(newkeypool, seed)` | `{}` | `dab6675cb642` | removed from current upstream (legacy-wallet sunset). |
 | `settxfee` | src/rpc/blockchain.cpp | `(amount)` | `{}` | `468a6a9ff691` | removed from current upstream tree. |
 | `signrawtransaction` | src/rpc/rawtransaction.cpp | `(hexstring, prevtxs, txid, vout, scriptPubKey, privkeys, privatekey, sighashtype)` | `{complete, hex}` | `d75693d24eec` | removed from current upstream (0.17; split into signrawtransactionwithkey/signrawtransactionwithwallet); GRC retains the combined legacy form. |

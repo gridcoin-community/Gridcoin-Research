@@ -22,7 +22,7 @@
 
 export LC_ALL=C
 
-EXCLUDE="^src/(crypto/ctaes|leveldb|secp256k1|univalue|bdb53|ipc/libmultiprocess|minisketch|crc32c)/"
+EXCLUDE="^src/(crypto/ctaes|crypto/slhdsa-c|crypto/mldsa-native|leveldb|secp256k1|univalue|bdb53|ipc/libmultiprocess|minisketch|crc32c)/"
 TRIVIAL='(bool|char|wchar_t|char8_t|char16_t|char32_t|short|int|long|float|double|size_t|ssize_t|std::size_t|u?int(8|16|32|64)_t|std::u?int(8|16|32|64)_t|unsigned|signed)'
 # A run of fundamental type words, ending at a declarator boundary (so "int" does not match "interface").
 FUNDAMENTAL_RE="^${TRIVIAL}([[:space:]]+${TRIVIAL})*([[:space:]]|\\*|$)"

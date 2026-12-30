@@ -498,6 +498,24 @@ void RPCConsoleTests::redactsMakeSeedPhrasePassword()
     QCOMPARE(shown, QStringLiteral("makeseedphrase (arguments not shown)"));
 }
 
+// The alert commands are retired, but the alert key they took still signs alerts that earlier
+// releases accept. A line that names one of them is still kept out of the pane, the history and
+// the log.
+void RPCConsoleTests::redactsRetiredAlertCommands()
+{
+    const QString key = QStringLiteral("not-a-real-alert-key");
+
+    const QString sendalert = RedactSensitiveArgs(QStringLiteral("sendalert \"upgrade\" ") + key
+                                                  + QStringLiteral(" 1 2 3 4"));
+    QVERIFY2(!sendalert.contains(key), qPrintable(sendalert));
+    QCOMPARE(sendalert, QStringLiteral("sendalert (arguments not shown)"));
+
+    const QString sendalert2 = RedactSensitiveArgs(QStringLiteral("sendalert2 ") + key
+                                                   + QStringLiteral(" 1 \"\" 2 3 \"upgrade\""));
+    QVERIFY2(!sendalert2.contains(key), qPrintable(sendalert2));
+    QCOMPARE(sendalert2, QStringLiteral("sendalert2 (arguments not shown)"));
+}
+
 // The console's input must not keep a command it has taken on its undo stack:
 // the history keeps a redacted copy, and the input must not keep the original.
 // No client model is set, so no executor runs the command.

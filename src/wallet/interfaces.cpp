@@ -16,6 +16,7 @@
 #include "policy/fees.h"
 #include "policy/policy.h"
 #include "scheduler.h"
+#include "sigscheme_node.h"
 #include "streams.h"
 #include "util/strencodings.h"
 #include "util/system.h"
@@ -775,8 +776,12 @@ public:
                 return MessageSignStatus::Refused;
             }
 
+            // The public key the wallet holds for the address is read with the
+            // key: the signature is released only if it is that key's.
             CKey key;
-            if (!WITH_LOCK(m_wallet->cs_wallet, return m_wallet->GetKey(*key_id, key))) {
+            CPubKey public_key;
+            if (!WITH_LOCK(m_wallet->cs_wallet,
+                           return m_wallet->GetKey(*key_id, key) && m_wallet->GetPubKey(*key_id, public_key))) {
                 return MessageSignStatus::KeyNotAvailable;
             }
 
@@ -785,7 +790,8 @@ public:
             ss << message;
 
             std::vector<unsigned char> signature;
-            if (!key.SignCompact(Hash(ss), signature)) {
+            if (!sigscheme::SignMessageDigestCompact(key, public_key, sigscheme::TipHeight(), Hash(ss),
+                                                     signature)) {
                 return MessageSignStatus::SigningFailed;
             }
 

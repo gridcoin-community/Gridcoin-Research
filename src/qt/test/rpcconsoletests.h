@@ -28,6 +28,7 @@ private slots:
     void redactsClaimHtlcPreimage();
     void redactsUnparseableClaimHtlc();
     void redactsMakeSeedPhrasePassword();
+    void redactsRetiredAlertCommands();
     void enteredCommandLeavesNoUndoStep();
     void clearedInputLeavesNoUndoStep();
     void passphraseCommandsKeepNoSecretInHistoryOrPane();

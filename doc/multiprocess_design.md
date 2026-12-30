@@ -103,8 +103,8 @@ These were converged in RFC #2937 and are not open for relitigation in Phase 1/2
 
 1. **Notification callbacks must never take `cs_main`** (nor call interface methods that
    do). Gridcoin's validation and UI signals are emitted synchronously, frequently while
-   the emitter holds `cs_main` (and in some cases `cs_mapAlerts`,
-   `cs_ConvergedScraperStatsCache`, or a registry lock). A callback that re-enters core
+   the emitter holds `cs_main` (and in some cases
+   `cs_ConvergedScraperStatsCache` or a registry lock). A callback that re-enters core
    under those locks deadlocks the split build and silently serializes the monolithic
    one. Callbacks enqueue and return.
 2. **Only value types cross the boundary.** No `CBlockIndex*`, `CWalletTx&`,
@@ -365,7 +365,7 @@ fee-estimation surface are likewise not ported.
 | Interface | Serves | Notes |
 |---|---|---|
 | `interfaces::Init` | process bootstrap | hands out the other interfaces; replaces the GUI's init busy-wait |
-| `interfaces::Node` | ClientModel, RPCConsole, BanTableModel, PeerTableModel, OptionsModel | chain tip/IBD state, peers/ban list, net byte counters, warnings/alerts, `executeRpc`, settings writes (rw-settings + immediate-effect knobs like proxy/UPnP) |
+| `interfaces::Node` | ClientModel, RPCConsole, BanTableModel, PeerTableModel, OptionsModel | chain tip/IBD state, peers/ban list, net byte counters, warnings, `executeRpc`, settings writes (rw-settings + immediate-effect knobs like proxy/UPnP) |
 | `interfaces::Wallet` | WalletModel, AddressTableModel, dialogs | balances, send, encrypt/unlock, keys, coin control, address book |
 | `interfaces::WalletTxSource` | TransactionTableModel, OverviewTxModel, DetailedTxModel | the windowed tx-table contract (§6) |
 | `interfaces::Handler` | all models | RAII notification registration (the retained-`scoped_connection` pattern already in the models, formalized) |

@@ -444,6 +444,7 @@ bool AbandonChainTo(CBlockIndex* pindex_target, CTxDB& txdb) EXCLUSIVE_LOCKS_REQ
 
     pindexBest = pindex_target;
     nBestHeight = pindex_target->nHeight;
+    g_tip_height.store(nBestHeight);
     hashBestChain = pindex_target->GetBlockHash();
     g_chain_trust.SetBest(pindex_target);
     UpdateSyncTime(pindex_target);

@@ -1558,10 +1558,6 @@
       "class": "read_only",
       "effect": "read_only"
     },
-    "listalerts": {
-      "class": "read_only",
-      "effect": "read_only"
-    },
     "listbanned": {
       "class": "read_only",
       "effect": "read_only"
@@ -1766,14 +1762,6 @@
     "scraperreport": {
       "class": "read_only",
       "effect": "read_only"
-    },
-    "sendalert": {
-      "class": "free",
-      "effect": "state"
-    },
-    "sendalert2": {
-      "class": "free",
-      "effect": "state"
     },
     "sendblock": {
       "class": "free",

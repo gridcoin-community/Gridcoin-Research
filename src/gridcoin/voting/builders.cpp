@@ -905,7 +905,7 @@ public:
             return error("%s: invalid beacon private key", __func__);
         }
 
-        if (!claim.Sign(private_key, message)) {
+        if (!claim.Sign(private_key, beacon->m_public_key, message)) {
             claim.m_mining_id = MiningId::ForNoncruncher();
             return error("%s: failed to sign magnitude claim");
         }

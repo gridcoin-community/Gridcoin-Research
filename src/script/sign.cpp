@@ -6,6 +6,7 @@
 #include "script/sign.h"
 #include "script/interpreter.h"
 #include "script/standard.h"
+#include "sigscheme_node.h"
 #include "keystore.h"
 #include "primitives/transaction.h"
 #include <policy/policy.h>
@@ -15,6 +16,19 @@ using namespace std;
 // ---------------------------------------------------------------------------
 // Signature creator implementations
 // ---------------------------------------------------------------------------
+
+//! Sign an input's signature hash with the key the provider holds for keyid,
+//! and append the hash type. The signature is released only if it verifies
+//! against the public key the provider holds for keyid.
+static bool SignInputHash(const CKey& key, const CPubKey& pubkey, const uint256& hash,
+                          const int nHashType, std::vector<unsigned char>& vchSig)
+{
+    if (!sigscheme::SignDigest(key, pubkey, sigscheme::Role::OWN, sigscheme::SignedKind::TRANSACTION,
+                               sigscheme::NextBlockHeight(), hash, vchSig))
+        return false;
+    vchSig.push_back((unsigned char)nHashType);
+    return true;
+}
 
 TransactionSignatureCreator::TransactionSignatureCreator(
     const CTransaction& txToIn, unsigned int nInIn, int nHashTypeIn)
@@ -27,15 +41,13 @@ bool TransactionSignatureCreator::CreateSig(
     const CKeyID& keyid, const CScript& scriptCode) const
 {
     CKey key;
-    if (!provider.GetKey(keyid, key))
+    CPubKey pubkey;
+    if (!provider.GetKey(keyid, key) || !provider.GetPubKey(keyid, pubkey))
         return false;
 
     uint256 hash = SignatureHash(scriptCode, txTo, nIn, nHashType);
 
-    if (!key.Sign(hash, vchSig))
-        return false;
-    vchSig.push_back((unsigned char)nHashType);
-    return true;
+    return SignInputHash(key, pubkey, hash, nHashType, vchSig);
 }
 
 MutableTransactionSignatureCreator::MutableTransactionSignatureCreator(
@@ -49,16 +61,14 @@ bool MutableTransactionSignatureCreator::CreateSig(
     const CKeyID& keyid, const CScript& scriptCode) const
 {
     CKey key;
-    if (!provider.GetKey(keyid, key))
+    CPubKey pubkey;
+    if (!provider.GetKey(keyid, key) || !provider.GetPubKey(keyid, pubkey))
         return false;
 
     CTransaction txToConst(txTo);
     uint256 hash = SignatureHash(scriptCode, txToConst, nIn, nHashType);
 
-    if (!key.Sign(hash, vchSig))
-        return false;
-    vchSig.push_back((unsigned char)nHashType);
-    return true;
+    return SignInputHash(key, pubkey, hash, nHashType, vchSig);
 }
 
 // ---------------------------------------------------------------------------

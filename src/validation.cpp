@@ -1965,11 +1965,8 @@ bool AcceptBlock(CBlock& block, CValidationState& state, bool generated_by_me, b
     return true;
 }
 
-bool CheckBlockSignature(const CBlock& block)
+bool GetBlockSigningKey(const CBlock& block, CPubKey& public_key)
 {
-    if (block.IsProofOfWork())
-        return block.vchBlockSig.empty();
-
     std::vector<valtype> vSolutions;
     txnouttype whichType;
 
@@ -1978,15 +1975,28 @@ bool CheckBlockSignature(const CBlock& block)
     if (!Solver(txout.scriptPubKey, whichType, vSolutions))
         return false;
 
-    if (whichType == TX_PUBKEY)
-    {
-        valtype& vchPubKey = vSolutions[0];
-        if (block.vchBlockSig.empty())
-            return false;
-        return CPubKey(vchPubKey).Verify(block.GetHash(true), block.vchBlockSig);
-    }
+    if (whichType != TX_PUBKEY)
+        return false;
 
-    return false;
+    public_key = CPubKey(vSolutions[0]);
+
+    return true;
+}
+
+bool CheckBlockSignature(const CBlock& block)
+{
+    if (block.IsProofOfWork())
+        return block.vchBlockSig.empty();
+
+    CPubKey public_key;
+
+    if (!GetBlockSigningKey(block, public_key))
+        return false;
+
+    if (block.vchBlockSig.empty())
+        return false;
+
+    return public_key.Verify(block.GetHash(true), block.vchBlockSig);
 }
 
 //!

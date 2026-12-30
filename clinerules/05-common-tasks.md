@@ -40,7 +40,7 @@ contain `if (fHelp || …) throw runtime_error(…)` gates. The actor signature 
 
 A few commands opt out of the dispatcher's upper-bound arity pre-check via
 `RPCHelpMan::MarkVariadic()` because they accept a variable number of arguments
-(`changesettings`, `votebyid`, `sendalert`, `parselegacysb`); `addpoll`
+(`changesettings`, `votebyid`, `parselegacysb`); `addpoll`
 additionally uses a *dynamic* helpman accessor whose `RPCHelpMan` varies by
 poll-payload version. Both mechanisms live in `src/rpc/util.h`. New commands
 should not need either unless they truly take variable arity. (Commands that

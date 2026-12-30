@@ -10,6 +10,7 @@
 #include "chainparamsbase.h"
 #include "consensus/params.h"
 #include "protocol.h"
+#include "sigscheme.h"
 
 #include <array>
 #include <memory>
@@ -68,7 +69,6 @@ public:
 
     const Consensus::Params& GetConsensus() const { return consensus; }
     const CMessageHeader::MessageStartChars& MessageStart() const { return pchMessageStart; }
-    const std::vector<unsigned char>& AlertKey() const { return vAlertPubKey; }
     const std::vector<unsigned char>& MasterKey(int height) const {
         for (auto it = masterkeys.rbegin(); it != masterkeys.rend(); ++it) {
             if (it->first <= height) return it->second;
@@ -89,8 +89,13 @@ public:
     std::string NetworkIDString() const { return strNetworkID; }
     const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
     const CCheckpointData& Checkpoints() const { return checkpointData; }
+    //! EXPERIMENTAL. The signature schemes of this chain and the heights their
+    //! rules take effect at. The node asks it before it signs anything, and
+    //! signs through it except for a signed message, whose compact form the
+    //! key class makes (sigscheme_node.h).
+    const sigscheme::Dispatcher& SignatureSchemes() const { return m_signature_schemes; }
 protected:
-    CChainParams() {}
+    CChainParams();
 
     Consensus::Params consensus;
     CMessageHeader::MessageStartChars pchMessageStart;
@@ -102,8 +107,8 @@ protected:
     bool m_is_test_chain;
     bool m_is_mockable_chain;
     CCheckpointData checkpointData;
-    std::vector<unsigned char> vAlertPubKey;
     MapMasterKeys masterkeys;
+    sigscheme::Dispatcher m_signature_schemes;
 };
 
 /**
