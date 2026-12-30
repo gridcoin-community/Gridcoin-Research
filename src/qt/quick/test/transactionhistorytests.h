@@ -9,8 +9,8 @@
 #include <QTest>
 
 //! TransactionHistory over the real DetailedTxModel, WalletModel and
-//! WalletTxStore, through qml_test::StoreTxSource. Every case drains the wallet
-//! model's events by hand: its periodic timer is stopped.
+//! WalletTxStore, through qml_test::StoreTxSource. No case relies on the wallet
+//! model's periodic drain: its timer is stopped.
 class QmlTransactionHistoryTests : public QObject
 {
     Q_OBJECT
@@ -49,12 +49,20 @@ private Q_SLOTS:
     void sortKeepsThePart();
     void choiceDuringLookup();
     void filterDuringLookup();
+    void focusDuringLookup();
+    void sortDuringLookup();
     void focusGoesBeforeSort();
+    void focusTakesTheFirstPart();
     void filterAndSortTogether();
     void rowsArriveWhileEditsWait();
     void reattachForgetsTheFilters();
     void reattachFollowsOptionsOnce();
     void sortKeepsTheRowScrolledAway();
+    void sortForgetsTheRowChosenBefore();
+    void sortKeepsARowReadLater();
+    void choiceOfTheCurrentRowEndsASearch();
+    void choicesDuringEveryChange();
+    void eachSearchHasItsOwnTries();
     void choiceDuringASortIsKept();
     void dateChosenAgainIsReadAgain();
 };

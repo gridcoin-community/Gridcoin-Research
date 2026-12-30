@@ -78,6 +78,16 @@ bool SerialProbe(QmlCallRunner& runner)
     return qml_test::PumpUntil([delivered] { return *delivered; }, qml_test::WAIT_BOUND);
 }
 
+//! Processes events until a timer of `span`, started now, has fired. PumpFor
+//! goes by the clock: when the event loop stands still meanwhile, it can end
+//! before a shorter timer that is overdue has fired.
+bool PumpPast(std::chrono::milliseconds span)
+{
+    auto fired = std::make_shared<bool>(false);
+    QTimer::singleShot(span, Qt::PreciseTimer, qApp, [fired] { *fired = true; });
+    return qml_test::PumpUntil([fired] { return *fired; }, qml_test::WAIT_BOUND);
+}
+
 //! The adapter over the models and the store-backed source. A test fills the
 //! source and the node's settings, then calls attach().
 class Bench
@@ -122,10 +132,12 @@ public:
     {
         for (int i = 0; i < 64 && source.pending() > 0; ++i) harness.wallet_model.drainEventQueue();
     }
-    //! Pumps until no view change and no lookup is on its way.
+    //! Pumps until no view change and no lookup is on its way. The adapter
+    //! knows of one of each: the probe also waits for any other call on the
+    //! serial lane, so that a count read afterwards is the last one.
     bool settle()
     {
-        return qml_test::PumpUntil([this] { return !history.busy(); }, qml_test::WAIT_BOUND);
+        return qml_test::PumpUntil([this] { return !history.busy(); }, qml_test::WAIT_BOUND) && SerialProbe(runner) && !history.busy();
     }
 
     QVariant value(int row, int role) const { return history.data(history.index(row, 0), role); }
@@ -389,6 +401,9 @@ void QmlTransactionHistoryTests::filterRoundTrip()
 
     // An index out of range changes nothing.
     bench.source.clearCalls();
+    QSignalSpy dates(&history, &TransactionHistory::dateIndexChanged);
+    QSignalSpy chosen_types(&history, &TransactionHistory::typeIndexChanged);
+    QSignalSpy sorted(&history, &TransactionHistory::sortChanged);
     history.setDateIndex(6);
     history.setDateIndex(-1);
     history.setTypeIndex(static_cast<int>(history.typeChoices().size()));
@@ -399,6 +414,9 @@ void QmlTransactionHistoryTests::filterRoundTrip()
     QCOMPARE(history.dateIndex(), 1);
     QCOMPARE(history.typeIndex(), receives);
     QCOMPARE(history.sortIndex(), BY_DATE);
+    QVERIFY(!history.sortAscending());
+    QCOMPARE(dates.count() + chosen_types.count() + sorted.count(), 0);
+    QVERIFY(SerialProbe(bench.runner));
     QVERIFY(bench.source.filterCalls().empty());
     QVERIFY(bench.source.sortCalls().empty());
 }
@@ -470,6 +488,7 @@ void QmlTransactionHistoryTests::minAmountParses()
     bench.harness.options.setData(bench.harness.options.index(OptionsModel::DisplayUnit),
                                   static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
     QVERIFY(!bench.history.busy());
+    QVERIFY(SerialProbe(bench.runner));
     QVERIFY(bench.source.filterCalls().empty());
     bench.history.setMinAmountText(QStringLiteral("1.5"));
     QVERIFY(bench.settle());
@@ -573,6 +592,12 @@ void QmlTransactionHistoryTests::sortKeepsCurrentRow()
     QCOMPARE(sorts.at(0).column, static_cast<int>(GRC::TXCOL_AMOUNT));
     QCOMPARE(sorts.at(0).order, static_cast<int>(GRC::TXSORT_DESC));
     QVERIFY(bench.source.filterCalls().empty());
+
+    // Neither the sort nor the search for the row runs on the GUI thread.
+    const auto keys = bench.source.keyCalls();
+    QCOMPARE(static_cast<int>(keys.size()), 1);
+    QVERIFY(sorts.at(0).thread != std::this_thread::get_id());
+    QVERIFY(keys.at(0).thread != std::this_thread::get_id());
 }
 
 void QmlTransactionHistoryTests::insertDuringLookup()
@@ -753,7 +778,7 @@ void QmlTransactionHistoryTests::focusTransaction()
     QCOMPARE(bench.current(), QStringLiteral("target"));
     QCOMPARE(show.count(), 1);
     // The delayed read a sort arms must not put the top rows in its place.
-    qml_test::PumpFor(300ms);
+    QVERIFY(PumpPast(300ms));
     QCOMPARE(bench.history.currentRow(), 5000);
     QVERIFY(bench.loaded(5000));
 
@@ -764,11 +789,12 @@ void QmlTransactionHistoryTests::focusTransaction()
     bench.history.setCurrentRow(2);
     show.clear();
     bench.source.clearCalls();
+    QSignalSpy moved(&bench.history, &TransactionHistory::currentRowChanged);
     bench.history.focusTransaction(TxId(2));
     QVERIFY(bench.settle());
     QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 1);
     QCOMPARE(bench.history.currentRow(), 2);
-    QCOMPARE(show.count(), 0);
+    QCOMPARE(moved.count() + show.count(), 0);
 
     // Not a transaction id: nothing is asked.
     bench.source.clearCalls();
@@ -1059,9 +1085,11 @@ void QmlTransactionHistoryTests::detachDropsDeliveries()
     QSignalSpy moved(&history, &TransactionHistory::currentRowChanged);
     QSignalSpy sorted(&history, &TransactionHistory::sortChanged);
     QSignalSpy show(&history, &TransactionHistory::showRow);
+    QSignalSpy reset(&history, &QAbstractItemModel::modelReset);
     filter_latch.open = true;
     QVERIFY(SerialProbe(bench.runner));
-    QCOMPARE(moved.count() + sorted.count() + show.count(), 0);
+    QCOMPARE(moved.count() + sorted.count() + show.count() + reset.count(), 0);
+    QVERIFY(!history.busy());
 
     // Detached, every call is safe and asks for nothing.
     bench.source.clearCalls();
@@ -1078,6 +1106,8 @@ void QmlTransactionHistoryTests::detachDropsDeliveries()
     QVERIFY(bench.source.filterCalls().empty());
     QVERIFY(bench.source.sortCalls().empty());
     QVERIFY(bench.source.keyCalls().empty());
+    QVERIFY(bench.source.rowsCalls().empty());
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
 
     // A new attach starts from the defaults.
     bench.attach();
@@ -1104,7 +1134,6 @@ void QmlTransactionHistoryTests::detachDropsDeliveries()
     history.focusTransaction(TxId(6));
     lookup_latch.open = true;
     QVERIFY(bench.settle());
-    QVERIFY(SerialProbe(bench.runner));
     QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 2);
     QCOMPARE(show.count(), 1);
     QCOMPARE(history.currentRow(), 3);
@@ -1206,7 +1235,6 @@ void QmlTransactionHistoryTests::foreignResetStartsAtTop()
     bench.drain();
     QCOMPARE(bench.history.currentRow(), -1);
     QVERIFY(bench.settle());
-    QVERIFY(SerialProbe(bench.runner));
     QVERIFY(bench.source.keyCalls().empty());
 }
 
@@ -1276,6 +1304,7 @@ void QmlTransactionHistoryTests::repeatedValueChangesNothing()
     QVERIFY(SerialProbe(bench.runner));
     QVERIFY(bench.source.filterCalls().empty());
     QVERIFY(bench.source.sortCalls().empty());
+    QVERIFY(bench.source.keyCalls().empty());
     QCOMPARE(history.currentRow(), 3);
     QCOMPARE(searched.count() + amount.count() + type.count() + sorted.count(), 4);
 }
@@ -1374,7 +1403,6 @@ void QmlTransactionHistoryTests::choiceDuringLookup()
         QVERIFY(chosen != QStringLiteral("addr6"));
         latch.open = true;
         QVERIFY(bench.settle());
-        QVERIFY(SerialProbe(bench.runner));
         QCOMPARE(bench.current(), chosen);
         QCOMPARE(show.count(), 0);
     }
@@ -1411,11 +1439,81 @@ void QmlTransactionHistoryTests::filterDuringLookup()
         bench.history.setSearchText(QStringLiteral("addr"));
         latch.open = true;
         QVERIFY(bench.settle());
-        QVERIFY(SerialProbe(bench.runner));
         QCOMPARE(bench.history.rowCount(), 10);
         QCOMPARE(bench.history.currentRow(), -1);
         QCOMPARE(show.count(), 0);
     }
+}
+
+void QmlTransactionHistoryTests::focusDuringLookup()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+    qt_test::FakeLatch latch;
+    std::atomic<int> lookups{0};
+    qml_test::ScopeExit unlatch([&] {
+        latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_rowForKey = [&] {
+        if (++lookups == 1) latch.wait();
+    };
+
+    // Asked for while the search for the row that a sort keeps is on its way:
+    // that answer is another transaction's.
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+    bench.history.focusTransaction(TxId(1));
+    latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr1"));
+    QCOMPARE(show.count(), 1);
+}
+
+void QmlTransactionHistoryTests::sortDuringLookup()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+    qt_test::FakeLatch lookup_latch;
+    qt_test::FakeLatch sort_latch;
+    std::atomic<int> lookups{0};
+    std::atomic<int> sorts{0};
+    qml_test::ScopeExit unlatch([&] {
+        lookup_latch.open = true;
+        sort_latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_rowForKey = [&] {
+        if (++lookups == 1) lookup_latch.wait();
+    };
+    bench.source.before_setViewSort = [&] {
+        if (++sorts == 2) sort_latch.wait();
+    };
+
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+
+    // The first sort's row is found when a second sort is already on its way:
+    // that answer is dropped, and the second sort still keeps the transaction.
+    // The serial thread posts the answer before it starts the second sort.
+    bench.history.setSort(BY_DATE, true);
+    lookup_latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return sorts == 2; }, qml_test::WAIT_BOUND));
+    QCoreApplication::sendPostedEvents(nullptr, 0);
+    QCOMPARE(show.count(), 0);
+    sort_latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    QCOMPARE(bench.history.currentRow(), 6);
+    QCOMPARE(show.count(), 1);
 }
 
 void QmlTransactionHistoryTests::focusGoesBeforeSort()
@@ -1441,6 +1539,21 @@ void QmlTransactionHistoryTests::focusGoesBeforeSort()
     QCOMPARE(bench.current(), QStringLiteral("addr1"));
     QCOMPARE(bench.history.currentRow(), 1);
     QCOMPARE(show.count(), 2);
+}
+
+void QmlTransactionHistoryTests::focusTakesTheFirstPart()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 6, T0)));
+    bench.attach();
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+
+    // The first one the list shows, not the part with the lowest number.
+    bench.history.focusTransaction(TxId(1));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), 0);
+    QCOMPARE(bench.current(), QStringLiteral("part5"));
 }
 
 void QmlTransactionHistoryTests::filterAndSortTogether()
@@ -1558,6 +1671,227 @@ void QmlTransactionHistoryTests::sortKeepsTheRowScrolledAway()
     bench.history.setSort(BY_AMOUNT, false);
     QVERIFY(bench.settle());
     QCOMPARE(bench.current(), chosen);
+}
+
+void QmlTransactionHistoryTests::sortForgetsTheRowChosenBefore()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+    bench.attach();
+    bench.history.setCurrentRow(3);
+    const QString before = bench.current();
+    QVERIFY(!before.isEmpty());
+    bench.history.reportVisibleRows(800, 824);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(800) && !bench.loaded(3); }, qml_test::WAIT_BOUND));
+
+    // The next choice is a row that is not read yet, so the sort does not know
+    // its transaction. It must not take the one chosen before, nor the first
+    // visible one, which nobody chose.
+    QVERIFY(!bench.loaded(500));
+    bench.history.setCurrentRow(500);
+    QCOMPARE(bench.history.currentRow(), 500);
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), -1);
+}
+
+void QmlTransactionHistoryTests::sortKeepsARowReadLater()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+    bench.attach();
+    QVERIFY(!bench.loaded(500));
+    bench.history.setCurrentRow(500);
+
+    // The row is read after the choice, then scrolled out of the rows held.
+    bench.history.reportVisibleRows(495, 519);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(500); }, qml_test::WAIT_BOUND));
+    const QString chosen = bench.current();
+    QVERIFY(!chosen.isEmpty());
+    bench.history.reportVisibleRows(0, 24);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(0) && !bench.loaded(500); }, qml_test::WAIT_BOUND));
+
+    bench.history.setSort(BY_AMOUNT, true);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), chosen);
+}
+
+void QmlTransactionHistoryTests::choiceOfTheCurrentRowEndsASearch()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    qt_test::FakeLatch latch;
+    std::atomic<int> lookups{0};
+    qml_test::ScopeExit unlatch([&] {
+        latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_rowForKey = [&] {
+        ++lookups;
+        latch.wait();
+    };
+    bench.history.setCurrentRow(5);
+    const QString chosen = bench.current();
+    QCOMPARE(chosen, QStringLiteral("addr4"));
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+    bench.history.focusTransaction(TxId(6));
+    QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+
+    // The user takes the current row again before the answer.
+    bench.history.setCurrentRow(5);
+    latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), chosen);
+    QCOMPARE(show.count(), 0);
+}
+
+void QmlTransactionHistoryTests::choicesDuringEveryChange()
+{
+    // Every choice, from every state of the current row, during each kind of
+    // change: on its way, or already made in the store with its Reset applied.
+    enum Start { ReadRow, UnreadRow, OldChoice, NoRow, STARTS };
+    enum Change { Nothing, FilterAsked, FilterMade, SortAsked, SortMade, Search, CHANGES };
+    enum Choice { ChooseNone, ChooseSame, ChooseRead, ChooseUnread, CHOICES };
+    constexpr int cases = int{STARTS} * int{CHANGES} * int{CHOICES};
+    for (int i = 0; i < cases; ++i) {
+        const int choice = i % int{CHOICES};
+        const int change = i / int{CHOICES} % int{CHANGES};
+        const int start = i / int{CHOICES} / int{CHANGES};
+        const QByteArray name = QStringLiteral("start %1, change %2, choice %3").arg(start).arg(change).arg(choice).toUtf8();
+        const bool reset = change == FilterMade || change == SortMade;
+
+        Bench bench;
+        QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+        QVERIFY(bench.source.insert({MakeRecord(2, T0 + 2, COIN)}));
+        bench.attach();
+        TransactionHistory& history = bench.history;
+        if (start == ReadRow) {
+            history.setCurrentRow(5);
+        } else if (start == UnreadRow) {
+            QVERIFY(!bench.loaded(500));
+            history.setCurrentRow(500);
+        } else if (start == OldChoice) {
+            // The current row's transaction goes and comes back.
+            history.setCurrentRow(0);
+            QCOMPARE(bench.current(), QStringLiteral("addr2"));
+            QVERIFY(bench.source.remove(HashOf(2)));
+            QVERIFY(bench.source.insert({MakeRecord(2, T0 + 2, COIN)}));
+            bench.drain();
+            QCOMPARE(history.currentRow(), -1);
+        }
+
+        qt_test::FakeLatch latch;
+        std::atomic<int> held{0};
+        std::atomic<int> lookups{0};
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            bench.runner.drain();
+        });
+        // Never on this thread, which opens the latch.
+        const auto hold = [&, gui = std::this_thread::get_id()] {
+            if (++held == 1 && std::this_thread::get_id() != gui) latch.wait();
+        };
+        if (change == FilterAsked) bench.source.before_setViewFilter = hold;
+        if (change == FilterMade) bench.source.after_setViewFilter = hold;
+        if (change == SortAsked) bench.source.before_setViewSort = hold;
+        if (change == SortMade) bench.source.after_setViewSort = hold;
+        if (change == Search) {
+            // Two misses: a transaction comes in on top after each answer.
+            bench.source.before_rowForKey = [&] {
+                if (++lookups == 3) hold();
+            };
+            bench.source.after_rowForKey = [&] {
+                const int n = lookups;
+                if (n < 3) bench.source.insert({MakeRecord(100 + n, T0 + 100 + n, COIN)});
+            };
+        }
+        // Every address has an "a".
+        if (change == FilterAsked || change == FilterMade) history.setSearchText(QStringLiteral("a"));
+        if (change == SortAsked || change == SortMade) history.setSort(BY_AMOUNT, false);
+        if (change == Search) history.focusTransaction(TxId(2));
+        if (change != Nothing) {
+            QVERIFY2(qml_test::PumpUntil([&] { return held == 1; }, qml_test::WAIT_BOUND), name.constData());
+        }
+        if (reset) {
+            bench.drain();
+            QCOMPARE(history.currentRow(), -1);
+        }
+
+        int row = -1;
+        if (choice == ChooseSame) row = history.currentRow();
+        if (choice == ChooseRead) {
+            row = 7;
+            QVERIFY2(qml_test::PumpUntil([&] { return bench.loaded(row); }, qml_test::WAIT_BOUND), name.constData());
+        }
+        if (choice == ChooseUnread) {
+            row = 600;
+            QVERIFY2(!bench.loaded(row), name.constData());
+        }
+        const QString chosen = row < 0 ? QString() : bench.address(row);
+        history.setCurrentRow(row);
+        QCOMPARE(history.currentRow(), row);
+        latch.open = true;
+        QVERIFY2(bench.settle(), name.constData());
+
+        // The Reset that comes after the choice gives other rows: the choice is
+        // found again if its row was read. Without one nothing moves it.
+        if (change == FilterAsked || change == SortAsked) {
+            QVERIFY2((history.currentRow() < 0) == chosen.isEmpty(), name.constData());
+        } else {
+            QVERIFY2(history.currentRow() == row, name.constData());
+        }
+        QVERIFY2(bench.current() == chosen, qPrintable(QString::fromUtf8(name) + QStringLiteral(": ") + bench.current()));
+
+        // A sort afterwards keeps the choice, and no earlier one.
+        history.setSort(BY_AMOUNT, true);
+        QVERIFY2(bench.settle(), name.constData());
+        QVERIFY2((history.currentRow() < 0) == chosen.isEmpty(), name.constData());
+        QVERIFY2(bench.current() == chosen, qPrintable(QString::fromUtf8(name) + QStringLiteral(", then a sort: ") + bench.current()));
+    }
+}
+
+void QmlTransactionHistoryTests::eachSearchHasItsOwnTries()
+{
+    // A search has missed twice when another one takes its place: that of a
+    // second sort, or that of a row chosen while a filter is on its way.
+    for (const bool choice : {false, true}) {
+        Bench bench;
+        QVERIFY(bench.fill(10));
+        bench.attach();
+        qt_test::FakeLatch latch;
+        std::atomic<int> lookups{0};
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            bench.runner.drain();
+        });
+        bench.source.before_rowForKey = [&] {
+            if (++lookups == 3) latch.wait();
+        };
+        // Four answers are old when they arrive: a transaction comes in on top.
+        bench.source.after_rowForKey = [&] {
+            const int n = lookups;
+            if (n != 3 && n < 6) bench.source.insert({MakeRecord(100 + n, T0 + 100 + n, (1000 + n) * COIN)});
+        };
+        bench.history.setCurrentRow(3);
+        bench.history.setSort(BY_AMOUNT, false);
+        QVERIFY(qml_test::PumpUntil([&] { return lookups == 3; }, qml_test::WAIT_BOUND));
+
+        QString wanted = QStringLiteral("addr6");
+        if (choice) {
+            bench.history.setSearchText(QStringLiteral("addr"));
+            bench.history.setCurrentRow(4);
+            wanted = bench.current();
+            QVERIFY(!wanted.isEmpty());
+        } else {
+            bench.history.setSort(BY_DATE, false);
+        }
+        latch.open = true;
+        QVERIFY(bench.settle());
+        // It misses twice itself and finds its row with its third try.
+        QCOMPARE(lookups.load(), 6);
+        QCOMPARE(bench.current(), wanted);
+    }
 }
 
 void QmlTransactionHistoryTests::choiceDuringASortIsKept()

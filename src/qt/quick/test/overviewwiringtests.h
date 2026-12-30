@@ -8,9 +8,9 @@
 #include <QObject>
 #include <QTest>
 
-//! The carried overview, status footer, About window and main window bound to
-//! the status adapters, through the real root and QmlFrontEnd over a
-//! qml_test::ModelHarness. None runs the application's event loop.
+//! The carried overview, history page, status footer, About window and main
+//! window bound to the module's adapters, through the real root and QmlFrontEnd
+//! over a qml_test::ModelHarness. None runs the application's event loop.
 class QmlOverviewWiringTests : public QObject
 {
     Q_OBJECT
@@ -24,6 +24,16 @@ private Q_SLOTS:
     void aboutWindowBindings();
     void footerIconsFollowState();
     void footerStakingToolTipFollowsMask();
+    void historyScreenWiring();
+    void listTextIsPlain();
+    void rowAccessibleName();
+    void historyRowContents();
+    void scrolledRowsAreRead();
+    void reopenedPageShowsCurrentRow();
+    void sortOnThePageShowsTheRow();
+    void rowToolTipOnHover();
+    void filterShowsTheTop();
+    void rowsThatComeLaterAreReported();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_OVERVIEWWIRINGTESTS_H

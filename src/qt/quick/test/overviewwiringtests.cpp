@@ -4,6 +4,7 @@
 
 #include "overviewwiringtests.h"
 
+#include "historyfakes.h"
 #include "interfacefakes_qml.h"
 #include "modelharness.h"
 #include "qmltestutil.h"
@@ -12,23 +13,35 @@
 #include <clientversion.h>
 #include <interfaces/wallet_tx_channel.h>
 #include <interfaces/wallet_tx_record.h>
+#include <qt/bitcoinunits.h>
 #include <qt/guiipcinfo.h>
+#include <qt/guiutil.h>
+#include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/transactionhistory.h>
 #include <qt/quick/walletsummary.h>
 #include <util.h>
 
+#include <QColor>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QFile>
 #include <QList>
+#include <QLocale>
 #include <QMetaMethod>
 #include <QMetaObject>
+#include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -36,14 +49,19 @@
 #include <QStringList>
 #include <QTest>
 #include <QThreadPool>
+#include <QTimer>
 #include <QTranslator>
 #include <QUrl>
 #include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QWindow>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <string>
@@ -203,6 +221,188 @@ public:
 private:
     QStringList m_contexts;
 };
+
+//! The time of a history test's oldest transaction.
+constexpr int64_t HISTORY_T0 = 1700000000;
+
+//! Stops the wallet model's periodic drain, so no history test passes because
+//! it came at the right time, and gives the main window a size its lists have
+//! rows in: offscreen on Qt 6.4.2 it is 1 pixel wide.
+bool PrepareHistoryWindow(QmlFrontEnd& fe, qml_test::ModelHarness& harness)
+{
+    const auto timers = harness.wallet_model.findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+    for (QTimer* timer : timers) timer->stop();
+    QQuickWindow* window = qobject_cast<QQuickWindow*>(RootProperty(fe, "mainWindow"));
+    if (!window) return false;
+    window->resize(1000, 700);
+    return qml_test::PumpUntil([window] { return window->width() == 1000 && window->height() == 700; }, qml_test::WAIT_BOUND);
+}
+
+//! Selects a screen in the tab menu, as a click on its entry does, and returns
+//! the view once it is loaded.
+QObject* OpenView(QmlFrontEnd& fe, const QString& path)
+{
+    QObject* menu = MainItem(fe, "tabMenu");
+    QObject* loader = MainItem(fe, "viewLoader");
+    if (!menu || !loader) return nullptr;
+    if (!QMetaObject::invokeMethod(menu, "select", Q_ARG(QVariant, QVariant(path)))) return nullptr;
+    QObject* view = nullptr;
+    qml_test::PumpUntil(
+        [&] {
+            if (!loader->property("source").toUrl().toString().endsWith(path)) return false;
+            view = loader->property("item").value<QObject*>();
+            return view != nullptr;
+        },
+        qml_test::WAIT_BOUND);
+    return view;
+}
+
+//! Emits a mouse area's clicked signal; the handlers read no event.
+bool ClickArea(QObject* area)
+{
+    if (!area) return false;
+    const int index = area->metaObject()->indexOfSignal("clicked(QQuickMouseEvent*)");
+    if (index < 0) return false;
+    void* no_event = nullptr;
+    return area->metaObject()->method(index).invoke(area, Qt::DirectConnection,
+                                                    QGenericArgument("QQuickMouseEvent*", &no_event));
+}
+
+//! The delegate the list shows for `row`, once it exists.
+QQuickItem* ListRow(QObject* list, int row)
+{
+    QQuickItem* item = nullptr;
+    if (!list) return item;
+    qml_test::PumpUntil(
+        [&] {
+            item = nullptr;
+            // The list applies a change of its model only when it is laid out.
+            QMetaObject::invokeMethod(list, "forceLayout");
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, row));
+            return item != nullptr;
+        },
+        qml_test::WAIT_BOUND);
+    return item;
+}
+
+//! Adds the column areas of a table header under `item`: a Repeater's items
+//! are found among the visual children only.
+void AddColumns(QQuickItem* item, QList<QQuickItem*>& columns)
+{
+    for (QQuickItem* child : item->childItems()) {
+        if (child->property("ascending").isValid()) {
+            columns << child;
+        } else {
+            AddColumns(child, columns);
+        }
+    }
+}
+
+//! A table header's column areas, from the left.
+QList<QQuickItem*> Columns(QObject* header)
+{
+    QList<QQuickItem*> columns;
+    if (QQuickItem* item = qobject_cast<QQuickItem*>(header)) AddColumns(item, columns);
+    std::stable_sort(columns.begin(), columns.end(),
+                     [](const QQuickItem* a, const QQuickItem* b) { return a->x() < b->x(); });
+    return columns;
+}
+
+bool ClickColumn(QObject* header, int column)
+{
+    return ClickArea(Columns(header).value(column));
+}
+
+//! What a header shows: its active column and the arrow there, "4 up"; "" when
+//! the active column has no arrow.
+QString Arrow(QObject* header)
+{
+    const int active = header->property("currentSortIndex").toInt();
+    QQuickItem* column = Columns(header).value(active);
+    if (!column) return QString();
+    for (QQuickItem* child : column->childItems()) {
+        const QString source = child->property("source").toUrl().toString();
+        if (source.contains(QStringLiteral("ic_arrow_up"))) return QStringLiteral("%1 up").arg(active);
+        if (source.contains(QStringLiteral("ic_arrow_down"))) return QStringLiteral("%1 down").arg(active);
+    }
+    return QString();
+}
+
+//! Sets a header's list of columns again, which rebuilds its delegates.
+bool RebuildColumns(QObject* header)
+{
+    const QVariant columns = header->property("model");
+    return header->setProperty("model", QVariant()) && Columns(header).isEmpty() &&
+           header->setProperty("model", columns);
+}
+
+//! The real root over the models and `source`, with the history page open.
+class HistoryPage
+{
+public:
+    explicit HistoryPage(qml_test::StoreTxSource& source)
+        : harness(std::make_unique<qt_test::QmlFakeWallet>(), &source),
+          fe(ROOT_URL, qml_test::CountingCallbacks(disconnects))
+    {
+        ready = Preamble(fe, harness) && PrepareHistoryWindow(fe, harness) &&
+                OpenView(fe, QStringLiteral("HistoryView.qml")) && list();
+    }
+    ~HistoryPage() { fe.detachModels(); }
+    HistoryPage(const HistoryPage&) = delete;
+    HistoryPage& operator=(const HistoryPage&) = delete;
+
+    TransactionHistory& history() { return fe.provider().transactionHistory(); }
+    QObject* list() { return MainItem(fe, "historyList"); }
+    //! Pumps until no view change and no lookup is on its way.
+    bool settle()
+    {
+        return qml_test::PumpUntil([this] { return !history().busy(); }, qml_test::WAIT_BOUND);
+    }
+
+private:
+    // In the order of the cases that set these up themselves: the front end
+    // goes first, and the pool is joined while the models are still there.
+    NoQuitOnLastWindow no_quit;
+
+public:
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap{ReapPool};
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe;
+    //! Whether the page is open and has its list.
+    bool ready{false};
+};
+
+//! How far a list is scrolled down.
+qreal ScrolledBy(QObject* list)
+{
+    return list->property("contentY").toReal() - list->property("originY").toReal();
+}
+
+//! Pumps until the whole of `row` is inside the history list.
+bool ShowsRow(QObject* list, int row)
+{
+    if (!list) return false;
+    return qml_test::PumpUntil(
+        [&] {
+            const qreal height = list->property("height").toReal();
+            return height > 0 && ScrolledBy(list) <= row * 25 && (row + 1) * 25 <= ScrolledBy(list) + height;
+        },
+        qml_test::WAIT_BOUND);
+}
+
+//! The values that are not empty of the property `name` of the items under
+//! `item`, in the order they are declared.
+QStringList Values(QQuickItem* item, const char* name)
+{
+    QStringList values;
+    for (QQuickItem* child : item->childItems()) {
+        const QString value = child->property(name).toString();
+        if (!value.isEmpty()) values << value;
+        values << Values(child, name);
+    }
+    return values;
+}
 
 } // namespace
 
@@ -969,4 +1169,507 @@ void QmlOverviewWiringTests::footerStakingToolTipFollowsMask()
     QVERIFY(!summary.maskValues());
     QVERIFY2(popup_reads(shown), qPrintable(Text(staking)));
     QCOMPARE(status.stakingToolTip(), shown);
+}
+
+void QmlOverviewWiringTests::historyScreenWiring()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 20; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN)}));
+    }
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    qml_test::ScopeExit reap(ReapPool);
+    g_messages.clear();
+    g_previous_handler = qInstallMessageHandler(CollectMessage);
+    qml_test::ScopeExit restore_handler([] { qInstallMessageHandler(g_previous_handler); });
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QVERIFY(PrepareHistoryWindow(fe, harness));
+    TransactionHistory& history = fe.provider().transactionHistory();
+    const auto settle = [&history] { return qml_test::PumpUntil([&history] { return !history.busy(); }, qml_test::WAIT_BOUND); };
+    const QString page = QStringLiteral("HistoryView.qml");
+
+    QObject* view = OpenView(fe, page);
+    QVERIFY2(view, "the history page did not open");
+    QObject* list = MainItem(fe, "historyList");
+    QVERIFY(list);
+    QCOMPARE(list->property("count").toInt(), 20);
+    QVERIFY(ListRow(list, 0));
+    QObject* header = MainItem(fe, "historyHeader");
+    QVERIFY(header);
+    QCOMPARE(static_cast<int>(Columns(header).size()), 5);
+    QCOMPARE(Arrow(header), QStringLiteral("1 down"));
+    // The titles, in the order of the sort columns; the status has none.
+    QStringList titles;
+    for (QQuickItem* column : Columns(header)) titles << Values(column, "text").join(QLatin1Char('|'));
+    QCOMPARE(titles, (QStringList{QString(), QStringLiteral("Date"), QStringLiteral("Type"), QStringLiteral("Address"),
+                                  QStringLiteral("Amount")}));
+
+    // A click on a row makes it the current one.
+    QVERIFY(ClickArea(ListRow(list, 2)));
+    QCOMPARE(history.currentRow(), 2);
+
+    // Each field.
+    QObject* search = MainItem(fe, "searchBox");
+    QVERIFY(search);
+    QVERIFY(search->setProperty("text", QStringLiteral("addr1")));
+    QCOMPARE(history.searchText(), QStringLiteral("addr1"));
+
+    QObject* type = MainItem(fe, "typeComboBox");
+    QVERIFY(type);
+    QCOMPARE(type->property("count").toInt(), static_cast<int>(history.typeChoices().size()));
+    QVERIFY(QMetaObject::invokeMethod(type, "activated", Q_ARG(int, 4)));
+    QCOMPARE(history.typeIndex(), 4);
+    QCOMPARE(type->property("currentIndex").toInt(), 4);
+
+    QObject* date_menu = MainItem(fe, "dateMenu");
+    QObject* date_text = MainItem(fe, "dateBoxText");
+    QVERIFY(date_menu);
+    QVERIFY(date_text);
+    QCOMPARE(Text(date_text), history.dateChoices().at(0));
+    QCOMPARE(date_menu->property("count").toInt(), static_cast<int>(history.dateChoices().size()));
+    QVERIFY(ClickArea(MainItem(fe, "dateSelectionBox")));
+    QVERIFY2(qml_test::PumpUntil([&] { return Visible(date_menu); }, qml_test::WAIT_BOUND), "the date menu did not open");
+    QQuickItem* this_year = nullptr;
+    QVERIFY(QMetaObject::invokeMethod(date_menu, "itemAt", Q_RETURN_ARG(QQuickItem*, this_year), Q_ARG(int, 5)));
+    QVERIFY(this_year);
+    QCOMPARE(this_year->objectName(), QStringLiteral("dateChoice5"));
+    QCOMPARE(Text(this_year), history.dateChoices().at(5));
+    QVERIFY(QMetaObject::invokeMethod(this_year, "triggered"));
+    QCOMPARE(history.dateIndex(), 5);
+    QCOMPARE(Text(date_text), history.dateChoices().at(5));
+    if (Visible(date_menu)) QVERIFY(QMetaObject::invokeMethod(date_menu, "close"));
+
+    QObject* min_amount = MainItem(fe, "minAmountField");
+    QVERIFY(min_amount);
+    // No minus sign, no letter, no comma, no exponent and no more than eight
+    // decimals, the most a unit has.
+    for (const char* text : {"-1", "x", "1,5", "1e5", "1.123456789"}) {
+        QVERIFY(min_amount->setProperty("text", QString::fromLatin1(text)));
+        QVERIFY2(!min_amount->property("acceptableInput").toBool(), text);
+    }
+    QVERIFY(min_amount->setProperty("text", QStringLiteral("15")));
+    QVERIFY(min_amount->property("acceptableInput").toBool());
+    QVERIFY(min_amount->setProperty("text", QStringLiteral("1.5")));
+    QVERIFY(QMetaObject::invokeMethod(min_amount, "textEdited"));
+    QCOMPARE(history.minAmountText(), QStringLiteral("1.5"));
+
+    // Each header.
+    for (const int column : {0, 2, 3, 4, 1}) {
+        QVERIFY(ClickColumn(header, column));
+        QCOMPARE(history.sortIndex(), column);
+        QVERIFY(!history.sortAscending());
+        QCOMPARE(Arrow(header), QStringLiteral("%1 down").arg(column));
+    }
+    QVERIFY(settle());
+
+    // To the overview and back: every field is as it was left. Amount ascending
+    // is neither the page's nor the header's own default.
+    QVERIFY(ClickColumn(header, 4));
+    QVERIFY(ClickColumn(header, 4));
+    QCOMPARE(history.sortIndex(), 4);
+    QVERIFY(history.sortAscending());
+    QVERIFY(settle());
+    QVERIFY(OpenView(fe, QStringLiteral("OverviewView.qml")));
+    // The page the loader dropped is destroyed on a later turn.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(OpenView(fe, page));
+    QCOMPARE(MainItem(fe, "searchBox")->property("text").toString(), QStringLiteral("addr1"));
+    QCOMPARE(MainItem(fe, "typeComboBox")->property("currentIndex").toInt(), 4);
+    QCOMPARE(Text(MainItem(fe, "dateBoxText")), history.dateChoices().at(5));
+    QCOMPARE(Text(MainItem(fe, "minAmountField")), QStringLiteral("1.5"));
+    QCOMPARE(history.searchText(), QStringLiteral("addr1"));
+    QCOMPARE(history.typeIndex(), 4);
+    QCOMPARE(history.dateIndex(), 5);
+    QCOMPARE(history.minAmountText(), QStringLiteral("1.5"));
+    header = MainItem(fe, "historyHeader");
+    QVERIFY(header);
+    QCOMPARE(Arrow(header), QStringLiteral("4 up"));
+    QVERIFY(ClickColumn(header, 4));
+    QCOMPARE(history.sortIndex(), 4);
+    QVERIFY(!history.sortAscending());
+
+    // A list of columns set again keeps the arrow.
+    QVERIFY(ClickColumn(header, 4));
+    QCOMPARE(Arrow(header), QStringLiteral("4 up"));
+    QVERIFY(RebuildColumns(header));
+    QCOMPARE(static_cast<int>(Columns(header).size()), 5);
+    QCOMPARE(Arrow(header), QStringLiteral("4 up"));
+
+    // So does a header whose screen never calls restoreSort, as the other
+    // screens that use it do not.
+    {
+        QQmlComponent component(qmlEngine(header),
+                                QUrl(QStringLiteral("qrc:/qt/qml/Gridcoin/App/TableHeader.qml")));
+        QQuickItem* parent = qobject_cast<QQuickItem*>(header)->parentItem();
+        std::unique_ptr<QObject> other(component.createWithInitialProperties(
+            {{QStringLiteral("parent"), QVariant::fromValue(parent)}}));
+        QVERIFY2(other, qPrintable(component.errorString()));
+        QVariantList columns;
+        for (int i = 0; i < 2; ++i) {
+            columns << QVariantMap{{QStringLiteral("text"), QString::number(i)}, {QStringLiteral("width"), 50}};
+        }
+        QVERIFY(other->setProperty("model", columns));
+        QCOMPARE(Arrow(other.get()), QStringLiteral("0 down"));
+        QVERIFY(ClickColumn(other.get(), 0));
+        QCOMPARE(Arrow(other.get()), QStringLiteral("0 up"));
+        QVERIFY(RebuildColumns(other.get()));
+        QCOMPARE(Arrow(other.get()), QStringLiteral("0 up"));
+    }
+
+    // Date ascending, then Amount; a new attach is back at Date, newest first,
+    // whatever that column was left at.
+    QVERIFY(ClickColumn(header, 1));
+    QVERIFY(ClickColumn(header, 1));
+    QCOMPARE(Arrow(header), QStringLiteral("1 up"));
+    QVERIFY(ClickColumn(header, 4));
+    QCOMPARE(history.sortIndex(), 4);
+    QVERIFY(settle());
+    history.detach();
+    history.attach(harness.wallet_model, &harness.options, fe.callRunner());
+    QCOMPARE(Arrow(header), QStringLiteral("1 down"));
+    QCOMPARE(MainItem(fe, "searchBox")->property("text").toString(), QString());
+    QCOMPARE(MainItem(fe, "typeComboBox")->property("currentIndex").toInt(), 0);
+    QCOMPARE(Text(MainItem(fe, "dateBoxText")), history.dateChoices().at(0));
+    QCOMPARE(Text(MainItem(fe, "minAmountField")), QString());
+
+    // What the page queued at the attach runs before the messages are read.
+    QVERIFY(settle());
+    fe.detachModels();
+    fe.destroyMain();
+    const QStringList problems = MessagesNaming({page, QStringLiteral("TableHeader.qml")});
+    QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QLatin1Char('\n'))));
+}
+
+void QmlOverviewWiringTests::listTextIsPlain()
+{
+    NoQuitOnLastWindow no_quit;
+    const QString label = QStringLiteral("<b>x</b>");
+    qml_test::StoreTxSource source;
+    TransactionRecord record = qml_test::MakeRecord(1, HISTORY_T0, COIN);
+    record.label = label.toStdString();
+    QVERIFY(source.insert({record}));
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QVERIFY(PrepareHistoryWindow(fe, harness));
+    QVERIFY2(OpenView(fe, QStringLiteral("HistoryView.qml")), "the history page did not open");
+
+    QQuickItem* row = ListRow(MainItem(fe, "historyList"), 0);
+    QVERIFY(row);
+    QObject* address = row->findChild<QObject*>(QStringLiteral("addressText"));
+    QVERIFY(address);
+    QVERIFY2(Text(address).contains(label), qPrintable(Text(address)));
+    QCOMPARE(address->property("textFormat").toInt(), PLAIN_TEXT);
+    QObject* amount = row->findChild<QObject*>(QStringLiteral("amountText"));
+    QVERIFY(amount);
+    QCOMPARE(Text(amount), QStringLiteral("+") + BitcoinUnits::format(BitcoinUnits::BTC, COIN));
+
+    QObject* tool_tip = row->findChild<QObject*>(QStringLiteral("rowToolTip"));
+    QVERIFY(tool_tip);
+    QObject* content = tool_tip->property("contentItem").value<QQuickItem*>();
+    QVERIFY(content);
+    QVERIFY2(Text(content).contains(label), qPrintable(Text(content)));
+    QCOMPARE(content->property("textFormat").toInt(), PLAIN_TEXT);
+}
+
+void QmlOverviewWiringTests::rowAccessibleName()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::StoreTxSource source;
+    QVERIFY(source.insert({qml_test::MakeRecord(1, HISTORY_T0, COIN)}));
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    QVERIFY(PrepareHistoryWindow(fe, harness));
+    QVERIFY2(OpenView(fe, QStringLiteral("HistoryView.qml")), "the history page did not open");
+
+    QQuickItem* row = ListRow(MainItem(fe, "historyList"), 0);
+    QVERIFY(row);
+    // The attached property has no public C++ access: it is read as QML reads
+    // it, in the context of an object inside the row.
+    QObject* inside = row->findChild<QObject*>(QStringLiteral("statusIcon"));
+    QVERIFY(inside);
+    QQmlExpression expression(QQmlEngine::contextForObject(inside), row, QStringLiteral("Accessible.name"));
+    const QString name = expression.evaluate().toString();
+    QVERIFY2(!expression.hasError(), qPrintable(expression.error().toString()));
+    QQmlExpression role(QQmlEngine::contextForObject(inside), row,
+                        QStringLiteral("Accessible.role === Accessible.ListItem"));
+    QVERIFY(role.evaluate().toBool());
+
+    const TransactionHistory& history = fe.provider().transactionHistory();
+    QCOMPARE(name, history.data(history.index(0, 0), TransactionHistory::AccessibleTextRole).toString());
+    for (const QString& part : {GUIUtil::dateTimeStr(qint64{HISTORY_T0}), QStringLiteral("Received with"),
+                                QStringLiteral("addr1"), BitcoinUnits::format(BitcoinUnits::BTC, COIN),
+                                QStringLiteral("confirmed")}) {
+        QVERIFY2(name.contains(part), qPrintable(QStringLiteral("\"%1\" is not in \"%2\"").arg(part, name)));
+    }
+}
+
+void QmlOverviewWiringTests::historyRowContents()
+{
+    qml_test::StoreTxSource source;
+    // From the top: a spend that does not count yet, a stake and a receive.
+    TransactionRecord spend = qml_test::MakeRecord(3, HISTORY_T0 + 2, -2 * COIN);
+    spend.type = TransactionRecord::SendToAddress;
+    spend.status.status = TransactionStatus::Unconfirmed;
+    spend.status.countsForBalance = false;
+    TransactionRecord stake = qml_test::MakeRecord(2, HISTORY_T0 + 1, 10 * COIN);
+    stake.type = TransactionRecord::Generated;
+    stake.status.generated_type = GRC::MinedType::POS;
+    for (const TransactionRecord& record : {spend, stake, qml_test::MakeRecord(1, HISTORY_T0, COIN)}) {
+        QVERIFY(source.insert({record}));
+    }
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QObject* list = page.list();
+    TransactionHistory& history = page.history();
+
+    struct Row {
+        int64_t time;
+        QString type;
+        QString address;
+        QString amount;
+        QString status_icon;
+        QString type_icon;
+        double opacity;
+    };
+    const auto format = [](int64_t amount) { return BitcoinUnits::format(BitcoinUnits::BTC, amount); };
+    const std::vector<Row> rows{
+        {HISTORY_T0 + 2, QStringLiteral("Sent to"), QStringLiteral("addr3"),
+         QStringLiteral("[") + format(-2 * COIN) + QStringLiteral("]"),
+         QStringLiteral("qrc:/icons/transactionlevels/ic_tran_lv1.svg"),
+         QStringLiteral("qrc:/icons/events/ic_event_red.svg"), 0.5},
+        {HISTORY_T0 + 1, QStringLiteral("Mined - PoS"), QStringLiteral("addr2"),
+         QStringLiteral("+") + format(10 * COIN), QStringLiteral("qrc:/icons/transactionlevels/ic_tran_lv6.svg"),
+         QStringLiteral("qrc:/icons/events/ic_event_yellow.svg"), 1.0},
+        {HISTORY_T0, QStringLiteral("Received with"), QStringLiteral("addr1"), QStringLiteral("+") + format(COIN),
+         QStringLiteral("qrc:/icons/transactionlevels/ic_tran_lv6.svg"),
+         QStringLiteral("qrc:/icons/events/ic_event_green.svg"), 1.0},
+    };
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        QQuickItem* row = ListRow(list, i);
+        QVERIFY(row);
+        const QString date = QLocale().toString(QDateTime::fromSecsSinceEpoch(rows[i].time), QLocale::ShortFormat);
+        QCOMPARE(Values(row, "text"), (QStringList{date, rows[i].type, rows[i].address, rows[i].amount}));
+        QCOMPARE(Values(row, "source"), (QStringList{rows[i].status_icon, rows[i].type_icon}));
+        QObject* amount = row->findChild<QObject*>(QStringLiteral("amountText"));
+        QVERIFY(amount);
+        QCOMPARE(amount->property("opacity").toDouble(), rows[i].opacity);
+        QVERIFY(!row->property("selected").toBool());
+    }
+
+    // Each cell starts where its title does. The titles are laid out by hand,
+    // as no frame may have been drawn yet.
+    const auto cells = [list](int row) -> QQuickItem* {
+        QQuickItem* icon = ListRow(list, row)->findChild<QQuickItem*>(QStringLiteral("statusIcon"));
+        return icon ? icon->parentItem()->parentItem() : nullptr;
+    };
+    const auto lefts = [](const QList<QQuickItem*>& items) {
+        QList<qreal> left;
+        for (const QQuickItem* item : items) left << item->mapToScene(QPointF()).x();
+        return left;
+    };
+    QObject* header = MainItem(page.fe, "historyHeader");
+    QVERIFY(header);
+    QCOMPARE(static_cast<int>(Columns(header).size()), 5);
+    Columns(header).first()->parentItem()->ensurePolished();
+    QVERIFY(cells(0));
+    QCOMPARE(lefts(cells(0)->childItems()), lefts(Columns(header)));
+
+    // A real click on a row, which then is the one shown as selected.
+    QVERIFY(MouseClick(ListRow(list, 1)));
+    QCOMPARE(history.currentRow(), 1);
+    for (int i = 0; i < 3; ++i) {
+        QCOMPARE(ListRow(list, i)->property("selected").toBool(), i == 1);
+        QVERIFY(cells(i));
+        QCOMPARE(cells(i)->property("color").value<QColor>().alpha() > 0, i == 1);
+    }
+
+    // The page follows the display unit, and a minimum amount is read in it.
+    OptionsModel& options = page.harness.options;
+    options.setData(options.index(OptionsModel::DisplayUnit), static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    QObject* amount = ListRow(list, 2)->findChild<QObject*>(QStringLiteral("amountText"));
+    const QString milli = QStringLiteral("+") + BitcoinUnits::format(BitcoinUnits::mBTC, COIN);
+    QVERIFY2(qml_test::PumpUntil([&] { return Text(amount) == milli; }, qml_test::WAIT_BOUND), qPrintable(Text(amount)));
+    history.setMinAmountText(QStringLiteral("1.5"));
+    QVERIFY(page.settle());
+    QVERIFY(!source.filterCalls().empty());
+    QCOMPARE(source.filterCalls().back().spec.min_amount, int64_t{150000});
+}
+
+void QmlOverviewWiringTests::scrolledRowsAreRead()
+{
+    qml_test::StoreTxSource source;
+    std::vector<TransactionRecord> parts;
+    for (int i = 0; i < 1000; ++i) {
+        parts.push_back(qml_test::MakeRecord(1, HISTORY_T0, COIN));
+        parts.back().idx = i;
+    }
+    QVERIFY(source.insert(parts));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QObject* list = page.list();
+    TransactionHistory& history = page.history();
+    const auto loaded = [&history](int row) {
+        return history.data(history.index(row, 0), TransactionHistory::LoadedRole).toBool();
+    };
+    QCOMPARE(list->property("count").toInt(), 1000);
+    QVERIFY(!loaded(600));
+
+    QVERIFY(list->setProperty("contentY", 600.0 * 25));
+    QQuickItem* row = ListRow(list, 600);
+    QVERIFY(row);
+    // No sign and no date in it before it is read.
+    QCOMPARE(Values(row, "text").isEmpty(), !loaded(600));
+    QObject* amount = row->findChild<QObject*>(QStringLiteral("amountText"));
+    QVERIFY(amount);
+    QVERIFY2(qml_test::PumpUntil([&] { return !Text(amount).isEmpty(); }, qml_test::WAIT_BOUND), "the row stays empty");
+
+    // A higher window shows rows that the scroll did not need.
+    QVERIFY(!loaded(660));
+    QQuickWindow* window = row->window();
+    QVERIFY(window);
+    window->resize(1000, 2000);
+    QVERIFY(qml_test::PumpUntil([&] { return list->property("height").toReal() > 1525; }, qml_test::WAIT_BOUND));
+    QCOMPARE(ScrolledBy(list), 600.0 * 25);
+    QVERIFY2(qml_test::PumpUntil([&] { return loaded(660); }, qml_test::WAIT_BOUND), "the new rows stay empty");
+}
+
+void QmlOverviewWiringTests::reopenedPageShowsCurrentRow()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 200; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN)}));
+    }
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    TransactionHistory& history = page.history();
+    history.setSearchText(QStringLiteral("addr"));
+    history.setSort(4, true);
+    QVERIFY(page.settle());
+    history.setCurrentRow(150);
+    QCOMPARE(history.currentRow(), 150);
+    source.clearCalls();
+
+    QVERIFY(OpenView(page.fe, QStringLiteral("OverviewView.qml")));
+    // The page the loader dropped is destroyed on a later turn.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(OpenView(page.fe, QStringLiteral("HistoryView.qml")));
+    QVERIFY(ShowsRow(page.list(), 150));
+    QVERIFY(page.settle());
+    QCOMPARE(history.currentRow(), 150);
+    QVERIFY(ListRow(page.list(), 150)->property("selected").toBool());
+    // The new page's fields sent nothing.
+    QVERIFY(SerialProbe(page.fe.callRunner()));
+    QVERIFY(source.filterCalls().empty());
+    QVERIFY(source.sortCalls().empty());
+    QVERIFY(source.keyCalls().empty());
+
+    // A width change sets the header's columns again: the arrow stays, also
+    // for a sort that no click on this header made.
+    QObject* header = MainItem(page.fe, "historyHeader");
+    QVERIFY(header);
+    QCOMPARE(Arrow(header), QStringLiteral("4 up"));
+    QVERIFY(RebuildColumns(header));
+    QCOMPARE(Arrow(header), QStringLiteral("4 up"));
+}
+
+void QmlOverviewWiringTests::sortOnThePageShowsTheRow()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 200; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN)}));
+    }
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QObject* list = page.list();
+    QObject* header = MainItem(page.fe, "historyHeader");
+    QVERIFY(header);
+    QVERIFY(ClickArea(ListRow(list, 2)));
+
+    // The third highest amount is near the end with the lowest one first.
+    QVERIFY(ClickColumn(header, 4));
+    QVERIFY(ClickColumn(header, 4));
+    QVERIFY(page.settle());
+    QCOMPARE(page.history().currentRow(), 197);
+    QVERIFY2(ShowsRow(list, 197), qPrintable(QStringLiteral("the list is scrolled by %1").arg(ScrolledBy(list))));
+    QVERIFY(ListRow(list, 197)->property("selected").toBool());
+}
+
+void QmlOverviewWiringTests::rowToolTipOnHover()
+{
+    qml_test::StoreTxSource source;
+    QVERIFY(source.insert({qml_test::MakeRecord(1, HISTORY_T0, COIN)}));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QQuickItem* row = ListRow(page.list(), 0);
+    QVERIFY(row);
+    QObject* tool_tip = row->findChild<QObject*>(QStringLiteral("rowToolTip"));
+    QVERIFY(tool_tip);
+
+    QTest::mouseMove(row->window(), QPoint(1, 1));
+    QVERIFY(!Visible(tool_tip));
+    const QPointF centre = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+    QTest::mouseMove(row->window(), centre.toPoint());
+    QVERIFY(qml_test::PumpUntil([&] { return row->property("containsMouse").toBool(); }, qml_test::WAIT_BOUND));
+    QVERIFY2(qml_test::PumpUntil([&] { return Visible(tool_tip); }, qml_test::WAIT_BOUND), "the tooltip did not come");
+    QTest::mouseMove(row->window(), QPoint(1, 1));
+    QVERIFY2(qml_test::PumpUntil([&] { return !Visible(tool_tip); }, qml_test::WAIT_BOUND), "the tooltip did not go");
+}
+
+void QmlOverviewWiringTests::filterShowsTheTop()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 200; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN)}));
+    }
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QObject* list = page.list();
+    QVERIFY(list);
+    QVERIFY(list->setProperty("contentY", 100.0 * 25));
+    QVERIFY(ListRow(list, 100));
+    QCOMPARE(ScrolledBy(list), 100.0 * 25);
+
+    // Every address matches, so the list keeps its length.
+    page.history().setSearchText(QStringLiteral("addr"));
+    QVERIFY(page.settle());
+    QCOMPARE(list->property("count").toInt(), 200);
+    QVERIFY2(qml_test::PumpUntil([&] { return ScrolledBy(list) == 0; }, qml_test::WAIT_BOUND),
+             qPrintable(QStringLiteral("the list is scrolled by %1").arg(ScrolledBy(list))));
+}
+
+void QmlOverviewWiringTests::rowsThatComeLaterAreReported()
+{
+    qml_test::StoreTxSource source;
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    TransactionHistory& history = page.history();
+    // What the page queued when it opened runs while the list is empty.
+    qml_test::PumpFor(50ms);
+    QCOMPARE(history.rowCount(), 0);
+
+    // The newest of the three has the lowest amount.
+    for (int i = 0; i < 3; ++i) {
+        QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, (3 - i) * COIN)}));
+    }
+    page.harness.wallet_model.drainEventQueue();
+    QVERIFY(ListRow(page.list(), 2));
+    QCOMPARE(history.currentRow(), -1);
+
+    // A sort keeps the first visible row, so the page has to have named one.
+    QVERIFY(ClickColumn(MainItem(page.fe, "historyHeader"), 4));
+    QVERIFY(page.settle());
+    QCOMPARE(history.currentRow(), 2);
+    QCOMPARE(history.data(history.index(2, 0), TransactionHistory::AddressTextRole).toString(), QStringLiteral("addr2"));
 }
