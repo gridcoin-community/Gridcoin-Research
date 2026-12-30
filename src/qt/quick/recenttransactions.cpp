@@ -5,13 +5,13 @@
 #include <qt/quick/recenttransactions.h>
 
 #include <interfaces/wallet_tx_channel.h>
-#include <interfaces/wallet_tx_record.h>
 #include <interfaces/wallet_tx_source.h>
 #include <qt/bitcoinunits.h>
 #include <qt/optionsmodel.h>
 #include <qt/overviewtxmodel.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/transactionicons.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 
@@ -22,46 +22,6 @@ namespace {
 
 //! The served-row limit OverviewTxModel is built with.
 constexpr int INITIAL_LIMIT = 21;
-
-//! The icon for a record's type and mined type: Ziggy Schulz's table from his
-//! TransactionTableModel's GetIconForTransaction, with its default mined case
-//! pointing at the help icon the carried tree has.
-QString IconSource(int type, int mined_type)
-{
-    switch (type) {
-    case TransactionRecord::Generated:
-        switch (mined_type) {
-        case GRC::MinedType::POS: return QStringLiteral("qrc:/icons/events/ic_event_yellow.svg");
-        case GRC::MinedType::POR: return QStringLiteral("qrc:/icons/events/ic_event_purple.svg");
-        case GRC::MinedType::ORPHANED: return QStringLiteral("qrc:/icons/generic/ic_alert.svg");
-        case GRC::MinedType::POS_SIDE_STAKE_RCV: return QStringLiteral("qrc:/icons/events/ic_event_yellow_green.svg");
-        case GRC::MinedType::POR_SIDE_STAKE_RCV: return QStringLiteral("qrc:/icons/events/ic_event_purple_green.svg");
-        case GRC::MinedType::POS_SIDE_STAKE_SEND: return QStringLiteral("qrc:/icons/events/ic_event_yellow_red.svg");
-        case GRC::MinedType::POR_SIDE_STAKE_SEND: return QStringLiteral("qrc:/icons/events/ic_event_purple_red.svg");
-        case GRC::MinedType::MRC_RCV: return QStringLiteral("qrc:/icons/events/ic_event_purple_green.svg");
-        case GRC::MinedType::MRC_SEND: return QStringLiteral("qrc:/icons/events/ic_event_purple_red.svg");
-        case GRC::MinedType::SUPERBLOCK: return QStringLiteral("qrc:/icons/events/superblock.svg");
-        default: return QStringLiteral("qrc:/icons/generic/ic_help.svg");
-        }
-    case TransactionRecord::RecvWithAddress:
-    case TransactionRecord::RecvFromOther:
-        return QStringLiteral("qrc:/icons/events/ic_event_green.svg");
-    case TransactionRecord::SendToAddress:
-    case TransactionRecord::SendToOther:
-        return QStringLiteral("qrc:/icons/events/ic_event_red.svg");
-    case TransactionRecord::BeaconAdvertisement:
-        return QStringLiteral("qrc:/icons/events/ic_event_beacon.svg");
-    case TransactionRecord::Poll:
-    case TransactionRecord::Vote:
-        return QStringLiteral("qrc:/icons/events/ic_event_voting.svg");
-    case TransactionRecord::MRC:
-        return QStringLiteral("qrc:/icons/events/ic_event_mrc.svg");
-    case TransactionRecord::Message:
-        return QStringLiteral("qrc:/icons/events/ic_event_message.svg");
-    default:
-        return QStringLiteral("qrc:/icons/events/ic_event_green_red.svg");
-    }
-}
 
 } // namespace
 
@@ -150,8 +110,8 @@ QVariant RecentTransactions::data(const QModelIndex& index, int role) const
 
     switch (role) {
     case IconSourceRole:
-        return IconSource(source.data(TransactionTableModel::TypeRole).toInt(),
-                          source.data(TransactionTableModel::GeneratedTypeRole).toInt());
+        return TransactionTypeIcon(source.data(TransactionTableModel::TypeRole).toInt(),
+                                   source.data(TransactionTableModel::GeneratedTypeRole).toInt());
     case AmountRole:
         return source.data(TransactionTableModel::AmountRole);
     case AmountTextRole:
