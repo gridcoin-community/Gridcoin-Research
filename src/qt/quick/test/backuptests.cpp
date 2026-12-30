@@ -8,6 +8,7 @@
 #include "modelharness.h"
 #include "qmltestutil.h"
 #include "securityfakes.h"
+#include "test/wine.h"
 #include "windowtestutil.h"
 
 #include <crypto/sha256.h>
@@ -93,6 +94,11 @@ const QByteArray WALLET_BYTES{"wallet-bytes"};
 const QByteArray SECOND_BYTES{"config-bytes"};
 
 const QString CANCEL{QStringLiteral("Cancel")};
+
+//! Why a case whose backup writes a file is skipped under Wine: the temporary
+//! file needs a protected access list, which Wine does not keep
+//! (util::TransferTempFile refuses it there). Windows runs them.
+constexpr const char* NO_LIST_UNDER_WINE = "Wine keeps no protected access list, which a backup's temporary file needs";
 
 //! How long a quit may take. A held call of the script goes on by itself after
 //! 30 s, and a quit that waits for it must fail before that.
@@ -536,6 +542,7 @@ void QmlBackupTests::backupItemsAndDestinations_data()
 
 void QmlBackupTests::backupItemsAndDestinations()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(bool, other_account);
     QFETCH(QString, note);
     qml_test::Watchdog watchdog("backupItemsAndDestinations");
@@ -627,6 +634,7 @@ void QmlBackupTests::backupAsksOnce_data()
 
 void QmlBackupTests::backupAsksOnce()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(bool, crypted);
     QFETCH(bool, locked);
     QFETCH(bool, staking);
@@ -737,6 +745,7 @@ void QmlBackupTests::refusedPathStaysOnForm()
     QCOMPARE(b.saved(), before);
     QCOMPARE(spies.finished.count(), 0);
 
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     // The form is still open. Quotes around a path and space around it go.
     QVERIFY(b.backup().submit(id, QStringLiteral(" \"%1\" ").arg(b.walletDest()), b.secondDest()));
     QCOMPARE(b.backup().problem(), QString());
@@ -797,6 +806,7 @@ void QmlBackupTests::cancelWritesNothing()
 
     // Neither is left open.
     b.wallet->setLockState(false, false, false);
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     const quint64 third = OpenForm(b.backup(), spies);
     QVERIFY(third != 0);
     QVERIFY(b.save(third));
@@ -844,6 +854,7 @@ void QmlBackupTests::cancelDuringCopy_data()
 
 void QmlBackupTests::cancelDuringCopy()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(int, read);
     qml_test::Watchdog watchdog("cancelDuringCopy");
     Bench b;
@@ -989,6 +1000,7 @@ void QmlBackupTests::suggestedPaths()
 
 void QmlBackupTests::folderOnlyFillsBothPaths()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::Watchdog watchdog("folderOnlyFillsBothPaths");
     qml_test::NoQuitOnLastWindow no_quit;
     Bench b;
@@ -1027,6 +1039,7 @@ void QmlBackupTests::connectionLostMidCopy_data()
 
 void QmlBackupTests::connectionLostMidCopy()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(QString, lost_in);
     QFETCH(bool, wallet_saved);
     qml_test::Watchdog watchdog("connectionLostMidCopy");
@@ -1114,6 +1127,7 @@ void QmlBackupTests::oddThrowNamesTheSavedFile_data()
 
 void QmlBackupTests::oddThrowNamesTheSavedFile()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(QString, call);
     QFETCH(QStringList, saved);
     QFETCH(QString, text);
@@ -1267,6 +1281,7 @@ void QmlBackupTests::quitAtEveryStage()
 
 void QmlBackupTests::nothingOpensAfterQuit()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::NoQuitOnLastWindow no_quit;
     {
         qml_test::Watchdog watchdog("nothingOpensAfterQuit");
@@ -1581,6 +1596,7 @@ void QmlBackupTests::corePathsFail()
 
 void QmlBackupTests::detachedWhileDeliveriesWait()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     {
         qml_test::Watchdog watchdog("detachedWhileDeliveriesWait");
         // The core's paths.
@@ -1615,6 +1631,7 @@ void QmlBackupTests::detachedWhileDeliveriesWait()
 
 void QmlBackupTests::frontEndWiresTheBackup()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::Watchdog watchdog("frontEndWiresTheBackup");
     qml_test::NoQuitOnLastWindow no_quit;
     QTemporaryDir out;
@@ -1655,6 +1672,7 @@ void QmlBackupTests::formShowsItsControls_data()
 
 void QmlBackupTests::formShowsItsControls()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(bool, other_account);
     qml_test::Watchdog watchdog("formShowsItsControls");
     qml_test::NoQuitOnLastWindow no_quit;
@@ -1734,6 +1752,7 @@ void QmlBackupTests::enterSaves_data()
 
 void QmlBackupTests::enterSaves()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     QFETCH(int, row);
     qml_test::Watchdog watchdog("enterSaves");
     qml_test::NoQuitOnLastWindow no_quit;
@@ -1758,6 +1777,7 @@ void QmlBackupTests::enterSaves()
 
 void QmlBackupTests::secondStartKeepsTheForm()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::Watchdog watchdog("secondStartKeepsTheForm");
     qml_test::NoQuitOnLastWindow no_quit;
     Bench b;
@@ -1822,6 +1842,7 @@ void QmlBackupTests::longProblemFitsTheForm()
 
 void QmlBackupTests::backupWindowDrivesTheBackup()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::NoQuitOnLastWindow no_quit;
     const std::vector<std::pair<const char*, std::function<void(QQuickWindow*, const char*)>>> ways{
         {"button", [](QQuickWindow* window, const char* button) { QVERIFY(Click(Child(window, button))); }},
@@ -1897,6 +1918,7 @@ void QmlBackupTests::backupWindowDrivesTheBackup()
 
 void QmlBackupTests::progressIsShown()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::NoQuitOnLastWindow no_quit;
     // %1 is the wallet's destination and %2 the second file's. A part of -1 is
     // not known.
@@ -1966,6 +1988,7 @@ void QmlBackupTests::progressIsShown()
 
 void QmlBackupTests::folderDialogReplacesTheForm()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::Watchdog watchdog("folderDialogReplacesTheForm");
     qml_test::NoQuitOnLastWindow no_quit;
     Bench b;
@@ -2236,6 +2259,7 @@ void QmlBackupTests::backupLabelsReuseWidgetsContexts()
 
 void QmlBackupTests::formWorksWithoutFolderDialog()
 {
+    if (grc_test::RunningUnderWine()) QSKIP(NO_LIST_UNDER_WINE);
     qml_test::Watchdog watchdog("formWorksWithoutFolderDialog");
     qml_test::NoQuitOnLastWindow no_quit;
     Bench b;

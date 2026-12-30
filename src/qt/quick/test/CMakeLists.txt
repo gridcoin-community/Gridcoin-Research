@@ -2,6 +2,7 @@ add_subdirectory(fixture)
 
 add_executable(test_gridcoin-qml
     test_main.cpp
+    ../../../test/wine.cpp
     interfacefakes_qml.h
     qmltestutil.h
     bridgetests.cpp
