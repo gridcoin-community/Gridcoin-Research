@@ -10,6 +10,7 @@
 #include "gridcoin/contract/contract.h"
 #include "gridcoin/researcher.h"
 #include "node/ui_interface.h"
+#include "sigscheme_node.h"
 #include "util.h"
 #include "wallet/wallet.h"
 
@@ -304,7 +305,9 @@ BeaconPayload BeaconPayload::Parse(const std::string& key, const std::string& va
 
 bool BeaconPayload::Sign(CKey& private_key)
 {
-    if (!private_key.Sign(HashBeaconPayload(*this), m_signature)) {
+    if (!sigscheme::SignDigest(private_key, m_beacon.m_public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::BEACON, sigscheme::NextBlockHeight(),
+                               HashBeaconPayload(*this), m_signature)) {
         m_signature.clear();
         return false;
     }
@@ -319,7 +322,9 @@ bool BeaconPayload::VerifySignature() const
 
 bool BeaconPayload::Sign(CKey& private_key, const ContractAction action, const uint256& record_hash)
 {
-    if (!private_key.Sign(HashBeaconPayload(*this, action, record_hash), m_signature)) {
+    if (!sigscheme::SignDigest(private_key, m_beacon.m_public_key, sigscheme::Role::OWN,
+                               sigscheme::SignedKind::BEACON, sigscheme::NextBlockHeight(),
+                               HashBeaconPayload(*this, action, record_hash), m_signature)) {
         m_signature.clear();
         return false;
     }

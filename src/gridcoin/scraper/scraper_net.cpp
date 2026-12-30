@@ -16,6 +16,7 @@
 #include "rpc/util.h"
 #include "util/check.h"
 #include "serialize.h"
+#include "sigscheme_node.h"
 #ifdef SCRAPER_NET_PK_AS_ADDRESS
 #include <key_io.h>
 #endif
@@ -1332,7 +1333,14 @@ EXCLUSIVE_LOCKS_REQUIRED(CScraperManifest::cs_mapManifest, CSplitBlob::cs_mapPar
         // serialize the object without its signature and sign the hash of that
         m->SerializeWithoutSignature(ss);
 
-        keySign.Sign(Hash(ss), m->signature);
+        // A manifest that is not signed is not published. The manifest names its key from the signing key, so there
+        // is no other key to hold the signature against: the check before release proves only that the signing did
+        // not fail (sigscheme_node.h).
+        if (!sigscheme::SignDigest(keySign, m->pubkey, sigscheme::Role::SCRAPER,
+                                   sigscheme::SignedKind::SCRAPER_MANIFEST, sigscheme::TipHeight(), Hash(ss),
+                                   m->signature)) {
+            return false;
+        }
 
         // The manifest is kept in the map under the hash of the message a peer is sent for it, which is the
         // serialized object followed by the signature. RecvManifest() keeps a received manifest under the hash of

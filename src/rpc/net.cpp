@@ -15,6 +15,7 @@
 #include "net.h"
 #include "banman.h"
 #include "logging.h"
+#include "sigscheme_node.h"
 
 using namespace std;
 
@@ -841,7 +842,8 @@ UniValue sendalert(const UniValue& params)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid private key");
     }
 
-    if (!key.Sign(Hash(alert.vchMsg), alert.vchSig))
+    if (!sigscheme::SignDigest(key, CPubKey(Params().AlertKey()), sigscheme::Role::OWN, sigscheme::SignedKind::ALERT,
+                               sigscheme::TipHeight(), Hash(alert.vchMsg), alert.vchSig))
         throw runtime_error(
             "Unable to sign alert, check private key?\n");
     if(!alert.ProcessAlert())
@@ -923,7 +925,8 @@ UniValue sendalert2(const UniValue& params)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid private key");
     }
 
-    if (!key.Sign(Hash(alert.vchMsg), alert.vchSig))
+    if (!sigscheme::SignDigest(key, CPubKey(Params().AlertKey()), sigscheme::Role::OWN, sigscheme::SignedKind::ALERT,
+                               sigscheme::TipHeight(), Hash(alert.vchMsg), alert.vchSig))
         throw runtime_error(
             "Unable to sign alert, check private key?\n");
     if(!alert.ProcessAlert())

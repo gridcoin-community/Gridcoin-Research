@@ -25,6 +25,7 @@
 #include "gridcoin/staking/difficulty.h"
 #include "policy/fees.h"
 #include "scheduler.h"
+#include "sigscheme_node.h"
 #include "policy/policy.h"
 #include "wallet/autounlock_setup.h"
 #include "wallet/coincontrol.h"
@@ -1112,7 +1113,8 @@ UniValue signmessage(const UniValue& params)
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
 
     CKey key;
-    if (!pwalletMain->GetKey(*keyID, key))
+    CPubKey public_key;
+    if (!pwalletMain->GetKey(*keyID, key) || !pwalletMain->GetPubKey(*keyID, public_key))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
 
     CDataStream ss(SER_GETHASH, 0);
@@ -1120,7 +1122,7 @@ UniValue signmessage(const UniValue& params)
     ss << strMessage;
 
     vector<unsigned char> vchSig;
-    if (!key.SignCompact(Hash(ss), vchSig))
+    if (!sigscheme::SignMessageDigestCompact(key, public_key, sigscheme::TipHeight(), Hash(ss), vchSig))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
 
     return EncodeBase64(&vchSig[0], vchSig.size());

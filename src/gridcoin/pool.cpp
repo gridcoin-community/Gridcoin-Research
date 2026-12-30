@@ -8,6 +8,7 @@
 #include "hash.h"
 #include "logging.h"
 #include "node/ui_interface.h"
+#include "sigscheme_node.h"
 #include "sync.h"
 #include "chain.h"
 
@@ -296,8 +297,12 @@ bool PoolRegisterPayload::Sign(CKey& operator_private_key,
                               const ContractAction action,
                               const uint256& previous_hash)
 {
-    if (!operator_private_key.Sign(HashPoolRegisterPayload(*this, action, previous_hash),
-                                   m_signature)) {
+    // Which operator key the entry is judged against, the registry's or the entry's own, is decided in validation
+    // and is not known here, so the signature is held against the signing key's own public key (sigscheme_node.h).
+    if (!operator_private_key.IsValid()
+        || !sigscheme::SignDigest(operator_private_key, operator_private_key.GetPubKey(), sigscheme::Role::OWN,
+                                  sigscheme::SignedKind::POOL_REGISTRATION, sigscheme::NextBlockHeight(),
+                                  HashPoolRegisterPayload(*this, action, previous_hash), m_signature)) {
         m_signature.clear();
         return false;
     }

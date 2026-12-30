@@ -231,6 +231,7 @@ static bool DisconnectBlocksBatch(CTxDB& txdb, list<CTransaction>& vResurrect, u
         pindexBest = pindexBest->pprev;
         hashBestChain = pindexBest->GetBlockHash();
         nBestHeight = pindexBest->nHeight;
+        g_tip_height.store(nBestHeight);
         g_chain_trust.SetBest(pindexBest);
 
         UpdateSyncTime(pindexBest);
@@ -1015,6 +1016,7 @@ EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         hashBestChain = hash;
         pindexBest = pindex;
         nBestHeight = pindexBest->nHeight;
+        g_tip_height.store(nBestHeight);
         g_chain_trust.SetBest(pindexBest);
         cnt_con++;
 

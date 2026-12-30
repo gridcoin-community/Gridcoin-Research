@@ -168,7 +168,7 @@ public:
         mrc.m_research_subsidy = research_subsidy;
         mrc.m_fee = fee;
 
-        BOOST_REQUIRE(mrc.Sign(key));
+        BOOST_REQUIRE(mrc.Sign(key, key.GetPubKey()));
 
         // A valid MRC is valid at the tip, so what becomes of it rests on the rule a case is about alone.
         BOOST_REQUIRE_EQUAL(ValidateMRC(pindexBest, mrc), valid);

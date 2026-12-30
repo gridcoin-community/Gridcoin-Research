@@ -93,6 +93,7 @@ bool GetStakeSplitStatusAndParams(int64_t& nMinStakeSplitValue, double& dEfficie
 //! \param pwallet Supplies beacon private keys for signing.
 //! \param claim   An initialized claim to sign for a block.
 //! \param block   Block that contains the claim.
+//! \param height  Height of that block.
 //! \param dry_run If true, only check that the node can sign.
 //!
 //! \return \c true if the miner holds active beacon keys used to successfully
@@ -102,7 +103,8 @@ bool TrySignClaim(
     CWallet* pwallet,
     GRC::Claim& claim,
     const CBlock& block,
-    const bool dry_run = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    const int height,
+    const bool dry_run) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 bool CreateMRCRewards(CMutableTransaction& mtxCoinbase, CMutableTransaction& mtxCoinstake,
                       CBlock &blocknew,

@@ -303,6 +303,8 @@ add_library(gridcoin_util STATIC
     script/script.cpp
     script/sign.cpp
     script/standard.cpp
+    sigscheme.cpp
+    sigscheme_node.cpp
     scrypt.cpp
     support/cleanse.cpp
     support/lockedpool.cpp
@@ -413,6 +415,11 @@ if(UNIX)
 endif()
 
 target_link_libraries(gridcoin_util PUBLIC ${LIBGRIDCOIN_CRYPTO})
+
+# EXPERIMENTAL. The dispatcher over every signature scheme (sigscheme.h) is on
+# the key class and the vendored post-quantum libraries. The node signs through
+# it (sigscheme_node.h), so every program built on gridcoin_util links them.
+target_link_libraries(gridcoin_util PUBLIC gridcoin_crypto_pq)
 
 # The Unix socket client for the stake-only autounlock helper (Linux service units).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
