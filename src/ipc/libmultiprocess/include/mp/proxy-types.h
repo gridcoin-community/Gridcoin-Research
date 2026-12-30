@@ -521,36 +521,21 @@ struct ServerCall
     template <typename ServerContext, typename... Args>
     decltype(auto) invoke(ServerContext& server_context, TypeList<>, Args&&... args) const
     {
-        // If cancel_lock is set, release it while executing the method, and
-        // reacquire it afterwards. The lock is needed to prevent params and
-        // response structs from being deleted by the event loop thread if the
-        // request is canceled, so it is only needed before and after method
-        // execution. It is important to release the lock during execution
-        // because the method can take arbitrarily long to return and the event
-        // loop will need the lock itself in on_cancel if the call is canceled.
-        if (server_context.cancel_lock) server_context.cancel_lock->m_lock.unlock();
-        return TryFinally(
-            [&]() -> decltype(auto) {
-                return ProxyServerMethodTraits<
-                    typename decltype(server_context.call_context.getParams())::Reads
-                >::invoke(server_context, std::forward<Args>(args)...);
-            },
-            [&] {
-                if (server_context.cancel_lock) server_context.cancel_lock->m_lock.lock();
-                // If the IPC request was canceled, throw InterruptException
-                // because there is no point continuing and trying to fill the
-                // call_context.getResults() struct. It's also important to stop
-                // executing because the connection may have been destroyed as
-                // described in https://github.com/bitcoin/bitcoin/issues/34250
-                // and there could be invalid references to the destroyed
-                // Connection object if this continued.
-                // If the IPC method itself threw an exception, the
-                // InterruptException thrown below will take precedence over it.
-                // Since the call has been canceled that exception can't be
-                // returned to the caller, so it needs to be discarded like
-                // other result values.
-                if (server_context.request_canceled) throw InterruptException{"canceled"};
-            });
+        // Release cancel_lock while executing the method, because the method
+        // can take arbitrarily long to return, and the event loop will need the
+        // lock itself in on_cancel if the call is canceled. If the call was
+        // canceled, unlocked() throws InterruptException afterwards, because
+        // there is no point continuing and trying to fill the
+        // call_context.getResults() struct. It's also important to stop
+        // executing because the connection may have been destroyed as
+        // described in https://github.com/bitcoin/bitcoin/issues/34250 and
+        // there could be invalid references to the destroyed Connection object
+        // if this continued.
+        return server_context.unlocked([&]() -> decltype(auto) {
+            return ProxyServerMethodTraits<
+                typename decltype(server_context.call_context.getParams())::Reads
+            >::invoke(server_context, std::forward<Args>(args)...);
+        });
     }
 };
 
@@ -559,7 +544,10 @@ struct ServerDestroy
     template <typename ServerContext, typename... Args>
     void invoke(ServerContext& server_context, TypeList<>, Args&&... args) const
     {
-        server_context.proxy_server.invokeDestroy(std::forward<Args>(args)...);
+        // Release cancel_lock like ServerCall does, because invokeDestroy()
+        // waits for the event loop thread, which can be blocked on the lock in
+        // on_cancel if the call is canceled.
+        server_context.unlocked([&] { server_context.proxy_server.invokeDestroy(std::forward<Args>(args)...); });
     }
 };
 
