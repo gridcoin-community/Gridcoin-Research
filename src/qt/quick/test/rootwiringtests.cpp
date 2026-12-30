@@ -485,7 +485,7 @@ void QmlRootWiringTests::rootBindsNoLegacyNames()
                             QStringLiteral("VersionInfoWindow.qml"), QStringLiteral("UnlockDialog.qml"),
                             QStringLiteral("WalletPromptDialog.qml"), QStringLiteral("WalletPrompts.qml"),
                             QStringLiteral("PassphraseWindow.qml"), QStringLiteral("SecurityNoticeWindow.qml"),
-                            QStringLiteral("SecurityActionsMenu.qml"), QStringLiteral("SecurityHost.qml"),
+                            QStringLiteral("SecurityHost.qml"),
                             QStringLiteral("BackupHost.qml"), QStringLiteral("BackupWindow.qml"),
                             QStringLiteral("SaveFolderDialog.qml"),
                             QStringLiteral("ConfirmExitWindow.qml"), QStringLiteral("ShellActions.qml"),

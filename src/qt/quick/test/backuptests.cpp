@@ -1430,29 +1430,32 @@ void QmlBackupTests::bothMenusStart()
     QObject* file_item = Child(loader->property("item").value<QObject*>(), "backupMenuItem");
     QVERIFY(file_item);
     QCOMPARE(Text(file_item), label);
-    QObject* menu = Child(qml_test::MainWindow(fe), "securityActionsMenu");
+    // The window's own menu, on Windows and Linux.
+    QObject* menu = Child(qml_test::MainWindow(fe), "appMenu");
     QVERIFY(menu);
+    QQuickItem* menu_item = nullptr;
+    QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem*, menu_item), Q_ARG(int, 0)));
+    QVERIFY(menu_item);
+    QCOMPARE(Text(menu_item), label);
+    QObject* const action = menu_item->property("action").value<QObject*>();
+    QVERIFY(action);
     QVERIFY(!Enabled(file_item));
-    QCOMPARE(menu->property("count").toInt(), 0);
+    QVERIFY(!Enabled(action));
     read_latch.open = true;
     QVERIFY(PumpUntil([&] { return Enabled(file_item); }, WAIT_BOUND));
 
-    // Last in the Lock button's menu, in every state.
+    // In every state of the wallet.
     for (const WalletModel::EncryptionStatus status : {WalletModel::Locked, WalletModel::Unlocked, WalletModel::UnlockedForStakingOnly,
                                                          WalletModel::Unencrypted}) {
         emit harness.wallet_model.encryptionStatusChanged(status);
-        QCOMPARE(menu->property("actions").toStringList().last(), QStringLiteral("backup"));
+        QVERIFY(Enabled(file_item));
+        QVERIFY(Enabled(action));
     }
-    QQuickItem* menu_item = nullptr;
-    QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem*, menu_item),
-                                      Q_ARG(int, menu->property("count").toInt() - 1)));
-    QVERIFY(menu_item);
-    QCOMPARE(Text(menu_item), label);
 
     int forms = 0;
-    for (QObject* item : {file_item, static_cast<QObject*>(menu_item)}) {
+    for (QObject* item : {file_item, action}) {
         QVERIFY2(Enabled(item), qPrintable(item->objectName()));
-        QVERIFY(QMetaObject::invokeMethod(item, "triggered"));
+        QVERIFY(QMetaObject::invokeMethod(item, item == action ? "trigger" : "triggered"));
         QVERIFY(PumpUntil([&] { return spies.form.count() == forms + 1; }, WAIT_BOUND));
         ++forms;
         QQuickWindow* form = WaitPage("form");

@@ -1408,25 +1408,24 @@ void QmlSecurityTests::lockButtonFollowsState()
     QVERIFY(main);
     QObject* lock_button = main->findChild<QObject*>(QStringLiteral("lockButton"));
     QVERIFY(lock_button);
-    QObject* menu = main->findChild<QObject*>(QStringLiteral("securityActionsMenu"));
-    QVERIFY(menu);
     // The icons below are the light theme's, whichever theme is the default.
     QString error;
     EvaluateIn(lock_button, QStringLiteral("MMPTheme.theme = MMPTheme.lightTheme"), error);
     QVERIFY2(error.isEmpty(), qPrintable(error));
-    // The window sets only a minimum width. The offscreen platform does not
-    // apply it and makes the window one pixel wide, where no menu fits. The
-    // smallest size a user can give the window is the one to check.
+
+    // The offscreen platform makes the window one pixel wide, where nothing can
+    // be clicked.
     main->resize(main->minimumSize());
     QVERIFY(qml_test::PumpUntil([&] { return main->contentItem()->width() == main->minimumWidth(); }, WAIT_BOUND));
+    QCOMPARE(lock_button->property("focusPolicy").toInt(), static_cast<int>(Qt::TabFocus));
 
     // (1) While the state read is held: disabled, and it reads "Lock Wallet".
     QVERIFY(!Enabled(lock_button));
     QCOMPARE(lock_button->property("labelText").toString(), QStringLiteral("Lock Wallet"));
     QCOMPARE(lock_button->property("imagePath").toUrl(), QUrl(QStringLiteral("qrc:/icons/tabmenu/ic_menu_lock_white.svg")));
 
-    // (2) Locked: the click opens the actions menu at the button, whose first
-    // item unlocks for staking; the theme is not touched.
+    // (2) Locked: a click asks for the staking unlock, once also for a second
+    // click before the prompt has opened; the theme is not touched.
     fake.setLockState(true, true, false);
     read_latch.open = true;
     QVERIFY(qml_test::PumpUntil([&] {
@@ -1435,16 +1434,17 @@ void QmlSecurityTests::lockButtonFollowsState()
     }, WAIT_BOUND));
     const QVariant theme = EvaluateIn(lock_button, QStringLiteral("MMPTheme.theme"), error);
     QVERIFY2(error.isEmpty(), qPrintable(error));
-    QVERIFY(Click(lock_button));
-    QVERIFY(qml_test::PumpUntil([&] { return Visible(menu); }, WAIT_BOUND));
-    QCOMPARE(menu->property("parent").value<QObject*>(), lock_button);
-    QCOMPARE(menu->property("x").toReal(), 0.0);
-    QCOMPARE(menu->property("y").toReal(), lock_button->property("height").toReal());
-    QQuickItem* first = nullptr;
-    QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem*, first), Q_ARG(int, 0)));
-    QVERIFY(first);
-    QCOMPARE(Text(first), QStringLiteral("&Unlock Wallet..."));
-    QVERIFY(QMetaObject::invokeMethod(first, "triggered"));
+    auto* const button = qobject_cast<QQuickItem*>(lock_button);
+    QVERIFY(button);
+    QVERIFY(WaitSerialLane(fe));
+    read_latch.open = false;
+    const auto click = [&] {
+        QTest::mouseClick(main, Qt::LeftButton, Qt::NoModifier, button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint());
+    };
+    click();
+    click();
+    QVERIFY(security.busy());
+    read_latch.open = true;
     QPointer<QQuickWindow> window(WaitWindow(fe.rootObject()));
     QVERIFY(window);
     QObject* staking_box = Child(window, "stakingBox");
@@ -1452,7 +1452,9 @@ void QmlSecurityTests::lockButtonFollowsState()
     QCOMPARE(window->property("op").toInt(), static_cast<int>(SecurityAdapter::UnlockStaking));
     QVERIFY(staking_box->property("checked").toBool());
     QCOMPARE(EvaluateIn(lock_button, QStringLiteral("MMPTheme.theme"), error), theme);
-    if (Visible(menu)) QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+    QVERIFY(WaitSerialLane(fe));
+    QCOMPARE(requested.count(), 1);
+    QVERIFY(Notices().empty());
 
     // (3) Alt+7 on a locked wallet asks for the staking unlock.
     QVERIFY(WaitPrompt(requested, 1));
@@ -1477,7 +1479,24 @@ void QmlSecurityTests::lockButtonFollowsState()
     Press(main, Qt::Key_7, Qt::AltModifier);
     QVERIFY(qml_test::PumpUntil([&] { return fake.lockCalls() == 1; }, WAIT_BOUND));
 
-    // (5) The icon and the label in each state, in both themes.
+    // (5) A click locks an unlocked wallet also while a request is open.
+    fake.setLockState(true, false, false);
+    emit harness.wallet_model.encryptionStatusChanged(WalletModel::Unlocked);
+    QVERIFY(WaitSerialLane(fe));
+    QCOMPARE(lock_button->property("labelText").toString(), QStringLiteral("Lock Wallet"));
+    read_latch.open = false;
+    security.requestChangePassphrase();
+    QVERIFY(security.busy());
+    click();
+    read_latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return fake.lockCalls() == 2; }, WAIT_BOUND));
+    QVERIFY(WaitPrompt(requested, 3));
+    QVERIFY(security.cancel(IdAt(requested, 2)));
+    window = PassphraseWindow(fe.rootObject());
+    QVERIFY(qml_test::PumpUntil([&] { return !window || !window->isVisible(); }, WAIT_BOUND));
+    QVERIFY(Notices().empty());
+
+    // (6) The icon and the label in each state, in both themes.
     struct State {
         WalletModel::EncryptionStatus status;
         const char* stem;
@@ -4200,8 +4219,9 @@ void QmlSecurityTests::noticePerResult()
     QCOMPARE(b.fe.quits, 0);
 }
 
-// In each state of the wallet: the Lock button's menu, the Settings menu and
-// Alt+7 offer what applies to it, and each item asks for what it says.
+// In each state of the wallet the Lock button does what its label says, and so
+// does Alt+7, except for an unencrypted wallet, where it does nothing. The
+// Settings menu offers what applies, and each item asks for what it says.
 void QmlSecurityTests::menusFollowTheState()
 {
     qml_test::Watchdog watchdog("menusFollowTheState");
@@ -4223,19 +4243,9 @@ void QmlSecurityTests::menusFollowTheState()
     QSignalSpy requested(&security, &SecurityAdapter::passphraseRequested);
     QQuickWindow* main = MainWindow(fe);
     QVERIFY(main);
-    QObject* menu = main->findChild<QObject*>(QStringLiteral("securityActionsMenu"));
-    QVERIFY(menu);
+    QObject* lock_button = main->findChild<QObject*>(QStringLiteral("lockButton"));
+    QVERIFY(lock_button);
 
-    const auto item_at = [menu](int index) {
-        QQuickItem* item = nullptr;
-        QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, index));
-        return item;
-    };
-    const auto offered = [&] {
-        QStringList texts;
-        for (int i = 0; i < menu->property("count").toInt(); ++i) texts << Text(item_at(i));
-        return texts;
-    };
     // The Settings menu of macOS's menu bar, which the offscreen platform does
     // not show.
     QVERIFY(fe.rootObject()->setProperty("nativeMenuBar", true));
@@ -4247,32 +4257,32 @@ void QmlSecurityTests::menusFollowTheState()
     const QString change = QStringLiteral("&Change Passphrase...");
     const QString unlock = QStringLiteral("&Unlock Wallet...");
     const QString lock = QStringLiteral("&Lock Wallet");
-    const QString backup = QStringLiteral("&Back Up Wallet and Settings...");
     const QStringList settings{encrypt, change, unlock, lock};
     for (int i = 0; i < settings.size(); ++i) QCOMPARE(Text(setting(i)), settings.at(i));
 
     // Until the state is known nothing is offered.
-    QCOMPARE(offered(), QStringList());
+    QVERIFY(!Enabled(lock_button));
     QVERIFY(!Enabled(setting(0)));
     QVERIFY(!Enabled(setting(1)));
     QVERIFY(!Visible(setting(2)));
     QVERIFY(!Visible(setting(3)));
     read_latch.open = true;
-    QVERIFY(qml_test::PumpUntil([&] { return !offered().isEmpty(); }, WAIT_BOUND));
+    QVERIFY(qml_test::PumpUntil([&] { return Enabled(lock_button); }, WAIT_BOUND));
 
     struct State {
         WalletModel::EncryptionStatus status;
         bool crypted;
         bool locked;
         bool staking_only;
-        QStringList actions; //!< The Lock button's menu, above the backup.
+        QStringList actions; //!< What the Settings menu offers.
+        QString button;      //!< What a click on the Lock button does.
         QString key;         //!< What Alt+7 does.
     };
     const State states[] = {
-        {WalletModel::Unencrypted, false, false, false, {encrypt}, QString()},
-        {WalletModel::Locked, true, true, false, {unlock, change}, unlock},
-        {WalletModel::Unlocked, true, false, false, {lock, change}, lock},
-        {WalletModel::UnlockedForStakingOnly, true, false, true, {lock, change}, lock},
+        {WalletModel::Unencrypted, false, false, false, {encrypt}, encrypt, QString()},
+        {WalletModel::Locked, true, true, false, {unlock, change}, unlock, unlock},
+        {WalletModel::Unlocked, true, false, false, {lock, change}, lock, lock},
+        {WalletModel::UnlockedForStakingOnly, true, false, true, {lock, change}, lock, lock},
     };
     for (const State& state : states) {
         // Runs `act` and checks that it asked for `action` and nothing else.
@@ -4308,11 +4318,9 @@ void QmlSecurityTests::menusFollowTheState()
         const auto trigger = [](QObject* item) { return item && QMetaObject::invokeMethod(item, "triggered"); };
 
         emit harness.wallet_model.encryptionStatusChanged(state.status);
-        QVERIFY2(qml_test::PumpUntil([&] { return offered() == state.actions + QStringList{backup}; }, WAIT_BOUND), qPrintable(offered().join(QLatin1Char('|'))));
-        for (int i = 0; i < state.actions.size(); ++i) {
-            asks(state.actions.at(i), [&] { return trigger(item_at(i)); });
-            if (QTest::currentTestFailed()) return;
-        }
+        QVERIFY(qml_test::PumpUntil([&] { return Enabled(setting(1)) == state.crypted && Visible(setting(2)) == state.locked; }, WAIT_BOUND));
+        asks(state.button, [&] { return Click(lock_button); });
+        if (QTest::currentTestFailed()) return;
 
         QCOMPARE(Enabled(setting(0)), !state.crypted);
         QCOMPARE(Enabled(setting(1)), state.crypted);

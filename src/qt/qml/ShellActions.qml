@@ -1,8 +1,7 @@
 /*
     What the main window's menu (AppMenu.qml), the menu bar of macOS and the
     tray's menu (both in WindowManager.qml) offer, defined once: the text, the
-    state and the handler of each entry. The lock button's menu,
-    SecurityActionsMenu.qml, has its own. The texts are BitcoinGUI's, so the
+    state and the handler of each entry. The texts are BitcoinGUI's, so the
     existing translations apply; the "&" marks the mnemonic.
 
     No action has a shortcut: the main window defines each key once, because Qt

@@ -92,7 +92,6 @@ qt_add_qml_module(gridcoinqmlapp
         RecentTransactionItem.qml
         SaveFolderDialog.qml
         SearchBox.qml
-        SecurityActionsMenu.qml
         SecurityHost.qml
         SecurityNoticeWindow.qml
         SendView.qml

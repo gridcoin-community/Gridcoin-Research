@@ -751,7 +751,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   (`UnlockDialog.qml`) and the new
   `BuildMismatchBanner.qml`, `ConfirmExitWindow.qml`, `ConfirmResetWindow.qml`,
   `VersionInfoWindow.qml`, `WalletPromptDialog.qml`, `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
-  `SecurityNoticeWindow.qml`, `SecurityActionsMenu.qml` and `SecurityHost.qml`), the backup's
+  `SecurityNoticeWindow.qml` and `SecurityHost.qml`), the backup's
   (`BackupHost.qml`, `BackupWindow.qml` and `SaveFolderDialog.qml`) and the debug window
   (`DebugConsoleWindow.qml`) bind
   `Gridcoin.Qml` or no context property at all. Of the other

@@ -43,24 +43,30 @@ Rectangle {
         }
     }
 
-    // As the Widgets front end's Alt+7: unlock a locked wallet (for staking,
-    // as its Unlock Wallet action does), lock an unlocked one.
-    Shortcut {
-        sequence: "Alt+7"
-        enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus !== WalletSummary.Unencrypted
-        onActivated: {
-            if (WalletSummary.encryptionStatus === WalletSummary.Locked) {
-                Security.requestStakingUnlock()
-            } else {
-                Security.lock()
-            }
+    // Does what the lock button's label says: opens the encryption of an
+    // unencrypted wallet, asks for the passphrase of a locked one (for staking,
+    // as Widgets' Unlock Wallet action does), or locks an unlocked one. While
+    // Security has a request open only the lock works: the second click of a
+    // double click can come before the prompt of the first has opened.
+    function changeLock() {
+        const unencrypted = WalletSummary.encryptionStatus === WalletSummary.Unencrypted
+        if (!unencrypted && WalletSummary.encryptionStatus !== WalletSummary.Locked) {
+            Security.lock()
+        } else if (Security.busy) {
+            return
+        } else if (unencrypted) {
+            Security.requestEncrypt()
+        } else {
+            Security.requestStakingUnlock()
         }
     }
 
-    SecurityActionsMenu {
-        id: securityMenu
-        parent: lockButton
-        y: lockButton.height
+    // As the Widgets front end's Alt+7, which does nothing for an unencrypted
+    // wallet.
+    Shortcut {
+        sequence: "Alt+7"
+        enabled: WalletSummary.encryptionStatusKnown && WalletSummary.encryptionStatus !== WalletSummary.Unencrypted
+        onActivated: backgroundRect.changeLock()
     }
 
     AppMenu {
@@ -287,7 +293,10 @@ Rectangle {
                        ? MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_unlock_white.svg","qrc:/icons/tabmenu/ic_menu_unlock_blue.svg")
                        : MMPTheme.themeSelect("qrc:/icons/tabmenu/ic_menu_lock_white.svg","qrc:/icons/tabmenu/ic_menu_lock_blue.svg")
             anchors.horizontalCenter: parent.horizontalCenter
-            onClicked: securityMenu.open()
+            // A click does not leave the focus here, where Space would click
+            // the button again.
+            focusPolicy: Qt.TabFocus
+            onClicked: backgroundRect.changeLock()
         }
     }
     Image {
