@@ -275,6 +275,7 @@ public:
                 {2800000,  uint256S("0x09af79c7da8880f7aa56687baf59f35a9d489037f3271938f85b3317d08a8476")},
                 {3000000,  uint256S("0xc991e619995b65af5af5fe13bb8d61d60c8bb0f4eb2f1472abc058c7aac28a13")},
                 {3200000,  uint256S("0xbf56ac3d117b7e24ca9d2082961a53bb4f77cd43eaa2a036628c97d2e1bc0cd2")},
+                {4170000,  uint256S("0xa24bea1df68989b65eac7780a3250c9eafba03157a775eab28cdae64fa2ee868")},
             }
         };
 
@@ -365,7 +366,8 @@ public:
             {
                 {0,       uint256S("0x00006e037d7b84104208ecf2a8638d23149d712ea810da604ee2f2cb39bae713")},
                 {2400000, uint256S("0x962b7607f8ffceb5c77951d242caed3f94f465f8529d924338700895ff8ed458")},
-                {2800000, uint256S("0x038f6a3bdea036e11f6793e5ec0d66434c7889c1fdb340e32136ec0d5bc4cd18")}
+                {2800000, uint256S("0x038f6a3bdea036e11f6793e5ec0d66434c7889c1fdb340e32136ec0d5bc4cd18")},
+                {3370000, uint256S("0xd057b53ff37b9ea100866ed208b314bdd7f73266e39d8d11d5d67a33026c6be8")}
             }
         };
 
