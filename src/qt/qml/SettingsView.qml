@@ -351,6 +351,10 @@ Rectangle{
             property Item defaultFocusItem: reserveSpinbox
             anchors.fill: parent
             clip: true
+            // Qt's Windows and macOS styles pad by the bar's width while it is
+            // shown, which would make availableWidth, and so contentWidth,
+            // depend on itself. The bar fits in the content's right margin.
+            rightPadding: 0
             contentWidth: availableWidth
             contentHeight: contentColumn.implicitHeight + contentColumn.anchors.topMargin +
                            sideStakeRect.implicitHeight + sideStakeRect.anchors.topMargin +
