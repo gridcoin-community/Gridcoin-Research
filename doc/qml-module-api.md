@@ -136,6 +136,39 @@ These eight roles are the only ones: the model makes no address-book call; `addr
 reads the label each record carries. Its other calls on the transaction source run on the GUI
 thread (section 4).
 
+`TransactionHistory` (singleton): the history page's transaction list, a list model over
+`DetailedTxModel` (the `VIEW_DETAILED` cursor), with the page's filters, sort and current row.
+They live here and not in the page, so they are the same after a visit to another tab; a new
+attach starts from the defaults.
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `marker` | property, constant | As for `Shell`. |
+| `loaded` | role, bool | The row is in the window the GUI holds. A row that is not gives an empty value of the role's own type for every other role. |
+| `statusIcon` | role, url string | The status' icon: a level from 1 to 6, or the alert icon for a conflicted or not accepted transaction. It follows the chain's tip. |
+| `statusText` | role, string | The status as the Widgets tooltip names it, without markup. |
+| `date` | role, date | The transaction time. |
+| `typeText`, `typeIcon` | roles, string and url string | The type as the Widgets page names it, and its icon. |
+| `addressText` | role, string | As for `RecentTransactions`. |
+| `amountText` | role, string | The net amount in the display unit, without the unit's name, in brackets while it does not count for the balance. |
+| `negative` | role, bool | The amount is below zero. |
+| `counted` | role, bool | The record counts for the balance. |
+| `toolTipText` | role, string | The Widgets tooltip without markup. Show it as plain text: it holds the address label. |
+| `accessibleText` | role, string | Date, type, address, amount and state in one sentence, for screen readers. |
+| `dateChoices`, `typeChoices` | properties, constant string lists | The date presets and the types, in the Widgets page's order and words. |
+| `dateIndex`, `typeIndex` | properties, int, writable | The choice in the list of the same name; 0 is all. An index out of range is ignored. |
+| `searchText` | property, string, writable | Part of an address or a label. |
+| `minAmountText` | property, string, writable | The smallest amount, read in the display unit when it is written, and rounded up when it has more decimals than the unit; a text that is no amount is 0. |
+| `sortIndex`, `sortAscending` | properties | The sort column (0 status, 1 date, 2 type, 3 address, 4 amount) and its direction. |
+| `currentRow` | property, int, writable | The selected row, -1 for none. It follows its transaction when other rows come and go; when its own row is removed or moved (a new status under the status sort, a new label under the address sort) it is -1. After a filter change it is -1, unless a loaded row was chosen or a transaction asked for meanwhile; after a sort it is the transaction that was selected, or else the first visible one, at its new row, or -1 when that is not found or was not loaded yet. |
+| `setSort(index, ascending)` | invokable | Lane: serial (`setViewSort`, then `rowForKey`). |
+| `focusTransaction(txid)` | invokable | Makes the first row of a transaction current. A text that is no transaction id is ignored, and an id the filter hides changes nothing. Lane: serial (`rowForKey`). |
+| `reportVisibleRows(first, last)` | invokable | The rows on screen. The rows near them are read from the wallet when they are not loaded. |
+| `showRow(row)` | signal | The transaction of a sort, of `focusTransaction` or of a row chosen during a view change is at this row: scroll to it. |
+| `dateIndexChanged`, `typeIndexChanged`, `searchTextChanged`, `minAmountTextChanged`, `sortChanged`, `currentRowChanged` | signals | The matching property changed. |
+
+Its roles are these twelve only, and none makes an address-book call.
+
 `VotingSummary` (singleton): the overview's current poll title.
 
 | Name | Kind | Meaning |
@@ -504,7 +537,7 @@ there.
 | `_walletModel` | `unconfirmedBalance` | `WalletSummary.unconfirmedBalance`, `unconfirmedBalanceText` | Halfords plus a formatted string, not a double. |
 | `_walletModel` | `immatureBalance` | `WalletSummary.immatureBalance`, `immatureBalanceText` | Halfords plus a formatted string, not a double. |
 | `_walletModel` | `encryptionStatus` | `WalletSummary.encryptionStatus` | An enum. |
-| `_walletModel` | `transactionTableModel` | `RecentTransactions`, for the overview | The overview list is `OverviewTxModel`'s cursor, not the history table; the history model is planned. |
+| `_walletModel` | `transactionTableModel` | `RecentTransactions`, for the overview; `TransactionHistory`, for the history page | The overview list is `OverviewTxModel`'s cursor, not the history table; the history is `DetailedTxModel`'s. |
 | `_walletModel` | `addressTableModel` | `AddressBook.receiving` and `AddressBook.sending` | The changes are `AddressBook`'s requests. |
 | `_walletModel` | `receiveAddressTableModel` | `AddressBook.receiving` | |
 | `_walletModel` | `unlockWallet(QString)` | `WalletOps.answerUnlock(id, passphrase)` | |
@@ -563,8 +596,19 @@ Added by `RecentTransactions` (through `OverviewTxModel`):
   build.
 - `unregisterView` at `detachWallet`.
 
-`setViewLimit` runs on the serial lane. Under `-multiprocess` each call above is an IPC
-round trip on the GUI thread.
+Added by `TransactionHistory` (through `DetailedTxModel`):
+
+- `registerView`, `getRows` and two `getSettingBool("showorphans")` reads at attach.
+- `getRows` of the first 200 rows on a drained `VIEW_DETAILED` Reset newer than the rows
+  held, which a filter change, a sort or a rebuild of the store causes.
+- `getRows` of at most 4,096 rows, 100 ms after the last change of the visible rows or a
+  Reset, when those rows, or as many on either side, are not loaded.
+- `getRows` of at most 4,096 rows for the row of a sort's or a `focusTransaction` call's
+  transaction, when it is not loaded.
+- `unregisterView` at `detachWallet`.
+
+`setViewLimit`, `setViewFilter`, `setViewSort` and `rowForKey` run on the serial lane. Under
+`-multiprocess` each call above is an IPC round trip on the GUI thread.
 
 Added by `Settings`:
 
@@ -695,8 +739,9 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
+- `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's is also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
 Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
 
@@ -783,6 +828,7 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
+  history page (`HistoryView.qml`) and the table header it uses (`TableHeader.qml`), the
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
