@@ -18,6 +18,8 @@
 #include <streams.h>
 #include <version.h>
 
+#include <test/sigsection_test_helpers.h>
+
 #include <boost/test/unit_test.hpp>
 
 #include <atomic>
@@ -32,7 +34,14 @@ namespace {
 using sigscheme::Algorithm;
 using sigscheme::Role;
 
-using Bytes = std::vector<unsigned char>;
+using sigsection_test::Bytes;
+using sigsection_test::Filled;
+using sigsection_test::IdBytes;
+using sigsection_test::KeyIdMultisigScript;
+using sigsection_test::ShowScript;
+using sigsection_test::ShowTwoPart;
+using sigsection_test::TestKey;
+using sigsection_test::UnsignedEntry;
 
 const sigscheme::NetworkName NETWORK = {0xfa, 0xbf, 0xb5, 0xda};
 const sigscheme::NetworkName OTHER_NETWORK = {0xcd, 0xf2, 0xc0, 0xef};
@@ -63,49 +72,15 @@ const sigscheme::Dispatcher& Schemes()
     return dispatcher;
 }
 
-Bytes Filled(const size_t size, const unsigned char first)
-{
-    Bytes bytes(size);
-
-    for (size_t i = 0; i < size; ++i) {
-        bytes[i] = static_cast<unsigned char>(first + i);
-    }
-
-    return bytes;
-}
-
-//! A key pair of an algorithm, made from a seed of one repeated byte, with its identifier.
-struct TestKey
-{
-    Algorithm algorithm;
-    sigscheme::SecretBytes secret;
-    Bytes pub;
-    uint256 id;
-
-    TestKey(const Algorithm algorithm_in, const unsigned char seed_byte, const sigscheme::NetworkName& network = NETWORK)
-        : algorithm(algorithm_in)
-    {
-        const Bytes seed(sigscheme::GetForm(algorithm).seed_size, seed_byte);
-
-        BOOST_REQUIRE(sigscheme::MakeKey(algorithm, seed, secret, pub));
-
-        const std::optional<uint256> key_id = sigscheme::KeyIdentifier(network, algorithm, pub);
-
-        BOOST_REQUIRE(key_id.has_value());
-
-        id = *key_id;
-    }
-};
-
 //! Three owner keys, a fourth that owns nothing in most cases, and a lattice key. Made once: making a
 //! hash-based key takes a while.
 struct Keys
 {
-    TestKey a{Algorithm::SLH_DSA_SHA2_128S, 0x11};
-    TestKey b{Algorithm::SLH_DSA_SHA2_128S, 0x22};
-    TestKey c{Algorithm::SLH_DSA_SHA2_128S, 0x33};
-    TestKey d{Algorithm::SLH_DSA_SHA2_128S, 0x44};
-    TestKey lattice{Algorithm::ML_DSA_44, 0x55};
+    TestKey a{Algorithm::SLH_DSA_SHA2_128S, 0x11, NETWORK};
+    TestKey b{Algorithm::SLH_DSA_SHA2_128S, 0x22, NETWORK};
+    TestKey c{Algorithm::SLH_DSA_SHA2_128S, 0x33, NETWORK};
+    TestKey d{Algorithm::SLH_DSA_SHA2_128S, 0x44, NETWORK};
+    TestKey lattice{Algorithm::ML_DSA_44, 0x55, NETWORK};
 };
 
 const Keys& TestKeys()
@@ -116,24 +91,6 @@ const Keys& TestKeys()
 }
 
 const uint256 NO_STAKER;
-
-TxShownAddress ShowTwoPart(const uint256& owner_key_id, const uint256& staker_part = NO_STAKER)
-{
-    TxShownTwoPartAddress shown;
-    shown.owner_key_id = owner_key_id;
-    shown.staker_part = staker_part;
-
-    return TxShownAddress(shown);
-}
-
-TxShownAddress ShowScript(const CScript& script, std::vector<Bytes> arguments = {})
-{
-    TxShownScriptAddress shown;
-    shown.script = script;
-    shown.arguments = std::move(arguments);
-
-    return TxShownAddress(shown);
-}
 
 CTxOut TwoPartCoin(const uint256& owner_key_id, const uint256& staker_part = NO_STAKER, const CAmount amount = 10 * COIN,
                    const sigscheme::NetworkName& network = NETWORK)
@@ -153,19 +110,6 @@ CTxOut ScriptCoin(const CScript& script, const CAmount amount = 10 * COIN)
 CTxOut OldCoin(const CAmount amount = 10 * COIN)
 {
     return CTxOut(amount, CScript() << OP_DUP << OP_HASH160 << Filled(20, 1) << OP_EQUALVERIFY << OP_CHECKSIG);
-}
-
-//! An entry of a key for the positions given, with a signature of the right length that is no
-//! signature: CheckInputs() judges everything but the signatures.
-TxSignatureEntry Entry(const TestKey& key, std::vector<uint32_t> inputs)
-{
-    TxSignatureEntry entry;
-    entry.algorithm = key.algorithm;
-    entry.public_key = key.pub;
-    entry.inputs = std::move(inputs);
-    entry.signature.assign(sigscheme::GetForm(key.algorithm).signature_size, 0x5a);
-
-    return entry;
 }
 
 //! A transaction and the coins it spends.
@@ -237,37 +181,7 @@ Spend OneTwoPartSpend()
 {
     const Keys& keys = TestKeys();
 
-    return Spend({TwoPartCoin(keys.a.id)}).Show(ShowTwoPart(keys.a.id)).Sign({Entry(keys.a, {0})});
-}
-
-//! The script "m <id>...<id> n OP_CHECKMULTISIG" over key identifiers. A number above 16 has no
-//! opcode and is pushed as one byte.
-CScript MultisigScript(const int required, const std::vector<uint256>& key_ids)
-{
-    const auto number = [](CScript& script, const int n) {
-        if (n <= 16) {
-            script << CScript::EncodeOP_N(n);
-        } else {
-            script << Bytes{static_cast<unsigned char>(n)};
-        }
-    };
-
-    CScript script;
-    number(script, required);
-
-    for (const uint256& key_id : key_ids) {
-        script << Bytes(key_id.begin(), key_id.end());
-    }
-
-    number(script, static_cast<int>(key_ids.size()));
-    script << OP_CHECKMULTISIG;
-
-    return script;
-}
-
-Bytes IdBytes(const uint256& key_id)
-{
-    return Bytes(key_id.begin(), key_id.end());
+    return Spend({TwoPartCoin(keys.a.id)}).Show(ShowTwoPart(keys.a.id)).Sign({UnsignedEntry(keys.a, {0})});
 }
 
 } // anonymous namespace
@@ -297,11 +211,11 @@ BOOST_AUTO_TEST_CASE(a_two_part_coin_is_spent_by_its_owners_entry)
     // With a staker part, which the address shown must give as the coin's hash has it.
     BOOST_CHECK_EQUAL(Refusal(Spend({TwoPartCoin(keys.a.id, keys.lattice.id)})
                                   .Show(ShowTwoPart(keys.a.id, keys.lattice.id))
-                                  .Sign({Entry(keys.a, {0})})),
+                                  .Sign({UnsignedEntry(keys.a, {0})})),
                       "");
 
     // Beside an input that spends a coin of an earlier shape, which the section does not judge.
-    Spend mixed = Spend({OldCoin(), TwoPartCoin(keys.a.id)}).Show(ShowTwoPart(keys.a.id)).Sign({Entry(keys.a, {1})});
+    Spend mixed = Spend({OldCoin(), TwoPartCoin(keys.a.id)}).Show(ShowTwoPart(keys.a.id)).Sign({UnsignedEntry(keys.a, {1})});
     mixed.tx.vin[0].scriptSig = CScript() << Filled(71, 1) << Filled(33, 2);
 
     const CTransaction mixed_tx(mixed.tx);
@@ -330,7 +244,7 @@ BOOST_AUTO_TEST_CASE(a_section_goes_with_a_new_form_input_and_such_an_input_has_
     BOOST_CHECK(result.to_verify.empty());
 
     BOOST_CHECK_EQUAL(Refusal(Spend({OldCoin()})), "bad-txns-sigsection-no-new-form-input");
-    BOOST_CHECK_EQUAL(Refusal(Spend({OldCoin()}).Show(ShowTwoPart(keys.a.id)).Sign({Entry(keys.a, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(Spend({OldCoin()}).Show(ShowTwoPart(keys.a.id)).Sign({UnsignedEntry(keys.a, {0})})),
                       "bad-txns-sigsection-no-new-form-input");
 
     // A coin of a new shape and no section.
@@ -377,7 +291,7 @@ BOOST_AUTO_TEST_CASE(the_addresses_shown_are_those_spent_in_the_order_of_first_u
 
     // Inputs at a, b, a again, and the script address: three addresses, in that order.
     const std::vector<CTxOut> coins = {TwoPartCoin(keys.a.id), TwoPartCoin(keys.b.id), TwoPartCoin(keys.a.id), ScriptCoin(script)};
-    const std::vector<TxSignatureEntry> entries = {Entry(keys.a, {0, 2}), Entry(keys.b, {1}), Entry(keys.c, {3})};
+    const std::vector<TxSignatureEntry> entries = {UnsignedEntry(keys.a, {0, 2}), UnsignedEntry(keys.b, {1}), UnsignedEntry(keys.c, {3})};
 
     const auto spend_showing = [&](const std::vector<TxShownAddress>& addresses) {
         Spend spend(coins);
@@ -416,7 +330,7 @@ BOOST_AUTO_TEST_CASE(the_addresses_shown_are_those_spent_in_the_order_of_first_u
 
     const Spend other_network = Spend({TwoPartCoin(keys.a.id, NO_STAKER, 10 * COIN, OTHER_NETWORK)})
                                     .Show(ShowTwoPart(keys.a.id))
-                                    .Sign({Entry(keys.a, {0})});
+                                    .Sign({UnsignedEntry(keys.a, {0})});
 
     BOOST_CHECK_EQUAL(Refusal(other_network), "bad-txns-sigsection-address-mismatch");
 }
@@ -428,7 +342,7 @@ BOOST_AUTO_TEST_CASE(the_entries_are_in_order_and_of_an_algorithm_that_may_own)
     const Keys& keys = TestKeys();
     const std::vector<CTxOut> coins = {TwoPartCoin(keys.a.id), TwoPartCoin(keys.b.id)};
 
-    Spend spend = Spend(coins).Show(ShowTwoPart(keys.a.id)).Show(ShowTwoPart(keys.b.id)).Sign({Entry(keys.a, {0}), Entry(keys.b, {1})});
+    Spend spend = Spend(coins).Show(ShowTwoPart(keys.a.id)).Show(ShowTwoPart(keys.b.id)).Sign({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {1})});
 
     BOOST_CHECK_EQUAL(Refusal(spend), "");
 
@@ -449,7 +363,7 @@ BOOST_AUTO_TEST_CASE(the_entries_are_in_order_and_of_an_algorithm_that_may_own)
 
     // A lattice key does not own: its entry is refused whatever it lists, and whatever the order.
     Spend lattice = Spend(coins).Show(ShowTwoPart(keys.a.id)).Show(ShowTwoPart(keys.b.id))
-                        .Sign({Entry(keys.a, {0}), Entry(keys.b, {1}), Entry(keys.lattice, {0})});
+                        .Sign({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {1}), UnsignedEntry(keys.lattice, {0})});
 
     BOOST_CHECK(lattice.tx.sig_section->entries.back().algorithm == Algorithm::ML_DSA_44);
     BOOST_CHECK_EQUAL(Refusal(lattice), "bad-txns-sigsection-entry-algorithm");
@@ -473,7 +387,7 @@ BOOST_AUTO_TEST_CASE(the_entries_are_in_order_and_of_an_algorithm_that_may_own)
     Spend two_tags = Spend({TwoPartCoin(keys.a.id), TwoPartCoin(keys.lattice.id)})
                          .Show(ShowTwoPart(keys.a.id))
                          .Show(ShowTwoPart(keys.lattice.id))
-                         .Sign({Entry(keys.lattice, {1}), Entry(keys.a, {0})});
+                         .Sign({UnsignedEntry(keys.lattice, {1}), UnsignedEntry(keys.a, {0})});
 
     BOOST_CHECK(two_tags.tx.sig_section->entries[0].algorithm == Algorithm::SLH_DSA_SHA2_128S);
     BOOST_CHECK_EQUAL(Refusal(two_tags, GATE, *both_own), "");
@@ -491,7 +405,7 @@ BOOST_AUTO_TEST_CASE(an_entrys_list_is_ascending_in_range_and_of_new_form_inputs
     const std::vector<CTxOut> coins = {TwoPartCoin(keys.a.id), OldCoin(), TwoPartCoin(keys.a.id)};
 
     const auto spend_listing = [&](std::vector<uint32_t> inputs) {
-        return Spend(coins).Show(ShowTwoPart(keys.a.id)).Sign({Entry(keys.a, std::move(inputs))});
+        return Spend(coins).Show(ShowTwoPart(keys.a.id)).Sign({UnsignedEntry(keys.a, std::move(inputs))});
     };
 
     BOOST_CHECK_EQUAL(Refusal(spend_listing({0, 2})), "");
@@ -519,27 +433,27 @@ BOOST_AUTO_TEST_CASE(a_two_part_input_has_exactly_one_entry_and_it_is_the_owners
         return Spend(coins).Show(ShowTwoPart(keys.a.id)).Show(ShowTwoPart(keys.b.id)).Sign(std::move(entries));
     };
 
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.a, {0}), Entry(keys.b, {1})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {1})})), "");
 
     // No entry at all, and no entry for one input.
     BOOST_CHECK_EQUAL(Refusal(spend_signed_by({})), "bad-txns-sigsection-two-part-input");
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.a, {0})})), "bad-txns-sigsection-two-part-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.a, {0})})), "bad-txns-sigsection-two-part-input");
 
     // An input whose only entry is by a key it does not name.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.a, {0}), Entry(keys.d, {1})})), "bad-txns-sigsection-two-part-input");
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.b, {0}), Entry(keys.a, {1})})), "bad-txns-sigsection-two-part-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.d, {1})})), "bad-txns-sigsection-two-part-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.b, {0}), UnsignedEntry(keys.a, {1})})), "bad-txns-sigsection-two-part-input");
 
     // An entry that also lists an input that does not use its key.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.a, {0, 1}), Entry(keys.b, {1})})), "bad-txns-sigsection-two-part-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.a, {0, 1}), UnsignedEntry(keys.b, {1})})), "bad-txns-sigsection-two-part-input");
 
     // An entry of a key no input names, beside the owners' entries.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({Entry(keys.a, {0}), Entry(keys.b, {1}), Entry(keys.d, {1})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {1}), UnsignedEntry(keys.d, {1})})),
                       "bad-txns-sigsection-two-part-input");
 
     // The staker part's key is not the owner: a hash-based key named as the staker part signs nothing.
     const Spend by_staker_part = Spend({TwoPartCoin(keys.a.id, keys.d.id)})
                                      .Show(ShowTwoPart(keys.a.id, keys.d.id))
-                                     .Sign({Entry(keys.d, {0})});
+                                     .Sign({UnsignedEntry(keys.d, {0})});
 
     BOOST_CHECK_EQUAL(Refusal(by_staker_part), "bad-txns-sigsection-two-part-input");
 }
@@ -555,19 +469,19 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
         return Spend({ScriptCoin(shown_script)}).Show(ShowScript(shown_script, std::move(arguments))).Sign(std::move(entries));
     };
 
-    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {Entry(keys.a, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {UnsignedEntry(keys.a, {0})})), "");
 
     // No entry: the check is false, and the script ends with a false value.
     BOOST_CHECK_EQUAL(Refusal(spend_of(script, {})), "bad-txns-sigsection-script-input");
 
     // An entry of another key: the check is false.
-    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {Entry(keys.b, {0})})), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {UnsignedEntry(keys.b, {0})})), "bad-txns-sigsection-script-input");
 
     // The named key's entry and another's that the script does not name: the other is left over.
-    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {Entry(keys.a, {0}), Entry(keys.b, {0})})), "bad-txns-sigsection-entry-unused");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(script, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {0})})), "bad-txns-sigsection-entry-unused");
 
     // The verifying form of the opcode, followed by a value.
-    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << IdBytes(keys.a.id) << OP_CHECKSIGVERIFY << OP_TRUE, {Entry(keys.a, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << IdBytes(keys.a.id) << OP_CHECKSIGVERIFY << OP_TRUE, {UnsignedEntry(keys.a, {0})})), "");
     BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << IdBytes(keys.a.id) << OP_CHECKSIGVERIFY << OP_TRUE, {})),
                       "bad-txns-sigsection-script-input");
 
@@ -582,7 +496,7 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
     // check is false.
     const CScript lattice_script = CScript() << IdBytes(keys.lattice.id) << OP_CHECKSIG;
 
-    BOOST_CHECK_EQUAL(Refusal(spend_of(lattice_script, {Entry(keys.lattice, {0})})), "bad-txns-sigsection-entry-algorithm");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(lattice_script, {UnsignedEntry(keys.lattice, {0})})), "bad-txns-sigsection-entry-algorithm");
     BOOST_CHECK_EQUAL(Refusal(spend_of(lattice_script, {})), "bad-txns-sigsection-script-input");
 
     // The script must end with exactly one value, and that value true.
@@ -591,7 +505,7 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
     BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << OP_TRUE << OP_TRUE, {})), "bad-txns-sigsection-script-input");
     BOOST_CHECK_EQUAL(Refusal(spend_of(CScript(), {})), "bad-txns-sigsection-script-input");
     BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << OP_TRUE << OP_RETURN, {})), "bad-txns-sigsection-script-input");
-    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << IdBytes(keys.a.id) << OP_CHECKSIG << OP_TRUE, {Entry(keys.a, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << IdBytes(keys.a.id) << OP_CHECKSIG << OP_TRUE, {UnsignedEntry(keys.a, {0})})),
                       "bad-txns-sigsection-script-input");
 
     // The arguments are on the stack when the script starts, first to last: the last is on top.
@@ -605,7 +519,7 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
     // Two inputs at one script address: the address is shown once, the script runs for each, and the
     // entry lists both. An entry that lists only one leaves the other's check false.
     const auto two_inputs = [&](std::vector<uint32_t> inputs) {
-        return Spend({ScriptCoin(script), ScriptCoin(script)}).Show(ShowScript(script)).Sign({Entry(keys.a, std::move(inputs))});
+        return Spend({ScriptCoin(script), ScriptCoin(script)}).Show(ShowScript(script)).Sign({UnsignedEntry(keys.a, std::move(inputs))});
     };
 
     BOOST_CHECK_EQUAL(Refusal(two_inputs({0, 1})), "");
@@ -619,7 +533,7 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
         return Spend({ScriptCoin(script), ScriptCoin(asks_nothing)})
             .Show(ShowScript(script))
             .Show(ShowScript(asks_nothing))
-            .Sign({Entry(keys.a, std::move(inputs))});
+            .Sign({UnsignedEntry(keys.a, std::move(inputs))});
     };
 
     BOOST_CHECK_EQUAL(Refusal(two_addresses({0})), "");
@@ -629,13 +543,13 @@ BOOST_AUTO_TEST_CASE(a_script_address_input_runs_its_script_against_the_entries)
     // A check in a branch that is not run asks for nothing: the entry it names is then left over.
     const CScript branches = CScript() << OP_IF << IdBytes(keys.a.id) << OP_CHECKSIG << OP_ELSE << OP_TRUE << OP_ENDIF;
 
-    BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {Entry(keys.a, {0})}, {Bytes{1}})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {UnsignedEntry(keys.a, {0})}, {Bytes{1}})), "");
     BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {}, {Bytes{}})), "");
-    BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {Entry(keys.a, {0})}, {Bytes{}})), "bad-txns-sigsection-entry-unused");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {UnsignedEntry(keys.a, {0})}, {Bytes{}})), "bad-txns-sigsection-entry-unused");
     BOOST_CHECK_EQUAL(Refusal(spend_of(branches, {}, {Bytes{1}})), "bad-txns-sigsection-script-input");
 
     // OP_CODESEPARATOR, which marks where a signature's script begins, marks nothing here.
-    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << OP_CODESEPARATOR << IdBytes(keys.a.id) << OP_CHECKSIG, {Entry(keys.a, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_of(CScript() << OP_CODESEPARATOR << IdBytes(keys.a.id) << OP_CHECKSIG, {UnsignedEntry(keys.a, {0})})), "");
 }
 
 // The hash time-locked contract that relay passes for a script address, run by the script engine. The
@@ -665,21 +579,21 @@ BOOST_AUTO_TEST_CASE(the_key_identifier_contract_is_claimed_with_the_secret_and_
     BOOST_REQUIRE_EQUAL(HTLCKeyIdArgsExpected(script, {Bytes{}}), 1);
 
     // The claim: the secret, the selector of the claim branch, and the receiver's entry. No lock time is asked.
-    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "");
-    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {Entry(keys.b, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {UnsignedEntry(keys.a, {0})}, 0, flags), "");
+    BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {UnsignedEntry(keys.b, {0})}, 0, flags), "bad-txns-sigsection-script-input");
     BOOST_CHECK_EQUAL(refusal({secret, Bytes{1}}, {}, 0, flags), "bad-txns-sigsection-script-input");
-    BOOST_CHECK_EQUAL(refusal({Filled(32, 0x71), Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
-    BOOST_CHECK_EQUAL(refusal({Filled(31, 0x70), Bytes{1}}, {Entry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Filled(32, 0x71), Bytes{1}}, {UnsignedEntry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Filled(31, 0x70), Bytes{1}}, {UnsignedEntry(keys.a, {0})}, 0, flags), "bad-txns-sigsection-script-input");
 
     // The refund: the selector of the refund branch and the sender's entry, from the timeout on.
-    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout, flags), "");
-    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout + 1, flags), "");
-    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout - 1, flags), "bad-txns-sigsection-script-input");
-    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.a, {0})}, timeout, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {UnsignedEntry(keys.b, {0})}, timeout, flags), "");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {UnsignedEntry(keys.b, {0})}, timeout + 1, flags), "");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {UnsignedEntry(keys.b, {0})}, timeout - 1, flags), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {UnsignedEntry(keys.a, {0})}, timeout, flags), "bad-txns-sigsection-script-input");
     BOOST_CHECK_EQUAL(refusal({Bytes{}}, {}, timeout, flags), "bad-txns-sigsection-script-input");
 
     // The time lock is the block's script flag: the script engine reads the lock time only under it.
-    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {Entry(keys.b, {0})}, timeout - 1, NO_FLAGS), "");
+    BOOST_CHECK_EQUAL(refusal({Bytes{}}, {UnsignedEntry(keys.b, {0})}, timeout - 1, NO_FLAGS), "");
 }
 
 // The multisignature check is true when the number of identifiers that have an entry listing the
@@ -687,37 +601,37 @@ BOOST_AUTO_TEST_CASE(the_key_identifier_contract_is_claimed_with_the_secret_and_
 BOOST_AUTO_TEST_CASE(a_multisignature_takes_exactly_the_number_of_entries_required)
 {
     const Keys& keys = TestKeys();
-    const CScript two_of_three = MultisigScript(2, {keys.a.id, keys.b.id, keys.c.id});
+    const CScript two_of_three = KeyIdMultisigScript(2, {keys.a.id, keys.b.id, keys.c.id});
 
     const auto spend_signed_by = [&](const CScript& script, std::vector<TxSignatureEntry> entries) {
         return Spend({ScriptCoin(script)}).Show(ShowScript(script)).Sign(std::move(entries));
     };
 
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.a, {0}), Entry(keys.b, {0})})), "");
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.a, {0}), Entry(keys.c, {0})})), "");
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.b, {0}), Entry(keys.c, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.c, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.b, {0}), UnsignedEntry(keys.c, {0})})), "");
 
     // One signer, and none.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.a, {0})})), "bad-txns-sigsection-script-input");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0})})), "bad-txns-sigsection-script-input");
     BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {})), "bad-txns-sigsection-script-input");
 
     // A third signer on a two-of-three is an entry too many.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.a, {0}), Entry(keys.b, {0}), Entry(keys.c, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {0}), UnsignedEntry(keys.c, {0})})),
                       "bad-txns-sigsection-script-input");
 
     // Two signers of whom one is not named.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {Entry(keys.a, {0}), Entry(keys.d, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.d, {0})})),
                       "bad-txns-sigsection-script-input");
 
     // The opcode takes the two numbers and the identifiers and no further item: an item below them
     // stays on the stack.
-    Spend extra_item = spend_signed_by(two_of_three, {Entry(keys.a, {0}), Entry(keys.b, {0})});
+    Spend extra_item = spend_signed_by(two_of_three, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {0})});
     extra_item.tx.sig_section->addresses[0] = ShowScript(two_of_three, {Bytes{}});
 
     BOOST_CHECK_EQUAL(Refusal(extra_item), "bad-txns-sigsection-script-input");
 
     // None required of one named: true with no entry.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(MultisigScript(0, {keys.a.id}), {})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(KeyIdMultisigScript(0, {keys.a.id}), {})), "");
 
     // 16, 17 and 20 identifiers, the last two counts written as one-byte pushes; 21 is refused by the
     // engine. One is required, and the entry is of the last identifier, a real key's.
@@ -730,24 +644,24 @@ BOOST_AUTO_TEST_CASE(a_multisignature_takes_exactly_the_number_of_entries_requir
 
         key_ids.push_back(keys.a.id);
 
-        BOOST_CHECK_MESSAGE(Refusal(spend_signed_by(MultisigScript(1, key_ids), {Entry(keys.a, {0})}))
+        BOOST_CHECK_MESSAGE(Refusal(spend_signed_by(KeyIdMultisigScript(1, key_ids), {UnsignedEntry(keys.a, {0})}))
                                 == (count <= 20 ? "" : "bad-txns-sigsection-script-input"),
                             count << " identifiers");
     }
 
     // More required than named.
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(MultisigScript(2, {keys.a.id}), {Entry(keys.a, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(KeyIdMultisigScript(2, {keys.a.id}), {UnsignedEntry(keys.a, {0})})),
                       "bad-txns-sigsection-script-input");
 
     // The verifying form leaves nothing on the stack where the count is met, and fails the script where
     // it is not.
-    CScript verifying = MultisigScript(1, {keys.a.id, keys.b.id});
+    CScript verifying = KeyIdMultisigScript(1, {keys.a.id, keys.b.id});
     verifying.back() = OP_CHECKMULTISIGVERIFY;
     verifying << OP_TRUE;
 
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(verifying, {Entry(keys.b, {0})})), "");
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(verifying, {UnsignedEntry(keys.b, {0})})), "");
     BOOST_CHECK_EQUAL(Refusal(spend_signed_by(verifying, {})), "bad-txns-sigsection-script-input");
-    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(verifying, {Entry(keys.a, {0}), Entry(keys.b, {0})})),
+    BOOST_CHECK_EQUAL(Refusal(spend_signed_by(verifying, {UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {0})})),
                       "bad-txns-sigsection-script-input");
 }
 
@@ -807,7 +721,7 @@ BOOST_AUTO_TEST_CASE(the_payload_is_the_tagged_hash_of_three_hashes_and_the_entr
     const Keys& keys = TestKeys();
     Spend spend = Spend({OldCoin(7 * COIN), TwoPartCoin(keys.a.id, NO_STAKER, 3 * COIN), TwoPartCoin(keys.a.id)})
                       .Show(ShowTwoPart(keys.a.id))
-                      .Sign({Entry(keys.a, {1, 2})});
+                      .Sign({UnsignedEntry(keys.a, {1, 2})});
     spend.tx.vin[0].scriptSig = CScript() << Filled(71, 1) << Filled(33, 2);
 
     const CTransaction tx(spend.tx);
@@ -948,7 +862,7 @@ BOOST_AUTO_TEST_CASE(an_entry_verifies_only_over_what_it_signed)
     Spend spend = Spend({ScriptCoin(two_branches), ScriptCoin(drop_one)})
                       .Show(ShowScript(two_branches, {Bytes{1}}))
                       .Show(ShowScript(drop_one, {Bytes{7}}))
-                      .Sign({Entry(keys.a, {0})});
+                      .Sign({UnsignedEntry(keys.a, {0})});
 
     const auto signed_by = [&](const Spend& unsigned_spend, const TestKey& key, const sigscheme::Dispatcher& schemes) {
         Spend signed_spend = unsigned_spend;
@@ -1039,7 +953,7 @@ BOOST_AUTO_TEST_CASE(an_entrys_list_is_under_its_signature)
     // Two inputs at a one-of-two address: a signs for the first and b for the second.
     Spend spend = Spend({ScriptCoin(either), ScriptCoin(either)})
                       .Show(ShowScript(either))
-                      .Sign({Entry(keys.a, {0}), Entry(keys.b, {1})});
+                      .Sign({UnsignedEntry(keys.a, {0}), UnsignedEntry(keys.b, {1})});
 
     const CTransaction unsigned_tx(spend.tx);
     const sigsection::TxDigests digests = sigsection::ComputeTxDigests(unsigned_tx, spend.coins);
@@ -1129,7 +1043,7 @@ sigscheme::Dispatcher TwoRevisions(const sigscheme::IHandler& hash_based)
 BOOST_AUTO_TEST_CASE(the_name_of_a_remembered_verdict_covers_all_the_verdict_depends_on)
 {
     const Keys& keys = TestKeys();
-    const TxSignatureEntry entry = Entry(keys.a, {0});
+    const TxSignatureEntry entry = UnsignedEntry(keys.a, {0});
     const uint256 payload(Filled(32, 0x70));
     const sigsection::EntryCheck check{Algorithm::SLH_DSA_SHA2_128S, Role::OWN, payload, &entry};
 
@@ -1206,7 +1120,7 @@ BOOST_AUTO_TEST_CASE(a_verified_entry_is_remembered_within_its_revision_and_no_f
 
     // A payload no other case signs, so that nothing is remembered for it when the case begins.
     const uint256 payload(Filled(32, 0xc7));
-    TxSignatureEntry entry = Entry(keys.a, {0});
+    TxSignatureEntry entry = UnsignedEntry(keys.a, {0});
 
     BOOST_REQUIRE(dispatcher.Sign(Algorithm::SLH_DSA_SHA2_128S, Role::OWN, GATE, sigscheme::SignedKind::TRANSACTION,
                                   Span<const unsigned char>(payload.begin(), payload.size()), keys.a.secret,

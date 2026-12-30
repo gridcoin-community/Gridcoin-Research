@@ -10,6 +10,7 @@
 #include <sigscheme.h>
 #include <span.h>
 #include <streams.h>
+#include <test/sigsection_test_helpers.h>
 #include <validation.h>
 #include <version.h>
 
@@ -21,7 +22,8 @@
 
 namespace {
 
-using Bytes = std::vector<unsigned char>;
+using sigsection_test::Bytes;
+using sigsection_test::Filled;
 
 //! The bytes a transaction is written as, under the type given.
 template <typename Tx>
@@ -45,17 +47,6 @@ CMutableTransaction Read(const Bytes& bytes, const int type = SER_NETWORK)
     BOOST_CHECK(stream.empty());
 
     return tx;
-}
-
-Bytes Filled(const size_t size, const unsigned char first)
-{
-    Bytes bytes(size);
-
-    for (size_t i = 0; i < size; ++i) {
-        bytes[i] = static_cast<unsigned char>(first + i);
-    }
-
-    return bytes;
 }
 
 TxSignatureEntry EntryOf(const sigscheme::Algorithm algorithm, std::vector<uint32_t> inputs, const unsigned char first)

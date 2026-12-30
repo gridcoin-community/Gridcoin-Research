@@ -11,6 +11,7 @@
 #include <script/standard.h>
 #include <sigscheme.h>
 #include <streams.h>
+#include <test/sigsection_test_helpers.h>
 #include <test/state_guard.h>
 #include <timedata.h>
 #include <util/strencodings.h>
@@ -24,6 +25,12 @@
 #include <vector>
 
 namespace {
+
+using sigsection_test::Filled;
+using sigsection_test::IdBytes;
+using sigsection_test::KeyIdMultisigScript;
+using sigsection_test::ShowScript;
+using sigsection_test::UnsignedEntry;
 //! Thirty-two bytes that are no real address's hash: 0x40, 0x41 and so on.
 std::vector<unsigned char> SampleHashBytes()
 {
@@ -77,67 +84,29 @@ constexpr int V16_TEST_HEIGHT = 4'300'000;
 //! A key identifier of 32 bytes that begin at \p first.
 uint256 SampleKeyId(const unsigned char first)
 {
-    std::vector<unsigned char> bytes(32);
-
-    for (size_t i = 0; i < bytes.size(); ++i) {
-        bytes[i] = static_cast<unsigned char>(first + i);
-    }
-
-    return uint256(bytes);
+    return uint256(Filled(32, first));
 }
 
-std::vector<unsigned char> IdBytes(const uint256& key_id)
-{
-    return std::vector<unsigned char>(key_id.begin(), key_id.end());
-}
-
-//! "m <id> ... <id> n OP_CHECKMULTISIG" over \p count identifiers, each number written as its opcode up
-//! to 16 and as a push of one byte above.
+//! The multisignature template over \p count sample identifiers.
 CScript KeyIdMultisig(const int required, const int count)
 {
-    const auto number = [](CScript& script, const int n) {
-        if (n >= 0 && n <= 16) {
-            script << CScript::EncodeOP_N(n);
-        } else {
-            script << std::vector<unsigned char>{static_cast<unsigned char>(n)};
-        }
-    };
-
-    CScript script;
-    number(script, required);
+    std::vector<uint256> key_ids;
 
     for (int i = 0; i < count; ++i) {
-        script << IdBytes(SampleKeyId(static_cast<unsigned char>(i)));
+        key_ids.push_back(SampleKeyId(static_cast<unsigned char>(i)));
     }
 
-    number(script, count);
-    script << OP_CHECKMULTISIG;
-
-    return script;
-}
-
-TxShownAddress ShownScript(const CScript& script, std::vector<std::vector<unsigned char>> arguments = {})
-{
-    TxShownScriptAddress shown;
-    shown.script = script;
-    shown.arguments = std::move(arguments);
-
-    return TxShownAddress(shown);
+    return KeyIdMultisigScript(required, key_ids);
 }
 
 //! An entry of a hash-based key for the positions given, with bytes of the right lengths that are no key and
 //! no signature.
 TxSignatureEntry SampleEntry(const unsigned char first, std::vector<uint32_t> inputs)
 {
-    const sigscheme::Form& form = sigscheme::GetForm(sigscheme::Algorithm::SLH_DSA_SHA2_128S);
+    const sigscheme::Algorithm algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
 
-    TxSignatureEntry entry;
-    entry.algorithm = sigscheme::Algorithm::SLH_DSA_SHA2_128S;
-    entry.public_key.assign(form.public_key_size, first);
-    entry.inputs = std::move(inputs);
-    entry.signature.assign(form.signature_size, first);
-
-    return entry;
+    return UnsignedEntry(algorithm, std::vector<unsigned char>(sigscheme::GetForm(algorithm).public_key_size, first),
+                         std::move(inputs), first);
 }
 } // anonymous namespace
 
@@ -685,28 +654,28 @@ BOOST_AUTO_TEST_CASE(relay_passes_a_shown_script_only_as_a_known_template_with_i
 
     BOOST_CHECK(standard({}));
     BOOST_CHECK(standard({TxShownAddress(two_part)}));
-    BOOST_CHECK(standard({ShownScript(multisig)}));
-    BOOST_CHECK(standard({ShownScript(contract, {secret, {1}})}));
-    BOOST_CHECK(standard({ShownScript(contract, {{}})}));
-    BOOST_CHECK(standard({TxShownAddress(two_part), ShownScript(multisig), ShownScript(contract, {{}})}));
+    BOOST_CHECK(standard({ShowScript(multisig)}));
+    BOOST_CHECK(standard({ShowScript(contract, {secret, {1}})}));
+    BOOST_CHECK(standard({ShowScript(contract, {{}})}));
+    BOOST_CHECK(standard({TxShownAddress(two_part), ShowScript(multisig), ShowScript(contract, {{}})}));
 
     // A multisignature with an argument.
-    BOOST_CHECK(!standard({ShownScript(multisig, {{}})}));
-    BOOST_CHECK(!standard({ShownScript(multisig, {{1}})}));
+    BOOST_CHECK(!standard({ShowScript(multisig, {{}})}));
+    BOOST_CHECK(!standard({ShowScript(multisig, {{1}})}));
 
     // A claim with an item too many and with none but the selector; a refund with an item too many; a
     // selector that is neither.
-    BOOST_CHECK(!standard({ShownScript(contract, {{9}, secret, {1}})}));
-    BOOST_CHECK(!standard({ShownScript(contract, {{1}})}));
-    BOOST_CHECK(!standard({ShownScript(contract, {secret, {}})}));
-    BOOST_CHECK(!standard({ShownScript(contract, {secret, {2}})}));
-    BOOST_CHECK(!standard({ShownScript(contract)}));
+    BOOST_CHECK(!standard({ShowScript(contract, {{9}, secret, {1}})}));
+    BOOST_CHECK(!standard({ShowScript(contract, {{1}})}));
+    BOOST_CHECK(!standard({ShowScript(contract, {secret, {}})}));
+    BOOST_CHECK(!standard({ShowScript(contract, {secret, {2}})}));
+    BOOST_CHECK(!standard({ShowScript(contract)}));
 
     // Any other script, and one such script beside standard ones.
-    BOOST_CHECK(!standard({ShownScript(CScript() << OP_TRUE)}));
-    BOOST_CHECK(!standard({ShownScript(CScript() << IdBytes(SampleKeyId(0)) << OP_CHECKSIG)}));
-    BOOST_CHECK(!standard({ShownScript(CScript())}));
-    BOOST_CHECK(!standard({ShownScript(multisig), ShownScript(CScript() << OP_TRUE), TxShownAddress(two_part)}));
+    BOOST_CHECK(!standard({ShowScript(CScript() << OP_TRUE)}));
+    BOOST_CHECK(!standard({ShowScript(CScript() << IdBytes(SampleKeyId(0)) << OP_CHECKSIG)}));
+    BOOST_CHECK(!standard({ShowScript(CScript())}));
+    BOOST_CHECK(!standard({ShowScript(multisig), ShowScript(CScript() << OP_TRUE), TxShownAddress(two_part)}));
 }
 
 // The version relay passes follows the next block: 2 while that block is below version 16 and 3 from it. A
@@ -787,7 +756,7 @@ BOOST_AUTO_TEST_CASE(relay_passes_version_3_from_the_gate_and_bounds_the_section
 
     // A section that shows a script relay does not pass.
     CMutableTransaction other_script = with_section;
-    other_script.sig_section->addresses.push_back(ShownScript(CScript() << OP_TRUE));
+    other_script.sig_section->addresses.push_back(ShowScript(CScript() << OP_TRUE));
 
     LOCK(cs_main);
 
