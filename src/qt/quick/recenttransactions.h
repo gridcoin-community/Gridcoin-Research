@@ -80,6 +80,9 @@ public:
     //! stairstep to this adapter's own served-row limit and posts a changed
     //! limit on the serial lane; unattached, it only records `n`.
     Q_INVOKABLE void setVisibleRows(int n);
+    //! The transaction id of a row in hex, "" for a row out of range or while
+    //! unattached.
+    Q_INVOKABLE QString txidAt(int row) const;
 
     int marker() const { return m_marker; }
     bool masked() const { return m_masked; }

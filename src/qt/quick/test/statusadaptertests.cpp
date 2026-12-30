@@ -1239,6 +1239,32 @@ void QmlStatusAdapterTests::recentTransactionsLabelEdit()
     QCOMPARE(harness.wallet().m_address_label_calls.load(), 0);
 }
 
+void QmlStatusAdapterTests::recentTransactionsTxid()
+{
+    qml_test::ModelHarness harness;
+    const uint256 first = uint256S("0a01");
+    const uint256 second = uint256S("0a02");
+    harness.tx_source.setRows(GRC::VIEW_OVERVIEW, {TransactionRecord(first, 2), TransactionRecord(second, 1)});
+
+    QmlCallRunner runner(TestPolicy());
+    RecentTransactions recent(1);
+    qml_test::ScopeExit detach([&] {
+        runner.drain();
+        recent.detach();
+    });
+    QCOMPARE(recent.txidAt(0), QString());
+
+    recent.attach(harness.wallet_model, &harness.options, runner);
+    QCOMPARE(recent.rowCount(), 2);
+    QCOMPARE(recent.txidAt(0), QString::fromStdString(first.GetHex()));
+    QCOMPARE(recent.txidAt(1), QString::fromStdString(second.GetHex()));
+    QCOMPARE(recent.txidAt(2), QString());
+    QCOMPARE(recent.txidAt(-1), QString());
+
+    recent.detach();
+    QCOMPARE(recent.txidAt(0), QString());
+}
+
 void QmlStatusAdapterTests::widgetsAddressTextStillReadsWallet()
 {
     // For each record of AddressTextRows(), in its order: a label for its

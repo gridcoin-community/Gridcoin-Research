@@ -30,6 +30,7 @@ private Q_SLOTS:
     void recentTransactionsAddressText();
     void recentTransactionsDisplayAddresses();
     void recentTransactionsLabelEdit();
+    void recentTransactionsTxid();
     void widgetsAddressTextStillReadsWallet();
     void researcherModeAndLimit();
     void pollTitleRefresh();

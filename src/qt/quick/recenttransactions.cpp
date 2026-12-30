@@ -14,6 +14,7 @@
 #include <qt/quick/transactionicons.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
+#include <uint256.h>
 
 #include <QDateTime>
 #include <QJSEngine>
@@ -100,6 +101,13 @@ void RecentTransactions::setVisibleRows(int n)
         m_limit = n * 3;
         postLimit();
     }
+}
+
+QString RecentTransactions::txidAt(int row) const
+{
+    if (!m_source) return QString();
+    const uint256 txid = m_source->txidAt(row);
+    return txid.IsNull() ? QString() : QString::fromStdString(txid.GetHex());
 }
 
 QVariant RecentTransactions::data(const QModelIndex& index, int role) const
