@@ -175,24 +175,18 @@ public:
         consensus.BlockV12Height = 2671700;
         consensus.BlockV13Height = 3989800;
         consensus.BlockV14Height = 3990000;
-        consensus.BlockV15Height = std::numeric_limits<int>::max();
+        consensus.BlockV15Height = 4230000;
         consensus.PendingPoolRetention = 28800; // ~30 days at ~90s spacing (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7; // ~6.5 days
         consensus.PollV3Height = 2671700;
         consensus.ProjectV2Height = 2671700;
-        consensus.PollMultiAddressHeight = std::numeric_limits<int>::max();
+        consensus.PollMultiAddressHeight = 4230000; // coincident with BlockV15Height
         consensus.AutoGreylistAuditHeight = 3989800;
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. numeric_limits max keeps
-        // the deep-copy overlay fix inactive on mainnet until then (mirrors PollMultiAddressHeight).
-        consensus.AutoGreylistDeepCopyHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. numeric_limits max keeps the
-        // scraper no_records total-credit fix inactive on mainnet until then (mirrors the deep-copy fix).
-        consensus.AutoGreylistTotalCreditFixHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled. Must never be set
-        // below AutoGreylistDeepCopyHeight (see Consensus::Params).
-        consensus.AutoGreylistRedesignHeight = std::numeric_limits<int>::max();
-        // TBD: set coincident with BlockV15Height when v15 is scheduled.
-        consensus.MessageContractDisableHeight = std::numeric_limits<int>::max();
+        consensus.AutoGreylistDeepCopyHeight = 4230000; // coincident with BlockV15Height
+        consensus.AutoGreylistTotalCreditFixHeight = 4230000; // coincident with BlockV15Height
+        // Coincident with BlockV15Height. Must never be set below AutoGreylistDeepCopyHeight (see Consensus::Params).
+        consensus.AutoGreylistRedesignHeight = 4230000;
+        consensus.MessageContractDisableHeight = 4230000; // coincident with BlockV15Height
         consensus.DefaultConstantBlockReward = 10 * COIN;
         consensus.ConstantBlockRewardFloor = 0;
         consensus.ConstantBlockRewardCeiling = 500 * COIN;
@@ -281,6 +275,7 @@ public:
                 {2800000,  uint256S("0x09af79c7da8880f7aa56687baf59f35a9d489037f3271938f85b3317d08a8476")},
                 {3000000,  uint256S("0xc991e619995b65af5af5fe13bb8d61d60c8bb0f4eb2f1472abc058c7aac28a13")},
                 {3200000,  uint256S("0xbf56ac3d117b7e24ca9d2082961a53bb4f77cd43eaa2a036628c97d2e1bc0cd2")},
+                {4170000,  uint256S("0xa24bea1df68989b65eac7780a3250c9eafba03157a775eab28cdae64fa2ee868")},
             }
         };
 
@@ -371,7 +366,8 @@ public:
             {
                 {0,       uint256S("0x00006e037d7b84104208ecf2a8638d23149d712ea810da604ee2f2cb39bae713")},
                 {2400000, uint256S("0x962b7607f8ffceb5c77951d242caed3f94f465f8529d924338700895ff8ed458")},
-                {2800000, uint256S("0x038f6a3bdea036e11f6793e5ec0d66434c7889c1fdb340e32136ec0d5bc4cd18")}
+                {2800000, uint256S("0x038f6a3bdea036e11f6793e5ec0d66434c7889c1fdb340e32136ec0d5bc4cd18")},
+                {3370000, uint256S("0xd057b53ff37b9ea100866ed208b314bdd7f73266e39d8d11d5d67a33026c6be8")}
             }
         };
 
@@ -417,13 +413,12 @@ public:
         consensus.BlockV12Height = 0;
         consensus.BlockV13Height = 0;
         consensus.BlockV14Height = 0;
-        // V15 stays inert on regtest by default (matching CMainParams /
-        // CTestNetParams) so the functional-test suite, which mines v14 blocks,
-        // is accepted. Without this the member is left at 0 and IsV15Enabled
-        // would be true from genesis, rejecting every v14 block with
-        // "AcceptBlock: reject too old nVersion = 14". Activate early in an
-        // isolated regtest run with -blockv15height=N to exercise POOL
-        // contracts (issue #1783).
+        // V15 stays inert on regtest by default so the functional-test suite,
+        // which mines v14 blocks, is accepted. Without this the member is left
+        // at 0 and IsV15Enabled would be true from genesis, rejecting every v14
+        // block with "AcceptBlock: reject too old nVersion = 14". Activate
+        // early in an isolated regtest run with -blockv15height=N to exercise
+        // POOL contracts (issue #1783).
         consensus.BlockV15Height = std::numeric_limits<int>::max();
         consensus.PendingPoolRetention = 28800; // shorten via -pendingpoolretention for POOL regtest runs (issue #1783)
         consensus.ProtocolVersionGracePeriod = 900 * 7;
@@ -510,7 +505,7 @@ int GetBlockV15Height()
 {
     // Hidden `-blockv15height` arg lets regtest activate POOL contracts at a
     // low height for end-to-end exercise. Defaults to the
-    // chainparams value (std::numeric_limits<int>::max() until pinned).
+    // chainparams value (std::numeric_limits<int>::max() on regtest).
     return GetConsensusOverride("-blockv15height", Params().GetConsensus().BlockV15Height);
 }
 

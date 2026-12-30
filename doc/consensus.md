@@ -56,28 +56,26 @@ in `src/chainparams.h`.
 | `BlockV12Height` | 2,671,700 | 1,871,830 | `IsV12Enabled()` (>= height) |
 | `BlockV13Height` | 3,989,800 | 2,870,000 | `IsV13Enabled()` (>= height) |
 | `BlockV14Height` | 3,990,000 | 3,126,500 | `IsV14Enabled()` (>= height) |
-| `BlockV15Height` | _not yet activated_ | 3,355,000 | `IsV15Enabled()` (>= height) |
+| `BlockV15Height` | 4,230,000 | 3,355,000 | `IsV15Enabled()` (>= height) |
 | `PollV3Height` | 2,671,700 | 1,944,820 | `IsPollV3Enabled()` (>= height) |
 | `ProjectV2Height` | 2,671,700 | 1,944,820 | `IsProjectV2Enabled()` (>= height) |
 | `ProjectV4Height` | 3,989,800 | 2,870,000 | `IsProjectV4Enabled()` (>= height) |
 | `SuperblockV3Height` | 3,989,800 | 2,870,000 | `IsSuperblockV3Enabled()` (>= height) |
 | `AutoGreylistAuditHeight` | 3,989,800 | 3,111,000 | `IsAutoGreylistAuditEnabled()` (>= height) |
-| `AutoGreylistDeepCopyHeight` | _not yet activated_ | 3,355,000 | `IsAutoGreylistDeepCopyEnabled()` (>= height) |
-| `AutoGreylistTotalCreditFixHeight` | _not yet activated_ | 3,355,000 | `IsAutoGreylistTotalCreditFixEnabled()` (>= height) |
-| `AutoGreylistRedesignHeight` | _not yet activated_ | 3,355,000 | `IsAutoGreylistRedesignEnabled()` (>= height) |
-| `PollMultiAddressHeight` | _not yet activated_ | 3,355,000 | `IsPollMultiAddressEnabled()` (>= height) |
-| `MessageContractDisableHeight` | _not yet activated_ | 3,355,000 | `IsMessageContractEnabled()` (< height) |
+| `AutoGreylistDeepCopyHeight` | 4,230,000 | 3,355,000 | `IsAutoGreylistDeepCopyEnabled()` (>= height) |
+| `AutoGreylistTotalCreditFixHeight` | 4,230,000 | 3,355,000 | `IsAutoGreylistTotalCreditFixEnabled()` (>= height) |
+| `AutoGreylistRedesignHeight` | 4,230,000 | 3,355,000 | `IsAutoGreylistRedesignEnabled()` (>= height) |
+| `PollMultiAddressHeight` | 4,230,000 | 3,355,000 | `IsPollMultiAddressEnabled()` (>= height) |
+| `MessageContractDisableHeight` | 4,230,000 | 3,355,000 | `IsMessageContractEnabled()` (< height) |
 
-> **Note:** "not yet activated" means that network's chain parameters set the
-> height to `std::numeric_limits<int>::max()`, so the gate never opens there.
-> Every row marked that way is on mainnet. The feature is present in code.
-> Where a hidden height override exists, regtest can set the height with it.
-> The overrides are ignored on mainnet and testnet.
+> **Note:** Where a hidden height override exists, regtest can set the height
+> with it. The overrides are ignored on mainnet and testnet.
 >
 > `BlockV15Height`, `PollMultiAddressHeight`, `MessageContractDisableHeight`
 > and the three `AutoGreylist...Height` rows are set together, to one height,
 > by the release that schedules block version 15 on a network (see
-> [Section 11](#11-block-version-15)). On testnet that height is 3,355,000.
+> [Section 11](#11-block-version-15)). That height is 4,230,000 on mainnet and
+> 3,355,000 on testnet.
 
 ### Non-Height Parameters
 
@@ -752,12 +750,10 @@ check, and `claimhtlc` and `refundhtlc` spend it as before.
 
 ## 11. Block Version 15 — Block Spacing, Stricter Validation and On-Chain Pool Registration
 
-**Activation:** Mainnet _not yet activated_, Testnet 3,355,000
+**Activation:** Mainnet >= 4,230,000, Testnet >= 3,355,000
 
-Block version 15 carries the rules in the table below. All of them are in the
-code. On testnet `BlockV15Height` and the five heights set with it are
-3,355,000. On mainnet they are `std::numeric_limits<int>::max()`, and the rules
-are inactive, until a mandatory release sets them.
+Block version 15 carries the rules in the table below. `BlockV15Height` and the
+five heights set with it are 4,230,000 on mainnet and 3,355,000 on testnet.
 
 | Rule from the activation height | Gate | Section |
 |---|---|---|
@@ -827,7 +823,7 @@ blocks unless `-blockv15height` is given.
 
 ### On-Chain Pool Registration (§11.1 to §11.5)
 
-Issue [#1783](https://github.com/gridcoin-community/Gridcoin-Research/issues/1783) replaces the hardcoded `MiningPools` list with an on-chain registry so pool operators can self-register without a binary release. The V15 hard-fork machinery is present in code from the time of this PR; the activation height is 3,355,000 in `CTestNetParams` and `std::numeric_limits<int>::max()` in `CMainParams` until pinned.
+Issue [#1783](https://github.com/gridcoin-community/Gridcoin-Research/issues/1783) replaces the hardcoded `MiningPools` list with an on-chain registry so pool operators can self-register without a binary release. The V15 hard-fork machinery is present in code from the time of this PR; the activation height is 4,230,000 in `CMainParams` and 3,355,000 in `CTestNetParams`.
 
 ### 11.1 New Contract Types
 
@@ -956,7 +952,7 @@ Both call `GetPoolRegistry().ActivePoolsAtHeight(poll_start_height)` where `poll
 
 ### 11.5 Replay-Clamp Special-Case
 
-`RegistryBookmarks::GetLowestRegistryBlockHeight` in `src/gridcoin/contract/registry.h` is extended with a POOL block analogous to the existing SIDESTAKE block: a conditional max that raises a `POOL_REGISTER` or `POOL_APPROVE` bookmark below `GetBlockV15Height()` (which honours `-blockv15height`) up to that height. Before activation `GetBlockV15Height()` is `std::numeric_limits<int>::max()`, so POOL bookmarks clamp to `::max()`. That value drops out: the function returns the lowest height across all registry bookmarks, so a `::max()` entry can never lower the replay floor. With V15 activated, the clamp keeps contract replay from descending below the V15 height while the POOL bookmark is still 0, and keeps a real bookmark once it has advanced past V15.
+`RegistryBookmarks::GetLowestRegistryBlockHeight` in `src/gridcoin/contract/registry.h` is extended with a POOL block analogous to the existing SIDESTAKE block: a conditional max that raises a `POOL_REGISTER` or `POOL_APPROVE` bookmark below `GetBlockV15Height()` (which honours `-blockv15height`) up to that height. Before activation the clamp raises POOL bookmarks to the V15 height, or to `std::numeric_limits<int>::max()` where none is set. That is above the tip, and the function returns the lowest height across all registry bookmarks, so a clamped POOL entry can never lower the replay floor. With V15 activated, the clamp keeps contract replay from descending below the V15 height while the POOL bookmark is still 0, and keeps a real bookmark once it has advanced past V15.
 
 ### 11.6 Staked Input From the Block's Own History
 
@@ -1576,7 +1572,7 @@ Script verification flags vary by block version:
 |---|---|
 | All versions | `SCRIPT_VERIFY_P2SH` |
 | v14+ | + `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY` + `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` |
-| v15+ (testnet 3,355,000; mainnet not yet scheduled) | + `V15_SCRIPT_VERIFY_FLAGS` = LOW_S, DERSIG, STRICTENC, NULLDUMMY, MINIMALDATA, CLEANSTACK |
+| v15+ | + `V15_SCRIPT_VERIFY_FLAGS` = LOW_S, DERSIG, STRICTENC, NULLDUMMY, MINIMALDATA, CLEANSTACK |
 
 Mempool acceptance uses the same consensus flags, taken at the tip's next height. The mempool-only
 tier, `POLICY_SCRIPT_VERIFY_FLAGS` in `ConnectInputs()`, is currently empty.

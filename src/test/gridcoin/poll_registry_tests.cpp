@@ -44,6 +44,7 @@
 #include <chrono>
 #include <deque>
 #include <future>
+#include <limits>
 #include <set>
 
 // Tests drive the PollRegistry contract handler directly, on the test thread.
@@ -1443,7 +1444,7 @@ BOOST_AUTO_TEST_CASE(reconnecting_a_reverted_block_rebuilds_the_same_chain)
 
 BOOST_AUTO_TEST_CASE(a_block_revert_below_v15_pops_poll_and_vote_records_newest_first)
 {
-    grc_test::RequireV15Unscheduled();
+    const grc_test::V15HeightGuard no_v15(std::numeric_limits<int>::max());
 
     CBlockIndex poll_index = MakeBlockIndex(V13Height() + 10, 1700000000);
     CBlockIndex vote_index = MakeBlockIndex(V13Height() + 12, 1700001200);

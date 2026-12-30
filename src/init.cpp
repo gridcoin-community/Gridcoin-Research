@@ -1447,17 +1447,15 @@ void SetupServerArgs()
     hidden_args.emplace_back("-diskwallet");
 
     // Regtest override for the V15 (on-chain pool
-    // registration, issue #1783) activation height. Default chainparams
-    // value is std::numeric_limits<int>::max() until pinned by a follow-up
-    // release; this arg lets dev runs activate POOL contracts early so the
-    // full lifecycle can be exercised end-to-end. Read via GetBlockV15Height
-    // in chainparams.cpp.
+    // registration, issue #1783) activation height. Regtest's chainparams
+    // value is std::numeric_limits<int>::max(); this arg lets dev runs activate
+    // POOL contracts so the full lifecycle can be exercised end-to-end. Read
+    // via GetBlockV15Height in chainparams.cpp.
     hidden_args.emplace_back("-blockv15height");
 
     // Regtest override for the message contract disable height.
-    // The default chainparams value is std::numeric_limits<int>::max() until
-    // pinned by a follow-up release; the arg lets dev runs disable message contracts
-    // early so the validation can be tested.
+    // Regtest's chainparams value is std::numeric_limits<int>::max(); the arg lets
+    // dev runs disable message contracts so the validation can be tested.
     hidden_args.emplace_back("-messagecontractdisableheight");
 
     // Regtest override for the PENDING / OPEN expiration

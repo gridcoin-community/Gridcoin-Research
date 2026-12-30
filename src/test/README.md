@@ -101,7 +101,9 @@ freshly reset registry, and a pool revert can erase a builtin.
 `V15HeightGuard` pins
 `-blockv15height` for a scope and restores its presence exactly;
 `RequireV15Unscheduled()` is the precondition for tests that rely on V15
-rules being inert.
+rules being inert on regtest, which has no v15 height. Mainnet has one, so a
+test under mainnet's parameters uses
+`V15HeightGuard(std::numeric_limits<int>::max())` instead.
 
 What the guard deliberately does not restore, and why, is in the header
 comment of state_guard.h: the LevelDB handle, the wallet, the net managers,

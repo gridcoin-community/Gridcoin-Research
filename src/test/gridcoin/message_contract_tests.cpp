@@ -77,15 +77,17 @@ BOOST_AUTO_TEST_CASE(message_contract_rejected_whatever_the_action)
     }
 }
 
-//! Unscheduled by default, so nothing on mainnet changes until a height is pinned.
-BOOST_AUTO_TEST_CASE(message_contract_unscheduled_by_default)
+//! With no override given, a MESSAGE contract passes up to the last block below mainnet's v15 height and not at it.
+BOOST_AUTO_TEST_CASE(message_contract_is_disabled_at_the_mainnet_v15_height)
 {
     grc_test::StateGuard guard;
 
-    BOOST_CHECK_EQUAL(GetMessageContractDisableHeight(), std::numeric_limits<int>::max());
+    const int height = Params().GetConsensus().BlockV15Height;
+    BOOST_CHECK_EQUAL(GetMessageContractDisableHeight(), height);
 
     LOCK(cs_main);
-    BOOST_CHECK(ContractsPass(MessageTx(GRC::ContractAction::ADD, "hello"), 10000000));
+    BOOST_CHECK(ContractsPass(MessageTx(GRC::ContractAction::ADD, "hello"), height - 1));
+    BOOST_CHECK(!ContractsPass(MessageTx(GRC::ContractAction::ADD, "hello"), height));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

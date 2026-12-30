@@ -38,11 +38,10 @@ struct Params {
     int BlockV13Height;
     /** Block height at which v14 blocks are created (CLTV + CSV + BIP68) */
     int BlockV14Height;
-    /** Block height at which v15 blocks are created. Default
-      * std::numeric_limits<int>::max() means the v15 hard-fork machinery
-      * (including on-chain pool registration, issue #1783) is inert until a
-      * follow-up release pins the activation height by maintainer/community
-      * decision. See doc/consensus.md.
+    /** Block height at which v15 blocks are created. On a network where it is
+      * std::numeric_limits<int>::max() (regtest) the v15 rules, on-chain pool
+      * registration (issue #1783) among them, are inert. See
+      * doc/consensus.md.
       */
     int BlockV15Height;
     /** Retention window (in blocks) after which a PENDING pool registration
@@ -74,16 +73,16 @@ struct Params {
     /** Height at which the benefit of the doubt logic is enabled for autogreylist evaluation */
     int AutoGreylistAuditHeight;
     /** Height at which Whitelist::Snapshot deep-copies project entries before applying the
-      * auto-greylist overlay. Set to std::numeric_limits<int>::max() on main/testnet until
-      * activation is scheduled; overridable via -autogreylistdeepcopyheight on regtest. */
+      * auto-greylist overlay. Coincident with BlockV15Height on main/testnet; overridable via
+      * -autogreylistdeepcopyheight on regtest. */
     int AutoGreylistDeepCopyHeight;
     /** Height at which the scraper stops emitting a (spurious zero) total-credit entry for a project
       * whose user-statistics export returned no usable records this cycle (the "no_records" condition).
       * Before this height the legacy behavior is preserved (a no_records project still gets a zero entry
       * in ProjectsAllCpidTotalCredits) so historical superblocks remain bit-identical; at/after it the
       * entry is omitted, so the auto-greylist baseline records nullopt (benefit-of-doubt) instead of a
-      * hard zero that collapses WAS. Set to std::numeric_limits<int>::max() on main/testnet until
-      * activation is scheduled; overridable via -autogreylisttotalcreditfixheight on regtest. */
+      * hard zero that collapses WAS. Coincident with BlockV15Height on main/testnet; overridable via
+      * -autogreylisttotalcreditfixheight on regtest. */
     int AutoGreylistTotalCreditFixHeight;
     /**
       * @brief Single activation height for the remaining AutoGreylist correctness batch. Covers
@@ -104,9 +103,8 @@ struct Params {
       * Quorum::PushSuperblock, ReinitFromDisk runs before the AutoGreylist Refresh. By procedure the
       * deep-copy height is never set above the others.
       *
-      * TBD: set coincident with BlockV15Height when v15 is scheduled. std::numeric_limits<int>::max()
-      * on main/testnet until then; kept as its own field only so it can be driven independently
-      * during testing. Overridable via -autogreylistredesignheight on regtest. */
+      * Coincident with BlockV15Height on main/testnet; kept as its own field only so it can be driven
+      * independently during testing. Overridable via -autogreylistredesignheight on regtest. */
     int AutoGreylistRedesignHeight;
     /**
      *  @brief The height that message contracts are no longer allowed on the chain. */

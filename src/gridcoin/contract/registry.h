@@ -184,12 +184,12 @@ public:
             //! the clamp. This is a conditional MAX — exactly the shape of the SIDESTAKE/V13 line
             //! above (`if (db_height < V13) db_height = V13;`), just keyed to the V15 height.
             //!
-            //! Pre-activation GetBlockV15Height() is std::numeric_limits<int>::max(), so the
-            //! comparison `db_height < ::max()` is true for any real bookmark (including the
-            //! initialization-reported 0) and clamps db_height up to ::max(). That can never lower
-            //! `lowest_height` (the comparison below never assigns it), so POOL stays out of the
-            //! floor entirely until V15 is pinned — and crucially POOL's raw bookmark (0) cannot
-            //! drag the replay floor down to ~V11.
+            //! Pre-activation the comparison `db_height < GetBlockV15Height()` is true for any real
+            //! bookmark (including the initialization-reported 0) and clamps db_height up to the V15
+            //! height, or to std::numeric_limits<int>::max() where none is set. That is above the tip,
+            //! so it can never lower `lowest_height`: POOL stays out of the floor entirely until
+            //! activation — and crucially POOL's raw bookmark (0) cannot drag the replay floor down
+            //! to ~V11.
             //!
             //! Post-activation it raises a too-low bookmark up to the V15 height the same way
             //! SIDESTAKE raises it to V13, but PRESERVES the real near-tip bookmark once it has

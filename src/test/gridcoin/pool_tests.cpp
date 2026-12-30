@@ -15,6 +15,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include <vector>
@@ -1120,10 +1121,9 @@ BOOST_FIXTURE_TEST_CASE(register_on_nonbuiltin_reverts_cleanly_without_touching_
 BOOST_FIXTURE_TEST_CASE(pool_contract_rejected_while_v15_inert, PoolLifecycleFixture)
 {
     // The V15 activation gate itself. Every other consensus-path case in this
-    // file forces it open with -blockv15height=0, so nothing asserted that a
-    // POOL contract is REJECTED while V15 is inert -- which is the behaviour
-    // actually in force on mainnet and testnet today, both of which still carry
-    // the INT_MAX sentinel in chainparams.
+    // file forces it open with -blockv15height=0. This one asserts that a POOL
+    // contract is REJECTED below the V15 height. The tests run under mainnet's
+    // parameters, and the block here (height 100) is below mainnet's V15 height.
     //
     // Third bullet of the #2955 lifecycle-test deferral; the other two shipped
     // inside #2955 itself.
@@ -1154,7 +1154,7 @@ BOOST_FIXTURE_TEST_CASE(pool_contract_rejected_while_v15_inert, PoolLifecycleFix
         GRC::ContractAction::ADD, std::move(payload));
     const CTransaction tx = MakePoolTx(std::move(contract), 31);
 
-    // The fixture leaves -blockv15height at the chainparams sentinel.
+    // The fixture leaves the V15 height at mainnet's value, above this block.
     int dos_inert = 0;
     BOOST_CHECK(!GRC::BlockValidateContracts(&pindex, tx, dos_inert));
 
@@ -1636,8 +1636,10 @@ BOOST_AUTO_TEST_CASE(replay_floor_clamps_the_pool_bookmark_from_v15)
     // One PoolRegistry backs both POOL contract types.
     heights.Set(GRC::ContractType::POOL_REGISTER, 0);
 
-    grc_test::RequireV15Unscheduled();
-    BOOST_CHECK_EQUAL(GRC::RegistryBookmarks().GetLowestRegistryBlockHeight(), others);
+    {
+        grc_test::V15HeightGuard guard(std::numeric_limits<int>::max());
+        BOOST_CHECK_EQUAL(GRC::RegistryBookmarks().GetLowestRegistryBlockHeight(), others);
+    }
 
     {
         grc_test::V15HeightGuard guard(v15);
