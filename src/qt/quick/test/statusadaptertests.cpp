@@ -36,6 +36,7 @@
 #include <QChar>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QMetaObject>
 #include <QMetaProperty>
@@ -197,7 +198,9 @@ void QmlStatusAdapterTests::harnessBuildsModels()
         QVERIFY(harness.options.getMaskValues());
         const QString settings_file = QSettings().fileName();
         QVERIFY2(settings_file.startsWith(harness.isolation.settingsRoot()), qPrintable(settings_file));
-        const QString data_dir = GUIUtil::boostPathToQString(GetDataDir(false));
+        // Native separators, which QTemporaryDir does not use on Windows.
+        const auto data_dir_now = [] { return QDir::fromNativeSeparators(GUIUtil::boostPathToQString(GetDataDir(false))); };
+        const QString data_dir = data_dir_now();
         QVERIFY2(data_dir.startsWith(harness.isolation.dataDirRoot()), qPrintable(data_dir));
 
         // (4) One harness at a time: a second one throws, and leaves the live
@@ -205,7 +208,7 @@ void QmlStatusAdapterTests::harnessBuildsModels()
         QVERIFY_THROWS_EXCEPTION(std::logic_error, qml_test::ModelHarness{});
         QVERIFY2(QSettings().fileName().startsWith(harness.isolation.settingsRoot()),
                  qPrintable(QSettings().fileName()));
-        QVERIFY(GUIUtil::boostPathToQString(GetDataDir(false)).startsWith(harness.isolation.dataDirRoot()));
+        QVERIFY(data_dir_now().startsWith(harness.isolation.dataDirRoot()));
 
         fe.detachModels();
     }
