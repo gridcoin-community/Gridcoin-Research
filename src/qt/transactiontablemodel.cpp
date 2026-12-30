@@ -15,8 +15,10 @@
 #include <QIcon>
 #include <QDateTime>
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 // Amount column is right-aligned it contains numbers
@@ -376,13 +378,74 @@ QVariant TransactionTableModel::txStatusDecoration(const TransactionRecord *wtx)
     return QColor(0,0,0);
 }
 
-QString TransactionTableModel::formatTooltip(const TransactionRecord *rec) const
+QString TransactionTableModel::typeName(TransactionRecord::Type type)
 {
-    QString tooltip = formatTxStatus(rec) + QString("\n") + formatTxType(rec);
+    // The translated names stay GUI-side: the record itself crosses the
+    // multiprocess boundary and has no Qt in it. QObject::tr keeps the strings'
+    // original translation context so shipped locale files keep working.
+    switch (type) {
+    case TransactionRecord::Other:                 return QObject::tr("Other");
+    case TransactionRecord::Generated:             return QObject::tr("Mined");
+    case TransactionRecord::SendToAddress:         return QObject::tr("Sent to Address");
+    case TransactionRecord::SendToOther:           return QObject::tr("Sent to Other");
+    case TransactionRecord::RecvWithAddress:       return QObject::tr("Received with Address");
+    case TransactionRecord::RecvFromOther:         return QObject::tr("Received from Other");
+    case TransactionRecord::SendToSelf:            return QObject::tr("Self");
+    case TransactionRecord::BeaconAdvertisement:   return QObject::tr("Beacon Advertisements");
+    case TransactionRecord::Poll:                  return QObject::tr("Polls");
+    case TransactionRecord::Vote:                  return QObject::tr("Votes");
+    case TransactionRecord::Message:               return QObject::tr("Messages");
+    case TransactionRecord::MRC:                   return QObject::tr("MRCs");
+    }
+
+    // Unreachable: the switch covers every Type (and has no default so
+    // -Wswitch flags a new enumerator).
+    return QString{};
+}
+
+int TransactionTableModel::statusStep(const TransactionRecord *rec) const
+{
+    const TransactionStatus shown = GRC::DisplayTxStatus(rec->status, walletModel->getChainHeight());
+
+    int64_t step = 0;
+    if (shown.status == TransactionStatus::Confirming) {
+        step = std::clamp<int64_t>(shown.depth, 1, 5);
+    } else if (shown.status == TransactionStatus::Immature) {
+        const int64_t depth = shown.depth;
+        const int64_t total = depth + shown.matures_in;
+        step = total > 0 ? std::clamp<int64_t>(depth * 4 / total + 1, 1, 5) : 1;
+    }
+    return static_cast<int>(step);
+}
+
+QString TransactionTableModel::formatPlainStatus(const TransactionRecord *rec) const
+{
+    QString status = formatTxStatus(rec);
+    status.replace(QStringLiteral("<br>"), QStringLiteral("\n"));
+    while (status.endsWith(QLatin1Char('\n'))) {
+        status.chop(1);
+    }
+    return status;
+}
+
+QString TransactionTableModel::formatRowSummary(const TransactionRecord *rec, bool record_label) const
+{
+    return tr("%1, %2 %3, amount %4, %5")
+        .arg(formatTxDate(rec),
+             formatTxType(rec),
+             formatTxToAddress(rec, true, record_label),
+             formatTxAmount(rec),
+             rec->status.countsForBalance ? tr("confirmed") : tr("unconfirmed"));
+}
+
+QString TransactionTableModel::formatTooltip(const TransactionRecord *rec, bool record_label) const
+{
+    QString tooltip = (record_label ? formatPlainStatus(rec) : formatTxStatus(rec)) +
+                      QString("\n") + formatTxType(rec);
     if(rec->type==TransactionRecord::RecvFromOther || rec->type==TransactionRecord::SendToOther ||
        rec->type==TransactionRecord::SendToAddress || rec->type==TransactionRecord::RecvWithAddress)
     {
-        tooltip += QString(" ") + formatTxToAddress(rec, true);
+        tooltip += QString(" ") + formatTxToAddress(rec, true, record_label);
     }
 
     QString explanation = formatTxTypeExplanation(rec);
@@ -514,12 +577,7 @@ QVariant TransactionTableModel::formatRole(const TransactionRecord *rec, int col
         // (transaction history) get contextual per-cell navigation.
         switch (column) {
         case Status:
-            return tr("%1, %2 %3, amount %4, %5")
-                .arg(formatTxDate(rec),
-                     formatTxType(rec),
-                     formatTxToAddress(rec, true),
-                     formatTxAmount(rec),
-                     rec->status.countsForBalance ? tr("confirmed") : tr("unconfirmed"));
+            return formatRowSummary(rec);
         case Date:
             return tr("Date: %1").arg(formatTxDate(rec));
         case Type:
@@ -570,6 +628,16 @@ QVariant TransactionTableModel::formatRole(const TransactionRecord *rec, int col
         return static_cast<int>(rec->status.generated_type);
     case RecordAddressTextRole:
         return formatTxToAddress(rec, false, true);
+    case LiveStatusRole:
+        return static_cast<int>(GRC::DisplayTxStatus(rec->status, walletModel->getChainHeight()).status);
+    case StatusStepRole:
+        return statusStep(rec);
+    case StatusTextRole:
+        return formatPlainStatus(rec);
+    case RecordToolTipRole:
+        return formatTooltip(rec, true);
+    case RecordSummaryRole:
+        return formatRowSummary(rec, true);
     }
     return QVariant();
 }
