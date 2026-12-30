@@ -1,0 +1,1607 @@
+// Copyright (c) 2026 The Gridcoin developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or https://opensource.org/licenses/mit-license.php.
+
+#include "transactionhistorytests.h"
+
+#include "historyfakes.h"
+#include "modelharness.h"
+#include "qmltestutil.h"
+
+#include <amount.h>
+#include <interfaces/wallet_tx_channel.h>
+#include <interfaces/wallet_tx_filter.h>
+#include <interfaces/wallet_tx_record.h>
+#include <qt/bitcoinunits.h>
+#include <qt/guiutil.h>
+#include <qt/optionsmodel.h>
+#include <qt/quick/qmlcallrunner.h>
+#include <qt/quick/transactionhistory.h>
+#include <qt/test/modelfakes.h>
+#include <qt/transactiontablemodel.h>
+#include <qt/walletmodel.h>
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDate>
+#include <QDateTime>
+#include <QFile>
+#include <QList>
+#include <QMetaType>
+#include <QModelIndex>
+#include <QSignalSpy>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QVariant>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+
+using qml_test::HashOf;
+using qml_test::MakeRecord;
+
+//! The time of a test's oldest transaction.
+constexpr int64_t T0 = 1700000000;
+
+//! The sort columns by their index on the page.
+constexpr int BY_DATE = 1;
+constexpr int BY_AMOUNT = 4;
+
+//! A disconnect policy for a runner a test builds itself: it matches nothing,
+//! so it notifies nothing.
+QmlCallRunner::DisconnectPolicy TestPolicy()
+{
+    return QmlCallRunner::DisconnectPolicy{
+        [](const std::string&) { return false; },
+        [](const std::string&) {},
+        qml_test::RecordFailure};
+}
+
+//! Posts a no-op on the serial lane and pumps until it is delivered, so every
+//! serial call posted before it has been delivered too.
+bool SerialProbe(QmlCallRunner& runner)
+{
+    auto delivered = std::make_shared<bool>(false);
+    if (!runner.postSerial([] {}, [delivered] { *delivered = true; })) return false;
+    return qml_test::PumpUntil([delivered] { return *delivered; }, qml_test::WAIT_BOUND);
+}
+
+//! The adapter over the models and the store-backed source. A test fills the
+//! source and the node's settings, then calls attach().
+class Bench
+{
+public:
+    Bench() : harness(std::make_unique<qt_test::QmlFakeWallet>(), &source), runner(TestPolicy())
+    {
+        // No case may pass because the periodic drain came at the right time.
+        const auto timers = harness.wallet_model.findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+        for (QTimer* timer : timers) timer->stop();
+    }
+    ~Bench()
+    {
+        runner.drain();
+        history.detach();
+    }
+    Bench(const Bench&) = delete;
+    Bench& operator=(const Bench&) = delete;
+
+    void attach()
+    {
+        (void)source.drainEvents(source.pending());
+        history.attach(harness.wallet_model, &harness.options, runner);
+        source.clearCalls();
+    }
+
+    //! Stores `count` transactions, the transaction i at T0 + i with an amount
+    //! of (7 i mod count) + 1 coins: every amount from 1 to `count` once, if 7
+    //! does not divide `count`. By date, newest first, i is at row
+    //! count - 1 - i; by amount, highest first, at row
+    //! count - 1 - (7 i mod count).
+    bool fill(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            if (!source.insert({MakeRecord(i, T0 + i, (i * 7 % count + 1) * COIN)})) return false;
+        }
+        return true;
+    }
+
+    //! Applies every queued wallet event.
+    void drain()
+    {
+        for (int i = 0; i < 64 && source.pending() > 0; ++i) harness.wallet_model.drainEventQueue();
+    }
+    //! Pumps until no view change and no lookup is on its way.
+    bool settle()
+    {
+        return qml_test::PumpUntil([this] { return !history.busy(); }, qml_test::WAIT_BOUND);
+    }
+
+    QVariant value(int row, int role) const { return history.data(history.index(row, 0), role); }
+    QString address(int row) const { return value(row, TransactionHistory::AddressTextRole).toString(); }
+    bool loaded(int row) const { return value(row, TransactionHistory::LoadedRole).toBool(); }
+    //! The address of the current row, "" for none.
+    QString current() const { return history.currentRow() < 0 ? QString() : address(history.currentRow()); }
+    //! The addresses the store's view holds, in its order.
+    QStringList ids()
+    {
+        QStringList out;
+        for (const TransactionRecord& record : source.getAllRows(GRC::VIEW_DETAILED).records) {
+            out << QString::fromStdString(record.address);
+        }
+        return out;
+    }
+    //! The addresses the list shows, in its order.
+    QStringList shown() const
+    {
+        QStringList out;
+        for (int row = 0; row < history.rowCount(); ++row) out << address(row);
+        return out;
+    }
+
+    qml_test::StoreTxSource source;
+    qml_test::ModelHarness harness;
+    QmlCallRunner runner;
+    TransactionHistory history{1};
+};
+
+//! The transaction `n`, stored as `count` parts of one transaction at `time`,
+//! which the store takes in one step. Part i has the address "part<i>" and an
+//! amount of 10 (i + 1).
+std::vector<TransactionRecord> Parts(int n, int count, int64_t time)
+{
+    std::vector<TransactionRecord> parts;
+    parts.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        TransactionRecord record = MakeRecord(n, time, 10 * (int64_t{i} + 1));
+        record.address = (QStringLiteral("part") + QString::number(i)).toStdString();
+        record.idx = i;
+        parts.push_back(std::move(record));
+    }
+    return parts;
+}
+
+QString TxId(int n)
+{
+    return QString::fromStdString(HashOf(n).GetHex());
+}
+
+//! The dataChanged signals that start in column 0, the one QML reads.
+QList<QList<QVariant>> ColumnZero(const QSignalSpy& changed)
+{
+    QList<QList<QVariant>> out;
+    for (const QList<QVariant>& arguments : changed) {
+        if (arguments.at(0).toModelIndex().column() == 0) out << arguments;
+    }
+    return out;
+}
+
+} // namespace
+
+void QmlTransactionHistoryTests::historyRoles()
+{
+    Bench bench;
+    const std::vector<TransactionRecord::Type> types{
+        TransactionRecord::Other, TransactionRecord::Generated, TransactionRecord::SendToAddress,
+        TransactionRecord::SendToOther, TransactionRecord::RecvWithAddress, TransactionRecord::RecvFromOther,
+        TransactionRecord::SendToSelf, TransactionRecord::BeaconAdvertisement, TransactionRecord::Poll,
+        TransactionRecord::Vote, TransactionRecord::Message, TransactionRecord::MRC};
+    const int count = static_cast<int>(types.size());
+    // The newest first, so that row i is of types[i].
+    for (int i = 0; i < count; ++i) {
+        TransactionRecord record = MakeRecord(i, T0 - i, COIN);
+        record.type = types[i];
+        if (types[i] == TransactionRecord::Generated) record.status.generated_type = GRC::MinedType::POS;
+        record.label = "Label";
+        QVERIFY(bench.source.insert({record}));
+    }
+    bench.attach();
+    TransactionHistory& history = bench.history;
+    QCOMPARE(history.rowCount(), count);
+
+    QStringList names;
+    for (const QByteArray& name : history.roleNames()) names << QString::fromLatin1(name);
+    names.sort();
+    QCOMPARE(names, (QStringList{QStringLiteral("accessibleText"), QStringLiteral("addressText"),
+                                 QStringLiteral("amountText"), QStringLiteral("counted"), QStringLiteral("date"),
+                                 QStringLiteral("loaded"), QStringLiteral("negative"), QStringLiteral("statusIcon"),
+                                 QStringLiteral("statusText"), QStringLiteral("toolTipText"),
+                                 QStringLiteral("typeIcon"), QStringLiteral("typeText")}));
+
+    for (int row = 0; row < count; ++row) {
+        for (const int role : history.roleNames().keys()) {
+            QVERIFY2(bench.value(row, role).isValid(), history.roleNames().value(role).constData());
+        }
+        QVERIFY(bench.loaded(row));
+        const QString icon = bench.value(row, TransactionHistory::TypeIconRole).toString();
+        QVERIFY2(QFile::exists(QStringLiteral(":") + icon.mid(4)), qPrintable(icon));
+    }
+    const QStringList icons{QStringLiteral("green_red"), QStringLiteral("yellow"), QStringLiteral("red"),
+                            QStringLiteral("red"),       QStringLiteral("green"),  QStringLiteral("green"),
+                            QStringLiteral("green_red"), QStringLiteral("beacon"), QStringLiteral("voting"),
+                            QStringLiteral("voting"),    QStringLiteral("message"), QStringLiteral("mrc")};
+    for (int row = 0; row < count; ++row) {
+        QCOMPARE(bench.value(row, TransactionHistory::TypeIconRole).toString(),
+                 QStringLiteral("qrc:/icons/events/ic_event_%1.svg").arg(icons.at(row)));
+    }
+    QCOMPARE(bench.value(1, TransactionHistory::TypeTextRole).toString(), QStringLiteral("Mined - PoS"));
+    // No role looked up an address-book label.
+    QCOMPARE(bench.harness.wallet().m_address_label_calls.load(), 0);
+
+    // The labelled receive with address.
+    QCOMPARE(bench.address(4), QStringLiteral("Label "));
+    QCOMPARE(bench.value(4, TransactionHistory::TypeTextRole).toString(), QStringLiteral("Received with"));
+    QCOMPARE(bench.value(4, TransactionHistory::DateRole).toDateTime(), QDateTime::fromSecsSinceEpoch(T0 - 4));
+    QCOMPARE(bench.value(4, TransactionHistory::AmountTextRole).toString(),
+             BitcoinUnits::format(BitcoinUnits::BTC, COIN));
+    QVERIFY(bench.value(4, TransactionHistory::CountedRole).toBool());
+    QVERIFY(!bench.value(4, TransactionHistory::NegativeRole).toBool());
+    QCOMPARE(bench.value(4, TransactionHistory::ToolTipTextRole).toString(),
+             QStringLiteral("Confirmed (0 confirmations)\nReceived with Label addr4: Funds received."));
+    QVERIFY(bench.value(4, TransactionHistory::AccessibleTextRole).toString().endsWith(QStringLiteral(", confirmed")));
+
+    // Any other role gives nothing: Qt's own roles would ask the wallet.
+    QVERIFY(!bench.value(4, Qt::DisplayRole).isValid());
+    QVERIFY(!bench.value(4, Qt::ToolTipRole).isValid());
+
+    // A spend that does not count yet: negative, and in brackets.
+    TransactionRecord spend = MakeRecord(50, T0 + 1, -2 * COIN);
+    spend.status.status = TransactionStatus::Unconfirmed;
+    spend.status.countsForBalance = false;
+    QVERIFY(bench.source.insert({spend}));
+    bench.drain();
+    QCOMPARE(bench.value(0, TransactionHistory::AmountTextRole).toString(),
+             QStringLiteral("[") + BitcoinUnits::format(BitcoinUnits::BTC, -2 * COIN) + QStringLiteral("]"));
+    QVERIFY(!bench.value(0, TransactionHistory::CountedRole).toBool());
+    QVERIFY(bench.value(0, TransactionHistory::NegativeRole).toBool());
+    QVERIFY(bench.value(0, TransactionHistory::AccessibleTextRole).toString().endsWith(QStringLiteral(", unconfirmed")));
+
+    // An amount of zero is not negative.
+    QVERIFY(bench.source.insert({MakeRecord(51, T0 + 2, 0)}));
+    bench.drain();
+    QCOMPARE(bench.address(0), QStringLiteral("addr51"));
+    QVERIFY(!bench.value(0, TransactionHistory::NegativeRole).toBool());
+}
+
+void QmlTransactionHistoryTests::placeholderRows()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), 1000);
+    QVERIFY(bench.loaded(0));
+    QVERIFY(!bench.loaded(900));
+
+    struct Expected {
+        int role;
+        QMetaType::Type type;
+    };
+    const std::vector<Expected> expected{
+        {TransactionHistory::LoadedRole, QMetaType::Bool},
+        {TransactionHistory::StatusIconRole, QMetaType::QString},
+        {TransactionHistory::StatusTextRole, QMetaType::QString},
+        {TransactionHistory::DateRole, QMetaType::QDateTime},
+        {TransactionHistory::TypeTextRole, QMetaType::QString},
+        {TransactionHistory::TypeIconRole, QMetaType::QString},
+        {TransactionHistory::AddressTextRole, QMetaType::QString},
+        {TransactionHistory::AmountTextRole, QMetaType::QString},
+        {TransactionHistory::NegativeRole, QMetaType::Bool},
+        {TransactionHistory::CountedRole, QMetaType::Bool},
+        {TransactionHistory::ToolTipTextRole, QMetaType::QString},
+        {TransactionHistory::AccessibleTextRole, QMetaType::QString},
+    };
+    QCOMPARE(static_cast<int>(expected.size()), static_cast<int>(bench.history.roleNames().size()));
+    for (const Expected& entry : expected) {
+        const QByteArray name = bench.history.roleNames().value(entry.role);
+        const QVariant empty = bench.value(900, entry.role);
+        QVERIFY2(empty.typeId() == static_cast<int>(entry.type), name.constData());
+        if (entry.type == QMetaType::QString) QVERIFY2(empty.toString().isEmpty(), name.constData());
+        if (entry.type == QMetaType::Bool) QVERIFY2(!empty.toBool(), name.constData());
+        if (entry.type == QMetaType::QDateTime) QVERIFY2(!empty.toDateTime().isValid(), name.constData());
+        // A loaded row's value has the same type.
+        QVERIFY2(bench.value(0, entry.role).typeId() == static_cast<int>(entry.type), name.constData());
+    }
+}
+
+void QmlTransactionHistoryTests::filterRoundTrip()
+{
+    Bench bench;
+    const int64_t today = GUIUtil::StartOfDay(QDate::currentDate()).toSecsSinceEpoch();
+    TransactionRecord first = MakeRecord(1, today + 2, 5 * COIN);
+    first.address = "alphaX";
+    TransactionRecord second = MakeRecord(2, T0 + 2, -3 * COIN);
+    second.type = TransactionRecord::SendToAddress;
+    second.address = "beta";
+    second.label = "Xylo";
+    TransactionRecord third = MakeRecord(3, T0 + 1, 1 * COIN);
+    third.address = "gamma";
+    TransactionRecord fourth = MakeRecord(4, today + 1, 0);
+    fourth.type = TransactionRecord::Poll;
+    fourth.address = "delta";
+    for (const TransactionRecord& record : {first, second, third, fourth}) QVERIFY(bench.source.insert({record}));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+
+    const QString alpha = QStringLiteral("alphaX");
+    const QString beta = QStringLiteral("beta");
+    const QString gamma = QStringLiteral("gamma");
+    const QString delta = QStringLiteral("delta");
+    const QStringList everything{alpha, delta, beta, gamma};
+    QCOMPARE(bench.ids(), everything);
+
+    // The type choice of the receives with address.
+    int receives = 0;
+    for (int i = 1; i < history.typeChoices().size(); ++i) {
+        if (TransactionHistory::typeMask(i) == GRC::TypeBit(TransactionRecord::RecvWithAddress)) receives = i;
+    }
+    QVERIFY(receives > 0);
+
+    // The search matches the first one's address and the second one's label.
+    history.setSearchText(QStringLiteral("x"));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), (QStringList{alpha, beta}));
+    QCOMPARE(history.rowCount(), 2);
+    history.setSearchText(QString());
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), everything);
+
+    // The minimum amount takes no notice of the sign.
+    history.setMinAmountText(QStringLiteral("2"));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), (QStringList{alpha, beta}));
+    history.setMinAmountText(QString());
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), everything);
+
+    history.setTypeIndex(receives);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), (QStringList{alpha, gamma}));
+    history.setTypeIndex(0);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), everything);
+
+    // Today.
+    history.setDateIndex(1);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), (QStringList{alpha, delta}));
+    history.setDateIndex(0);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), everything);
+
+    history.setSearchText(QStringLiteral("x"));
+    history.setMinAmountText(QStringLiteral("2"));
+    history.setTypeIndex(receives);
+    history.setDateIndex(1);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.ids(), QStringList{alpha});
+    QCOMPARE(bench.shown(), QStringList{alpha});
+
+    // An index out of range changes nothing.
+    bench.source.clearCalls();
+    history.setDateIndex(6);
+    history.setDateIndex(-1);
+    history.setTypeIndex(static_cast<int>(history.typeChoices().size()));
+    history.setTypeIndex(-1);
+    history.setSort(5, true);
+    history.setSort(-1, true);
+    QVERIFY(!history.busy());
+    QCOMPARE(history.dateIndex(), 1);
+    QCOMPARE(history.typeIndex(), receives);
+    QCOMPARE(history.sortIndex(), BY_DATE);
+    QVERIFY(bench.source.filterCalls().empty());
+    QVERIFY(bench.source.sortCalls().empty());
+}
+
+void QmlTransactionHistoryTests::datePresets()
+{
+    Bench bench;
+    QCOMPARE(bench.history.dateChoices(),
+             (QStringList{QStringLiteral("All Time"), QStringLiteral("Today"), QStringLiteral("This week"),
+                          QStringLiteral("This month"), QStringLiteral("Last month"), QStringLiteral("This year")}));
+
+    struct Case {
+        const char* name;
+        QDate today;
+        QDate week;
+        QDate month;
+        QDate last_month;
+        QDate year;
+    };
+    const std::vector<Case> cases{
+        {"a Monday", QDate(2026, 12, 21), QDate(2026, 12, 21), QDate(2026, 12, 1), QDate(2026, 11, 1), QDate(2026, 1, 1)},
+        {"a Sunday", QDate(2026, 12, 27), QDate(2026, 12, 21), QDate(2026, 12, 1), QDate(2026, 11, 1), QDate(2026, 1, 1)},
+        {"1 January", QDate(2027, 1, 1), QDate(2026, 12, 28), QDate(2027, 1, 1), QDate(2026, 12, 1), QDate(2027, 1, 1)},
+        {"31 March", QDate(2026, 3, 31), QDate(2026, 3, 30), QDate(2026, 3, 1), QDate(2026, 2, 1), QDate(2026, 1, 1)},
+    };
+    const auto start = [](const QDate& date) { return int64_t{GUIUtil::StartOfDay(date).toSecsSinceEpoch()}; };
+    constexpr int64_t OPEN_END = 0xFFFFFFFF;
+    for (const Case& c : cases) {
+        const std::vector<std::pair<int64_t, int64_t>> expected{
+            {0, OPEN_END},
+            {start(c.today), OPEN_END},
+            {start(c.week), OPEN_END},
+            {start(c.month), OPEN_END},
+            {start(c.last_month), start(c.month)},
+            {start(c.year), OPEN_END},
+        };
+        for (int i = 0; i < static_cast<int>(expected.size()); ++i) {
+            const std::pair<int64_t, int64_t> bounds = TransactionHistory::dateBounds(i, c.today);
+            QVERIFY2(bounds == expected[i],
+                     qPrintable(QStringLiteral("%1, choice %2: %3 to %4")
+                                    .arg(QString::fromLatin1(c.name)).arg(i).arg(bounds.first).arg(bounds.second)));
+        }
+    }
+}
+
+void QmlTransactionHistoryTests::minAmountParses()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    // The minimum amount of the last filter the source was given; -1 for none.
+    const auto last = [&bench] {
+        const auto calls = bench.source.filterCalls();
+        return calls.empty() ? int64_t{-1} : calls.back().spec.min_amount;
+    };
+
+    bench.history.setMinAmountText(QStringLiteral("1.5"));
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{150000000});
+    bench.history.setMinAmountText(QStringLiteral("abc"));
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{0});
+
+    // A change of the unit does not read a text again; the next edit is in the
+    // new unit.
+    bench.history.setMinAmountText(QStringLiteral("2"));
+    QVERIFY(bench.settle());
+    bench.source.clearCalls();
+    bench.harness.options.setData(bench.harness.options.index(OptionsModel::DisplayUnit),
+                                  static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    QVERIFY(!bench.history.busy());
+    QVERIFY(bench.source.filterCalls().empty());
+    bench.history.setMinAmountText(QStringLiteral("1.5"));
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{150000});
+    // Decimals finer than this unit's smallest step do not turn the filter off:
+    // the next step up is the minimum.
+    bench.history.setMinAmountText(QStringLiteral("1.234561"));
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{123457});
+    bench.history.setMinAmountText(QStringLiteral("1.23456000"));
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{123456});
+    bench.history.setMinAmountText(QString());
+    QVERIFY(bench.settle());
+    QCOMPARE(last(), int64_t{0});
+}
+
+void QmlTransactionHistoryTests::typeListMatchesWidgets()
+{
+    Bench bench;
+    const QStringList names{
+        QStringLiteral("All Types"), QStringLiteral("Other"), QStringLiteral("Mined"),
+        QStringLiteral("Sent to Address"), QStringLiteral("Received with Address"),
+        QStringLiteral("Received from Other"), QStringLiteral("Self"), QStringLiteral("Beacon Advertisements"),
+        QStringLiteral("Polls"), QStringLiteral("Votes"), QStringLiteral("Messages"), QStringLiteral("MRCs")};
+    QCOMPARE(static_cast<int>(bench.history.typeChoices().size()),
+             1 + static_cast<int>(std::size(TransactionRecord::TYPES)));
+    QCOMPARE(bench.history.typeChoices(), names);
+
+    QCOMPARE(TransactionHistory::typeMask(0), GRC::ALL_TYPES);
+    int index = 1;
+    for (const auto& type : TransactionRecord::TYPES) {
+        QCOMPARE(TransactionHistory::typeMask(index), GRC::TypeBit(type));
+        ++index;
+    }
+
+    // Each choice, the last one too, reaches the store.
+    QVERIFY(bench.fill(1));
+    bench.attach();
+    for (int i = 1; i < names.size(); ++i) {
+        bench.history.setTypeIndex(i);
+        QCOMPARE(bench.history.typeIndex(), i);
+        QVERIFY(bench.settle());
+        const auto calls = bench.source.filterCalls();
+        QCOMPARE(static_cast<int>(calls.size()), i);
+        QCOMPARE(calls.back().spec.type_mask, TransactionHistory::typeMask(i));
+    }
+}
+
+void QmlTransactionHistoryTests::viewChangesOffGuiThreadAndCoalesce()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    const std::thread::id gui_thread = std::this_thread::get_id();
+
+    qt_test::FakeLatch latch;
+    qml_test::ScopeExit unlatch([&latch] { latch.open = true; });
+    std::atomic<int> entered{0};
+    bench.source.before_setViewFilter = [&] {
+        // A call on the GUI thread is a failure below, not a wait.
+        if (++entered == 1 && std::this_thread::get_id() != gui_thread) latch.wait();
+    };
+
+    bench.history.setSearchText(QStringLiteral("a"));
+    QVERIFY(qml_test::PumpUntil([&] { return entered == 1; }, qml_test::WAIT_BOUND));
+    for (const char* text : {"ad", "add", "addr", "addr1"}) bench.history.setSearchText(QString::fromLatin1(text));
+    QVERIFY(bench.history.busy());
+    latch.open = true;
+    QVERIFY(bench.settle());
+
+    const auto calls = bench.source.filterCalls();
+    QCOMPARE(static_cast<int>(calls.size()), 2);
+    QCOMPARE(calls.at(0).spec.address_substr, std::string("a"));
+    QCOMPARE(calls.at(1).spec.address_substr, std::string("addr1"));
+    for (const auto& call : calls) QVERIFY(call.thread != gui_thread);
+    QVERIFY(bench.source.sortCalls().empty());
+    QCOMPARE(bench.shown(), QStringList{QStringLiteral("addr1")});
+}
+
+void QmlTransactionHistoryTests::sortKeepsCurrentRow()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+    // 6 has the amount 3, the third lowest of ten.
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), 7);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    QCOMPARE(show.count(), 1);
+    QCOMPARE(show.at(0).at(0).toInt(), 7);
+    QCOMPARE(bench.shown(), bench.ids());
+
+    const auto sorts = bench.source.sortCalls();
+    QCOMPARE(static_cast<int>(sorts.size()), 1);
+    QCOMPARE(sorts.at(0).column, static_cast<int>(GRC::TXCOL_AMOUNT));
+    QCOMPARE(sorts.at(0).order, static_cast<int>(GRC::TXSORT_DESC));
+    QVERIFY(bench.source.filterCalls().empty());
+}
+
+void QmlTransactionHistoryTests::insertDuringLookup()
+{
+    for (const bool before : {false, true}) {
+        Bench bench;
+        QVERIFY(bench.fill(10));
+        bench.attach();
+        bench.history.setCurrentRow(3);
+        QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+        // One transaction above every other by amount, once: after the store
+        // has given the row, so that the answer is old when it arrives, or
+        // before, so that the answer is newer than the rows.
+        std::atomic<int> calls{0};
+        const auto insert_once = [&] {
+            if (++calls == 1) bench.source.insert({MakeRecord(100, T0 + 100, 1000 * COIN)});
+        };
+        if (before) {
+            bench.source.before_rowForKey = insert_once;
+        } else {
+            bench.source.after_rowForKey = insert_once;
+        }
+
+        bench.history.setSort(BY_AMOUNT, false);
+        QVERIFY(bench.settle());
+        QCOMPARE(bench.current(), QStringLiteral("addr6"));
+        QCOMPARE(bench.history.currentRow(), 8);
+        QCOMPARE(show.count(), 1);
+        QCOMPARE(show.at(0).at(0).toInt(), 8);
+        QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), before ? 1 : 2);
+    }
+}
+
+void QmlTransactionHistoryTests::lookupGivesUp()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.setCurrentRow(3);
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+    // Every answer is old when it arrives; ten times at most.
+    std::atomic<int> inserted{0};
+    bench.source.after_rowForKey = [&] {
+        if (inserted >= 10) return;
+        const int n = 100 + ++inserted;
+        bench.source.insert({MakeRecord(n, T0 + n, (1000 + n) * COIN)});
+    };
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 3);
+    QCOMPARE(show.count(), 0);
+    QCOMPARE(bench.history.currentRow(), -1);
+    QVERIFY(!bench.history.busy());
+}
+
+void QmlTransactionHistoryTests::lookupFindsNothing()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+    std::atomic<int> calls{0};
+    bench.source.before_rowForKey = [&] {
+        if (++calls == 1) bench.source.remove(HashOf(6));
+    };
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), -1);
+    QCOMPARE(show.count(), 0);
+    QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 1);
+}
+
+void QmlTransactionHistoryTests::twoQuickSorts()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+
+    // The first sort of each run is held once the store has made it.
+    qt_test::FakeLatch first_latch;
+    qt_test::FakeLatch second_latch;
+    qml_test::ScopeExit unlatch([&] {
+        first_latch.open = true;
+        second_latch.open = true;
+    });
+    std::atomic<int> sorts{0};
+    bench.source.after_setViewSort = [&] {
+        const int n = ++sorts;
+        if (n == 1) first_latch.wait();
+        if (n == 3) second_latch.wait();
+    };
+
+    // The second sort is asked for before the first one's rows arrive.
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(qml_test::PumpUntil([&] { return sorts == 1; }, qml_test::WAIT_BOUND));
+    bench.history.setSort(BY_DATE, true);
+    bench.drain();
+    QCOMPARE(bench.history.currentRow(), -1);
+    first_latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), 6);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+
+    // The second sort is asked for after them, when no row is current. The
+    // first visible row is then another transaction.
+    bench.history.reportVisibleRows(0, 5);
+    bench.history.setCurrentRow(2);
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    bench.history.setSort(BY_AMOUNT, true);
+    QVERIFY(qml_test::PumpUntil([&] { return sorts == 3; }, qml_test::WAIT_BOUND));
+    bench.drain();
+    QCOMPARE(bench.history.currentRow(), -1);
+    QCOMPARE(bench.address(0), QStringLiteral("addr0"));
+    bench.history.setSort(BY_AMOUNT, false);
+    second_latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    // 2 has the amount 5.
+    QCOMPARE(bench.history.currentRow(), 5);
+}
+
+void QmlTransactionHistoryTests::sortWithoutSelection()
+{
+    Bench bench;
+    QVERIFY(bench.fill(100));
+    bench.attach();
+    bench.history.reportVisibleRows(40, 60);
+    QCOMPARE(bench.address(40), QStringLiteral("addr59"));
+    QCOMPARE(bench.history.currentRow(), -1);
+
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr59"));
+    // 59 has the amount 14.
+    QCOMPARE(bench.history.currentRow(), 86);
+}
+
+void QmlTransactionHistoryTests::filterGoesToTop()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.reportVisibleRows(0, 5);
+    bench.history.setCurrentRow(3);
+
+    // Every address matches.
+    bench.history.setSearchText(QStringLiteral("addr"));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.rowCount(), 10);
+    QCOMPARE(bench.history.currentRow(), -1);
+    QVERIFY(bench.source.keyCalls().empty());
+}
+
+void QmlTransactionHistoryTests::focusTransaction()
+{
+    Bench bench;
+    // The parts' amounts are 10, 20, ... 59990; 5,000 of them are above 9995.
+    QVERIFY(bench.source.insert(Parts(1, 5999, T0)));
+    TransactionRecord target = MakeRecord(2, T0 + 1, 9995);
+    target.address = "target";
+    QVERIFY(bench.source.insert({target}));
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), 6000);
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+    bench.history.setSort(BY_AMOUNT, false);
+    bench.history.focusTransaction(TxId(2));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), 5000);
+    QVERIFY(bench.loaded(5000));
+    QCOMPARE(bench.current(), QStringLiteral("target"));
+    QCOMPARE(show.count(), 1);
+    // The delayed read a sort arms must not put the top rows in its place.
+    qml_test::PumpFor(300ms);
+    QCOMPARE(bench.history.currentRow(), 5000);
+    QVERIFY(bench.loaded(5000));
+
+    // A transaction the filter hides changes nothing.
+    bench.history.setSearchText(QStringLiteral("part"));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.rowCount(), 5999);
+    bench.history.setCurrentRow(2);
+    show.clear();
+    bench.source.clearCalls();
+    bench.history.focusTransaction(TxId(2));
+    QVERIFY(bench.settle());
+    QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 1);
+    QCOMPARE(bench.history.currentRow(), 2);
+    QCOMPARE(show.count(), 0);
+
+    // Not a transaction id: nothing is asked.
+    bench.source.clearCalls();
+    QString not_hex = TxId(2);
+    not_hex[10] = QLatin1Char('g');
+    for (const QString& text : {QString(), QStringLiteral("12ab"), TxId(2).mid(1), not_hex}) {
+        bench.history.focusTransaction(text);
+        QVERIFY2(!bench.history.busy(), qPrintable(text));
+    }
+    QVERIFY(SerialProbe(bench.runner));
+    QVERIFY(bench.source.keyCalls().empty());
+}
+
+void QmlTransactionHistoryTests::viewportNeverReadsAll()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 10000, T0)));
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), 10000);
+
+    for (int i = 0; i < 40; ++i) {
+        const int first = i * 255;
+        bench.history.reportVisibleRows(first, first + 24);
+        QVERIFY2(qml_test::PumpUntil([&] { return bench.loaded(first) && bench.loaded(first + 24); }, qml_test::WAIT_BOUND),
+                 qPrintable(QStringLiteral("row %1 was not read").arg(first)));
+    }
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
+    const auto calls = bench.source.rowsCalls();
+    QVERIFY(!calls.empty());
+    for (const auto& call : calls) {
+        QVERIFY2(call.count >= 1 && call.count <= 4096, qPrintable(QString::number(call.count)));
+    }
+}
+
+void QmlTransactionHistoryTests::statusIconsAndText()
+{
+    Bench bench;
+    // Conflicted and not accepted transactions are listed only with it.
+    bench.harness.node.setSetting("showorphans", "1");
+
+    struct Case {
+        TransactionStatus::Status status;
+        int64_t depth;
+        int matures_in;
+        QString icon;
+    };
+    const QString alert = QStringLiteral("generic/ic_alert.svg");
+    const auto level = [](int n) { return QStringLiteral("transactionlevels/ic_tran_lv%1.svg").arg(n); };
+    const std::vector<Case> cases{
+        {TransactionStatus::OpenUntilDate, 0, 0, level(1)},
+        {TransactionStatus::OpenUntilBlock, 0, 0, level(1)},
+        {TransactionStatus::Offline, 0, 0, level(1)},
+        {TransactionStatus::Unconfirmed, 0, 0, level(1)},
+        {TransactionStatus::MaturesWarning, 0, 0, level(1)},
+        {TransactionStatus::Confirmed, 10, 0, level(6)},
+        {TransactionStatus::Conflicted, 0, 0, alert},
+        {TransactionStatus::NotAccepted, 0, 0, alert},
+        {TransactionStatus::Confirming, 1, 0, level(2)},
+        {TransactionStatus::Confirming, 2, 0, level(3)},
+        {TransactionStatus::Confirming, 3, 0, level(4)},
+        {TransactionStatus::Confirming, 4, 0, level(5)},
+        {TransactionStatus::Confirming, 5, 0, level(5)},
+        {TransactionStatus::Confirming, 6, 0, level(5)},
+        {TransactionStatus::Confirming, 7, 0, level(5)},
+        {TransactionStatus::Confirming, 8, 0, level(5)},
+        {TransactionStatus::Confirming, 9, 0, level(5)},
+        {TransactionStatus::Immature, 10, 100, level(2)},
+        {TransactionStatus::Immature, 55, 55, level(4)},
+        {TransactionStatus::Immature, 109, 1, level(5)},
+        // Nothing is known about its maturity.
+        {TransactionStatus::Immature, 0, 0, level(2)},
+    };
+    const int count = static_cast<int>(cases.size());
+    // The newest first, so that row i is cases[i].
+    for (int i = 0; i < count; ++i) {
+        TransactionRecord record = MakeRecord(i, T0 - i, COIN);
+        record.status.status = cases[i].status;
+        record.status.depth = cases[i].depth;
+        record.status.matures_in = cases[i].matures_in;
+        QVERIFY(bench.source.insert({record}));
+    }
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), count);
+    for (int row = 0; row < count; ++row) {
+        const QString icon = bench.value(row, TransactionHistory::StatusIconRole).toString();
+        const QString text = bench.value(row, TransactionHistory::StatusTextRole).toString();
+        QCOMPARE(icon, QStringLiteral("qrc:/icons/") + cases[row].icon);
+        QVERIFY2(QFile::exists(QStringLiteral(":") + icon.mid(4)), qPrintable(icon));
+        QVERIFY2(!text.isEmpty() && !text.contains(QStringLiteral("<br>")) && !text.endsWith(QLatin1Char('\n')),
+                 qPrintable(text));
+    }
+    QCOMPARE(bench.value(10, TransactionHistory::StatusTextRole).toString(),
+             QStringLiteral("Confirming (3 of 10 recommended confirmations)"));
+    QCOMPARE(bench.value(4, TransactionHistory::StatusTextRole).toString(),
+             QStringLiteral("This block was not received by any other nodes\n and will probably not be accepted!"));
+
+    // A new tip alone moves a confirming transaction's icon, and the store's
+    // change of its status then makes it confirmed.
+    TransactionRecord record = MakeRecord(200, T0 + 1, COIN);
+    record.status.status = TransactionStatus::Confirming;
+    record.status.depth = 1;
+    record.status.cur_num_blocks = 100;
+    QVERIFY(bench.source.insert({record}));
+    bench.drain();
+    QCOMPARE(bench.value(0, TransactionHistory::StatusIconRole).toString(), QStringLiteral("qrc:/icons/") + level(2));
+    QVERIFY(bench.source.pushTip(102));
+    bench.drain();
+    QCOMPARE(bench.value(0, TransactionHistory::StatusIconRole).toString(), QStringLiteral("qrc:/icons/") + level(4));
+    record.status.status = TransactionStatus::Confirmed;
+    record.status.depth = 10;
+    record.status.cur_num_blocks = 109;
+    QVERIFY(bench.source.update({record}));
+    QVERIFY(bench.source.pushTip(109));
+    bench.drain();
+    QCOMPARE(bench.value(0, TransactionHistory::StatusIconRole).toString(), QStringLiteral("qrc:/icons/") + level(6));
+}
+
+void QmlTransactionHistoryTests::widgetsTextsUnchanged()
+{
+    Bench bench;
+    TransactionRecord record = MakeRecord(1, T0, COIN);
+    record.label = "Snapshot";
+    record.status.status = TransactionStatus::Confirming;
+    record.status.depth = 3;
+    const TransactionTableModel& format = *bench.harness.wallet_model.getTransactionTableModel();
+    std::atomic<int>& calls = bench.harness.wallet().m_address_label_calls;
+    // The text of one role, "<calls> <text>", with the number of address-book
+    // calls it made.
+    const auto read = [&](int column, int role) {
+        const int before = calls;
+        const QString text = format.formatRole(&record, column, role).toString();
+        return QStringLiteral("%1 %2").arg(calls - before).arg(text);
+    };
+    const QString date = GUIUtil::dateTimeStr(qint64{T0});
+    const QString amount = BitcoinUnits::format(BitcoinUnits::BTC, COIN);
+
+    // The Widgets texts ask the address book, which has no label here.
+    QCOMPARE(read(TransactionTableModel::ToAddress, Qt::DisplayRole), QStringLiteral("1 addr1"));
+    QCOMPARE(read(TransactionTableModel::Status, Qt::ToolTipRole),
+             QStringLiteral("1 Confirming (3 of 10 recommended confirmations)<br>\nReceived with addr1: "
+                            "Funds received."));
+    QCOMPARE(read(TransactionTableModel::Status, Qt::AccessibleTextRole),
+             QStringLiteral("1 %1, Received with addr1, amount %2, confirmed").arg(date, amount));
+    QCOMPARE(read(TransactionTableModel::ToAddress, Qt::AccessibleTextRole), QStringLiteral("1 Address: addr1"));
+
+    // Their twins take the record's label and ask nothing.
+    QCOMPARE(read(TransactionTableModel::Status, TransactionTableModel::RecordToolTipRole),
+             QStringLiteral("0 Confirming (3 of 10 recommended confirmations)\nReceived with Snapshot addr1: "
+                            "Funds received."));
+    QCOMPARE(read(TransactionTableModel::Status, TransactionTableModel::RecordSummaryRole),
+             QStringLiteral("0 %1, Received with Snapshot addr1, amount %2, confirmed").arg(date, amount));
+}
+
+void QmlTransactionHistoryTests::tipMovesConfirmations()
+{
+    Bench bench;
+    TransactionRecord record = MakeRecord(1, T0, COIN);
+    record.status.status = TransactionStatus::Confirming;
+    record.status.depth = 3;
+    record.status.cur_num_blocks = 100;
+    QVERIFY(bench.source.insert({record}));
+    bench.attach();
+    QCOMPARE(bench.value(0, TransactionHistory::StatusTextRole).toString(),
+             QStringLiteral("Confirming (3 of 10 recommended confirmations)"));
+    bench.drain();
+
+    QSignalSpy changed(&bench.history, &QAbstractItemModel::dataChanged);
+    QSignalSpy inserted(&bench.history, &QAbstractItemModel::rowsInserted);
+    QSignalSpy removed(&bench.history, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy reset(&bench.history, &QAbstractItemModel::modelReset);
+    QVERIFY(bench.source.pushTip(102));
+    bench.drain();
+    QCOMPARE(bench.value(0, TransactionHistory::StatusTextRole).toString(),
+             QStringLiteral("Confirming (5 of 10 recommended confirmations)"));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.at(0).at(0).toModelIndex(), bench.history.index(0, 0));
+    QCOMPARE(inserted.count() + removed.count() + reset.count(), 0);
+}
+
+void QmlTransactionHistoryTests::unitAndAddressOptionFollow()
+{
+    Bench bench;
+    TransactionRecord labelled = MakeRecord(1, T0 + 1, COIN);
+    labelled.label = "Alice";
+    QVERIFY(bench.source.insert({labelled}));
+    QVERIFY(bench.source.insert({MakeRecord(2, T0, COIN)}));
+    bench.attach();
+    OptionsModel& options = bench.harness.options;
+    const QModelIndex first = bench.history.index(0, 0);
+    const QModelIndex last = bench.history.index(1, 0);
+    QSignalSpy changed(&bench.history, &QAbstractItemModel::dataChanged);
+
+    options.setData(options.index(OptionsModel::DisplayUnit), static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    QList<QList<QVariant>> signals_seen = ColumnZero(changed);
+    QCOMPARE(static_cast<int>(signals_seen.size()), 1);
+    QCOMPARE(signals_seen.at(0).at(0).toModelIndex(), first);
+    QCOMPARE(signals_seen.at(0).at(1).toModelIndex(), last);
+    QCOMPARE(signals_seen.at(0).at(2).value<QList<int>>(),
+             (QList<int>{TransactionHistory::AmountTextRole, TransactionHistory::AccessibleTextRole}));
+    QCOMPARE(bench.value(0, TransactionHistory::AmountTextRole).toString(),
+             BitcoinUnits::format(BitcoinUnits::mBTC, COIN));
+
+    QCOMPARE(bench.address(0), QStringLiteral("Alice "));
+    changed.clear();
+    options.setData(options.index(OptionsModel::DisplayAddresses), true, Qt::EditRole);
+    signals_seen = ColumnZero(changed);
+    QCOMPARE(static_cast<int>(signals_seen.size()), 1);
+    QCOMPARE(signals_seen.at(0).at(0).toModelIndex(), first);
+    QCOMPARE(signals_seen.at(0).at(1).toModelIndex(), last);
+    QCOMPARE(signals_seen.at(0).at(2).value<QList<int>>(), QList<int>{TransactionHistory::AddressTextRole});
+    QCOMPARE(bench.address(0), QStringLiteral("Alice addr1"));
+
+    // Another option's row emits nothing.
+    changed.clear();
+    options.setData(options.index(OptionsModel::CoinControlFeatures), true, Qt::EditRole);
+    QCOMPARE(changed.count(), 0);
+}
+
+void QmlTransactionHistoryTests::showOrphans()
+{
+    for (const bool shown : {true, false}) {
+        Bench bench;
+        if (shown) bench.harness.node.setSetting("showorphans", "1");
+        QVERIFY(bench.fill(1));
+        TransactionRecord orphan = MakeRecord(5, T0 + 5, COIN);
+        orphan.type = TransactionRecord::Generated;
+        orphan.status.status = TransactionStatus::NotAccepted;
+        orphan.status.countsForBalance = false;
+        QVERIFY(bench.source.insert({orphan}));
+        bench.attach();
+        const int expected = shown ? 2 : 1;
+        QCOMPARE(bench.history.rowCount(), expected);
+
+        // Every address matches.
+        bench.history.setSearchText(QStringLiteral("addr"));
+        QVERIFY(bench.settle());
+        QCOMPARE(bench.history.rowCount(), expected);
+    }
+}
+
+void QmlTransactionHistoryTests::insertKeepsSelection()
+{
+    Bench bench;
+    QVERIFY(bench.fill(5));
+    bench.attach();
+    bench.history.setCurrentRow(2);
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    QSignalSpy moved(&bench.history, &TransactionHistory::currentRowChanged);
+
+    QVERIFY(bench.source.insert({MakeRecord(50, T0 + 50, COIN)}));
+    bench.drain();
+    QCOMPARE(bench.address(0), QStringLiteral("addr50"));
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    QCOMPARE(bench.history.currentRow(), 3);
+    QCOMPARE(moved.count(), 1);
+}
+
+void QmlTransactionHistoryTests::detachDropsDeliveries()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+
+    qt_test::FakeLatch filter_latch;
+    qt_test::FakeLatch lookup_latch;
+    qml_test::ScopeExit unlatch([&] {
+        filter_latch.open = true;
+        lookup_latch.open = true;
+    });
+    std::atomic<int> filters{0};
+    std::atomic<int> lookups{0};
+    bench.source.before_setViewFilter = [&] {
+        if (++filters == 1) filter_latch.wait();
+    };
+    bench.source.after_rowForKey = [&] {
+        if (++lookups == 1) lookup_latch.wait();
+    };
+
+    // A filter still on its way at the detach.
+    history.setCurrentRow(3);
+    history.setSearchText(QStringLiteral("addr1"));
+    QVERIFY(qml_test::PumpUntil([&] { return filters == 1; }, qml_test::WAIT_BOUND));
+    history.detach();
+    QCOMPARE(bench.source.m_unregistered_detailed.load(), 1);
+    QVERIFY(!history.busy());
+    QCOMPARE(history.rowCount(), 0);
+    QSignalSpy moved(&history, &TransactionHistory::currentRowChanged);
+    QSignalSpy sorted(&history, &TransactionHistory::sortChanged);
+    QSignalSpy show(&history, &TransactionHistory::showRow);
+    filter_latch.open = true;
+    QVERIFY(SerialProbe(bench.runner));
+    QCOMPARE(moved.count() + sorted.count() + show.count(), 0);
+
+    // Detached, every call is safe and asks for nothing.
+    bench.source.clearCalls();
+    history.setSort(BY_AMOUNT, false);
+    history.setSearchText(QStringLiteral("x"));
+    history.setMinAmountText(QStringLiteral("1"));
+    history.setDateIndex(1);
+    history.setTypeIndex(1);
+    history.focusTransaction(TxId(6));
+    history.reportVisibleRows(0, 5);
+    history.setCurrentRow(0);
+    QVERIFY(!history.busy());
+    QVERIFY(SerialProbe(bench.runner));
+    QVERIFY(bench.source.filterCalls().empty());
+    QVERIFY(bench.source.sortCalls().empty());
+    QVERIFY(bench.source.keyCalls().empty());
+
+    // A new attach starts from the defaults.
+    bench.attach();
+    QCOMPARE(history.searchText(), QString());
+    QCOMPARE(history.minAmountText(), QString());
+    QCOMPARE(history.dateIndex(), 0);
+    QCOMPARE(history.typeIndex(), 0);
+    QCOMPARE(history.sortIndex(), BY_DATE);
+    QVERIFY(!history.sortAscending());
+    QCOMPARE(history.currentRow(), -1);
+    QCOMPARE(history.rowCount(), 10);
+
+    // A lookup still on its way at the detach, whose answer is a row of the
+    // sort of that time. The next attach's own lookup is the only one heard.
+    history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    bench.source.clearCalls();
+    show.clear();
+    history.focusTransaction(TxId(6));
+    QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+    history.detach();
+    QCOMPARE(bench.source.m_unregistered_detailed.load(), 2);
+    history.attach(bench.harness.wallet_model, &bench.harness.options, bench.runner);
+    history.focusTransaction(TxId(6));
+    lookup_latch.open = true;
+    QVERIFY(bench.settle());
+    QVERIFY(SerialProbe(bench.runner));
+    QCOMPARE(static_cast<int>(bench.source.keyCalls().size()), 2);
+    QCOMPARE(show.count(), 1);
+    QCOMPARE(history.currentRow(), 3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+}
+
+void QmlTransactionHistoryTests::lateDeliveryAfterReattach()
+{
+    // A filter or a sort that the store made before the detach, whose delivery
+    // comes after the next attach, while a filter of that attach is on its way.
+    for (const bool sort : {false, true}) {
+        Bench bench;
+        QVERIFY(bench.fill(10));
+        bench.attach();
+        TransactionHistory& history = bench.history;
+        const std::thread::id gui_thread = std::this_thread::get_id();
+
+        qt_test::FakeLatch old_latch;
+        qt_test::FakeLatch new_latch;
+        std::atomic<int> changes{0};
+        // Also ends the held call before what it uses goes.
+        qml_test::ScopeExit unlatch([&] {
+            old_latch.open = true;
+            new_latch.open = true;
+            bench.runner.drain();
+        });
+        const auto hold = [&] {
+            // A call on the GUI thread is a failure below, not a wait.
+            if (std::this_thread::get_id() == gui_thread) return;
+            const int n = ++changes;
+            if (n == 1) old_latch.wait();
+            if (n == 2) new_latch.wait();
+        };
+        bench.source.after_setViewFilter = hold;
+        bench.source.after_setViewSort = hold;
+
+        if (sort) {
+            history.setSort(BY_AMOUNT, false);
+        } else {
+            history.setSearchText(QStringLiteral("addr1"));
+        }
+        QVERIFY(qml_test::PumpUntil([&] { return changes == 1; }, qml_test::WAIT_BOUND));
+        history.detach();
+        bench.attach();
+        QCOMPARE(history.rowCount(), 10);
+        history.setSearchText(QStringLiteral("addr2"));
+        QVERIFY(history.busy());
+
+        // The serial thread posts the old delivery before it starts the new
+        // call, so it is in the queue once the new call is held.
+        old_latch.open = true;
+        QVERIFY(qml_test::PumpUntil([&] { return changes == 2; }, qml_test::WAIT_BOUND));
+        QCoreApplication::sendPostedEvents(nullptr, 0);
+
+        // The new call is still on its way: edits wait for it and are sent once.
+        QVERIFY(history.busy());
+        history.setSearchText(QStringLiteral("addr3"));
+        history.setSearchText(QStringLiteral("addr4"));
+        new_latch.open = true;
+        QVERIFY(bench.settle());
+        const auto calls = bench.source.filterCalls();
+        QCOMPARE(static_cast<int>(calls.size()), 2);
+        QCOMPARE(calls.at(0).spec.address_substr, std::string("addr2"));
+        QCOMPARE(calls.at(1).spec.address_substr, std::string("addr4"));
+        QCOMPARE(bench.shown(), QStringList{QStringLiteral("addr4")});
+        QCOMPARE(history.sortIndex(), BY_DATE);
+    }
+}
+
+void QmlTransactionHistoryTests::closedRunnerRefusesPosts()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    bench.runner.close();
+
+    bench.history.setSearchText(QStringLiteral("addr1"));
+    QVERIFY(!bench.history.busy());
+    bench.history.setCurrentRow(1);
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(!bench.history.busy());
+    bench.history.focusTransaction(TxId(1));
+    QVERIFY(!bench.history.busy());
+    QCOMPARE(bench.history.rowCount(), 3);
+}
+
+void QmlTransactionHistoryTests::foreignResetStartsAtTop()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.reportVisibleRows(0, 5);
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.history.currentRow(), 3);
+
+    // The store rebuilds the view, as it does after a rescan: the same rows,
+    // and a reset the page did not ask for.
+    bench.source.registerView(GRC::VIEW_DETAILED, GRC::FilterSpec{}, GRC::TXCOL_DATE, GRC::TXSORT_DESC);
+    bench.drain();
+    QCOMPARE(bench.history.currentRow(), -1);
+    QVERIFY(bench.settle());
+    QVERIFY(SerialProbe(bench.runner));
+    QVERIFY(bench.source.keyCalls().empty());
+}
+
+void QmlTransactionHistoryTests::dateFilterEdges()
+{
+    Bench bench;
+    const QDate today = QDate::currentDate();
+    const QDate month(today.year(), today.month(), 1);
+    const int64_t from = GUIUtil::StartOfDay(month.addMonths(-1)).toSecsSinceEpoch();
+    const int64_t to = GUIUtil::StartOfDay(month).toSecsSinceEpoch();
+    // Just before last month, its first and its last second, and this month.
+    QVERIFY(bench.source.insert({MakeRecord(1, from - 1, COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(2, from, COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(3, to - 1, COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(4, to + 1, COIN)}));
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), 4);
+
+    // Last month has an end; the choice after it has none.
+    bench.history.setDateIndex(4);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), (QStringList{QStringLiteral("addr3"), QStringLiteral("addr2")}));
+    bench.history.setDateIndex(3);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), QStringList{QStringLiteral("addr4")});
+    bench.history.setDateIndex(0);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.rowCount(), 4);
+}
+
+void QmlTransactionHistoryTests::repeatedValueChangesNothing()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+    QSignalSpy searched(&history, &TransactionHistory::searchTextChanged);
+    QSignalSpy amount(&history, &TransactionHistory::minAmountTextChanged);
+    QSignalSpy type(&history, &TransactionHistory::typeIndexChanged);
+    QSignalSpy sorted(&history, &TransactionHistory::sortChanged);
+
+    // Every row passes. The second time, as when the page is made again and its
+    // fields report what they were given, nothing is sent and the current row
+    // stays.
+    int receives = 0;
+    for (int i = 1; i < history.typeChoices().size(); ++i) {
+        if (TransactionHistory::typeMask(i) == GRC::TypeBit(TransactionRecord::RecvWithAddress)) receives = i;
+    }
+    const auto set_all = [&] {
+        history.setSearchText(QStringLiteral("addr"));
+        history.setMinAmountText(QStringLiteral("1"));
+        history.setTypeIndex(receives);
+        history.setSort(BY_AMOUNT, true);
+    };
+    set_all();
+    QVERIFY(bench.settle());
+    QCOMPARE(history.rowCount(), 10);
+    QCOMPARE(searched.count(), 1);
+    QCOMPARE(amount.count(), 1);
+    QCOMPARE(type.count(), 1);
+    QCOMPARE(sorted.count(), 1);
+
+    history.setCurrentRow(3);
+    bench.source.clearCalls();
+    set_all();
+    QVERIFY(!history.busy());
+    QVERIFY(SerialProbe(bench.runner));
+    QVERIFY(bench.source.filterCalls().empty());
+    QVERIFY(bench.source.sortCalls().empty());
+    QCOMPARE(history.currentRow(), 3);
+    QCOMPARE(searched.count() + amount.count() + type.count() + sorted.count(), 4);
+}
+
+void QmlTransactionHistoryTests::currentRowChoices()
+{
+    Bench bench;
+    QVERIFY(bench.fill(5));
+    bench.attach();
+    QSignalSpy moved(&bench.history, &TransactionHistory::currentRowChanged);
+    bench.history.setCurrentRow(3);
+    QCOMPARE(moved.count(), 1);
+
+    // A row that does not exist changes nothing.
+    for (const int row : {5, -2}) {
+        bench.history.setCurrentRow(row);
+        QCOMPARE(bench.history.currentRow(), 3);
+    }
+    QCOMPARE(moved.count(), 1);
+    bench.history.setCurrentRow(-1);
+    QCOMPARE(bench.history.currentRow(), -1);
+    QCOMPARE(moved.count(), 2);
+}
+
+void QmlTransactionHistoryTests::removeKeepsSelection()
+{
+    Bench bench;
+    QVERIFY(bench.fill(5));
+    bench.attach();
+    bench.history.setCurrentRow(2);
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    QSignalSpy moved(&bench.history, &TransactionHistory::currentRowChanged);
+
+    // A transaction above the current one goes, then the current one itself.
+    QVERIFY(bench.source.remove(HashOf(4)));
+    bench.drain();
+    QCOMPARE(bench.history.rowCount(), 4);
+    QCOMPARE(bench.history.currentRow(), 1);
+    QCOMPARE(bench.current(), QStringLiteral("addr2"));
+    QCOMPARE(moved.count(), 1);
+    QVERIFY(bench.source.remove(HashOf(2)));
+    bench.drain();
+    QCOMPARE(bench.history.rowCount(), 3);
+    QCOMPARE(bench.history.currentRow(), -1);
+    QCOMPARE(moved.count(), 2);
+}
+
+void QmlTransactionHistoryTests::sortKeepsThePart()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 6, T0)));
+    bench.attach();
+    const QString chosen = QStringLiteral("part3");
+    const int row = static_cast<int>(bench.shown().indexOf(chosen));
+    QVERIFY(row >= 0);
+    bench.history.setCurrentRow(row);
+
+    // The parts have one transaction id; the highest amount is the last part's.
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.address(0), QStringLiteral("part5"));
+    QCOMPARE(bench.current(), chosen);
+    QCOMPARE(bench.history.currentRow(), 2);
+}
+
+void QmlTransactionHistoryTests::choiceDuringLookup()
+{
+    // The search for a row that a sort or focusTransaction() started.
+    for (const bool focus : {false, true}) {
+        Bench bench;
+        QVERIFY(bench.fill(10));
+        bench.attach();
+        QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+        qt_test::FakeLatch latch;
+        std::atomic<int> lookups{0};
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            bench.runner.drain();
+        });
+        bench.source.before_rowForKey = [&] {
+            ++lookups;
+            latch.wait();
+        };
+
+        if (focus) {
+            bench.history.focusTransaction(TxId(6));
+        } else {
+            bench.history.setCurrentRow(3);
+            bench.history.setSort(BY_AMOUNT, false);
+        }
+        QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+
+        // The user takes another row before the answer.
+        bench.history.setCurrentRow(5);
+        const QString chosen = bench.current();
+        QVERIFY(chosen != QStringLiteral("addr6"));
+        latch.open = true;
+        QVERIFY(bench.settle());
+        QVERIFY(SerialProbe(bench.runner));
+        QCOMPARE(bench.current(), chosen);
+        QCOMPARE(show.count(), 0);
+    }
+}
+
+void QmlTransactionHistoryTests::filterDuringLookup()
+{
+    for (const bool focus : {false, true}) {
+        Bench bench;
+        QVERIFY(bench.fill(10));
+        bench.attach();
+        QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+        qt_test::FakeLatch latch;
+        std::atomic<int> lookups{0};
+        qml_test::ScopeExit unlatch([&] {
+            latch.open = true;
+            bench.runner.drain();
+        });
+        bench.source.before_rowForKey = [&] {
+            ++lookups;
+            latch.wait();
+        };
+
+        if (focus) {
+            bench.history.focusTransaction(TxId(6));
+        } else {
+            bench.history.setCurrentRow(3);
+            bench.history.setSort(BY_AMOUNT, false);
+        }
+        QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
+
+        // Every address matches, so the transaction is still there; the list
+        // starts at the top all the same.
+        bench.history.setSearchText(QStringLiteral("addr"));
+        latch.open = true;
+        QVERIFY(bench.settle());
+        QVERIFY(SerialProbe(bench.runner));
+        QCOMPARE(bench.history.rowCount(), 10);
+        QCOMPARE(bench.history.currentRow(), -1);
+        QCOMPARE(show.count(), 0);
+    }
+}
+
+void QmlTransactionHistoryTests::focusGoesBeforeSort()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    QSignalSpy show(&bench.history, &TransactionHistory::showRow);
+
+    // Asked for while a sort that keeps another row is on its way.
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    bench.history.setSort(BY_AMOUNT, false);
+    bench.history.focusTransaction(TxId(1));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr1"));
+    QCOMPARE(show.count(), 1);
+
+    // One that the wallet does not have leaves the row to the sort.
+    bench.history.setSort(BY_DATE, true);
+    bench.history.focusTransaction(TxId(999));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr1"));
+    QCOMPARE(bench.history.currentRow(), 1);
+    QCOMPARE(show.count(), 2);
+}
+
+void QmlTransactionHistoryTests::filterAndSortTogether()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    qt_test::FakeLatch latch;
+    std::atomic<int> filters{0};
+    qml_test::ScopeExit unlatch([&] {
+        latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_setViewFilter = [&] {
+        if (++filters == 1) latch.wait();
+    };
+
+    // Both change while an earlier filter is on its way, and go out together.
+    bench.history.setSearchText(QStringLiteral("addr"));
+    QVERIFY(qml_test::PumpUntil([&] { return filters == 1; }, qml_test::WAIT_BOUND));
+    bench.history.setSort(BY_AMOUNT, false);
+    bench.history.setMinAmountText(QStringLiteral("5"));
+    latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(static_cast<int>(bench.source.filterCalls().size()), 2);
+    QCOMPARE(static_cast<int>(bench.source.sortCalls().size()), 1);
+    // The amounts 10, 9, 8, 7, 6 and 5: the smallest one asked for is in.
+    QCOMPARE(bench.shown(), (QStringList{QStringLiteral("addr7"), QStringLiteral("addr4"), QStringLiteral("addr1"),
+                                         QStringLiteral("addr8"), QStringLiteral("addr5"), QStringLiteral("addr2")}));
+}
+
+void QmlTransactionHistoryTests::rowsArriveWhileEditsWait()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    qt_test::FakeLatch first_latch;
+    qt_test::FakeLatch second_latch;
+    std::atomic<int> filters{0};
+    qml_test::ScopeExit unlatch([&] {
+        first_latch.open = true;
+        second_latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_setViewFilter = [&] {
+        const int n = ++filters;
+        if (n == 1) first_latch.wait();
+        if (n == 2) second_latch.wait();
+    };
+
+    bench.history.setSearchText(QStringLiteral("addr1"));
+    QVERIFY(qml_test::PumpUntil([&] { return filters == 1; }, qml_test::WAIT_BOUND));
+    bench.history.setSearchText(QStringLiteral("addr2"));
+    first_latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return filters == 2; }, qml_test::WAIT_BOUND));
+    // The first filter's rows are shown while the second is still on its way.
+    QVERIFY(qml_test::PumpUntil([&] { return bench.shown() == QStringList{QStringLiteral("addr1")}; }, qml_test::WAIT_BOUND));
+    second_latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), QStringList{QStringLiteral("addr2")});
+}
+
+void QmlTransactionHistoryTests::reattachForgetsTheFilters()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+    bench.history.setMinAmountText(QStringLiteral("3"));
+    bench.history.setTypeIndex(1);
+    bench.history.setDateIndex(1);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.rowCount(), 0);
+    bench.history.detach();
+    bench.attach();
+    QCOMPARE(bench.history.rowCount(), 10);
+
+    // The first edit after it sends no choice of the earlier attach.
+    bench.history.setSearchText(QStringLiteral("addr"));
+    QVERIFY(bench.settle());
+    const auto calls = bench.source.filterCalls();
+    QCOMPARE(static_cast<int>(calls.size()), 1);
+    QCOMPARE(calls.back().spec.min_amount, int64_t{0});
+    QCOMPARE(calls.back().spec.type_mask, GRC::ALL_TYPES);
+    QCOMPARE(calls.back().spec.date_from, int64_t{0});
+    QCOMPARE(bench.history.rowCount(), 10);
+}
+
+void QmlTransactionHistoryTests::reattachFollowsOptionsOnce()
+{
+    Bench bench;
+    QVERIFY(bench.fill(2));
+    bench.attach();
+    bench.history.detach();
+    bench.attach();
+    QSignalSpy changed(&bench.history, &QAbstractItemModel::dataChanged);
+    OptionsModel& options = bench.harness.options;
+    options.setData(options.index(OptionsModel::DisplayUnit), static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    QCOMPARE(static_cast<int>(ColumnZero(changed).size()), 1);
+}
+
+void QmlTransactionHistoryTests::sortKeepsTheRowScrolledAway()
+{
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+    bench.attach();
+    bench.history.setCurrentRow(3);
+    const QString chosen = bench.current();
+    QVERIFY(!chosen.isEmpty());
+
+    // The list scrolls until the current row is no longer among the read ones.
+    bench.history.reportVisibleRows(800, 824);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(800) && !bench.loaded(3); }, qml_test::WAIT_BOUND));
+    QCOMPARE(bench.history.currentRow(), 3);
+
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), chosen);
+}
+
+void QmlTransactionHistoryTests::choiceDuringASortIsKept()
+{
+    Bench bench;
+    QVERIFY(bench.fill(10));
+    bench.attach();
+
+    qt_test::FakeLatch latch;
+    std::atomic<int> sorts{0};
+    qml_test::ScopeExit unlatch([&] {
+        latch.open = true;
+        bench.runner.drain();
+    });
+    bench.source.before_setViewSort = [&] {
+        ++sorts;
+        latch.wait();
+    };
+
+    // A row is chosen before the sorted rows arrive.
+    bench.history.setCurrentRow(1);
+    bench.history.setSort(BY_AMOUNT, false);
+    QVERIFY(qml_test::PumpUntil([&] { return sorts == 1; }, qml_test::WAIT_BOUND));
+    bench.history.setCurrentRow(3);
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+    latch.open = true;
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.current(), QStringLiteral("addr6"));
+}
+
+void QmlTransactionHistoryTests::dateChosenAgainIsReadAgain()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+
+    // "Today" chosen on another day is another range, so a choice is read again
+    // also when it is the present one, as on the Widgets page.
+    bench.history.setDateIndex(1);
+    QVERIFY(bench.settle());
+    bench.source.clearCalls();
+    QSignalSpy changed(&bench.history, &TransactionHistory::dateIndexChanged);
+    bench.history.setDateIndex(1);
+    QVERIFY(bench.settle());
+    QCOMPARE(static_cast<int>(bench.source.filterCalls().size()), 1);
+    QCOMPARE(changed.count(), 0);
+}

@@ -18,6 +18,7 @@
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
+#include <qt/quick/transactionhistory.h>
 #include <qt/quick/votingsummary.h>
 #include <qt/quick/walletbackup.h>
 #include <qt/quick/walletopgate.h>
@@ -45,6 +46,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_wallet_summary = std::make_unique<WalletSummary>(m_marker, *m_clipboard);
     m_researcher_summary = std::make_unique<ResearcherSummary>(m_marker);
     m_recent_transactions = std::make_unique<RecentTransactions>(m_marker);
+    m_transaction_history = std::make_unique<TransactionHistory>(m_marker);
     m_voting_summary = std::make_unique<VotingSummary>(m_marker);
     m_about_info = std::make_unique<AboutInfo>(m_marker);
     // The wallet-operation gate keeps a reference to the prompt latch, which
@@ -105,6 +107,11 @@ ResearcherSummary& QmlProvider::researcherSummary()
 RecentTransactions& QmlProvider::recentTransactions()
 {
     return *m_recent_transactions;
+}
+
+TransactionHistory& QmlProvider::transactionHistory()
+{
+    return *m_transaction_history;
 }
 
 VotingSummary& QmlProvider::votingSummary()

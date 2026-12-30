@@ -9,6 +9,7 @@
 
 #include <interfaces/node.h>
 #include <interfaces/wallet_coin_source.h>
+#include <interfaces/wallet_tx_source.h>
 #include <qt/clientmodel.h>
 #include <qt/guifrontend.h>
 #include <qt/guistatecache.h>
@@ -507,9 +508,11 @@ class ModelHarness
 {
 public:
     //! `wallet` stands behind the real WalletModel, so a test can pass a
-    //! derived fake.
-    explicit ModelHarness(std::unique_ptr<qt_test::QmlFakeWallet> wallet = std::make_unique<qt_test::QmlFakeWallet>())
-        : wallet_fake(std::move(wallet))
+    //! derived fake. `source`, when given, is the model's transaction source
+    //! instead of `tx_source`; it must outlive the harness.
+    explicit ModelHarness(std::unique_ptr<qt_test::QmlFakeWallet> wallet = std::make_unique<qt_test::QmlFakeWallet>(),
+                          interfaces::WalletTxSource* source = nullptr)
+        : wallet_fake(std::move(wallet)), model_tx_source(source ? *source : tx_source)
     {
         // As GuiMain does: the wallet model reads the client model's cache.
         wallet_model.setGuiState(client.guiState());
@@ -580,13 +583,14 @@ public:
     OptionsModel options{node, side_stakes};
     std::shared_ptr<qt_test::QmlFakeWallet> wallet_fake;
     qt_test::QmlFakeWalletTxSource tx_source;
+    interfaces::WalletTxSource& model_tx_source;
     std::shared_ptr<interfaces::WalletCoinSource> coin_source{interfaces::MakeSyntheticCoinSource(0, 1)};
     qt_test::FakeResearcherContext researcher_context;
     qt_test::QmlFakeVotingManager voting_manager;
     qt_test::QmlFakeMRC mrc_fake;
     qt_test::FakeGuiState gui_state;
     ClientModel client{node, gui_state, &options};
-    WalletModel wallet_model{*wallet_fake, tx_source, *coin_source, &options};
+    WalletModel wallet_model{*wallet_fake, model_tx_source, *coin_source, &options};
     ResearcherModel researcher{researcher_context, gui_state, *client.guiState()};
     MRCModel mrc{mrc_fake, gui_state, &wallet_model, &client, &researcher};
     VotingModel voting{voting_manager, researcher_context, client, options, wallet_model};

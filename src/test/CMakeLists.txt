@@ -18,6 +18,9 @@ add_executable(test_gridcoin
     state_guard.cpp
     # RunningUnderWine, for the cases that need Windows' own access control.
     wine.cpp
+    # A wallet store without a wallet, for the QML front end's tests: only
+    # src/qt/quick/test/CMakeLists.txt compiles it.
+    # walletless_tx_store.cpp
     # PeerGroupsReadable, for the cases that need the IPC peer check to identify a peer.
     peer_groups.cpp
     # SameAcl and, on Windows, MakeJunction, for the cases that read access lists.

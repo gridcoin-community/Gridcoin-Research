@@ -21,6 +21,7 @@
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
+#include <qt/quick/transactionhistory.h>
 #include <qt/quick/votingsummary.h>
 #include <qt/quick/walletbackup.h>
 #include <qt/quick/walletopgate.h>
@@ -194,6 +195,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->walletSummary().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->researcherSummary().attach(models.researcher, models.client.getOptionsModel());
     m_provider->recentTransactions().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
+    m_provider->transactionHistory().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->votingSummary().attach(models.voting, models.voting_manager, *m_runner);
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
@@ -325,6 +327,7 @@ void QmlFrontEnd::detachWallet()
     m_wallet = nullptr;
     m_provider->walletSummary().detach();
     m_provider->recentTransactions().detach();
+    m_provider->transactionHistory().detach();
     // After the drain, so that no serial call uses the wallet. The gate and the
     // security adapter each cancel a passphrase check, or a change, still
     // running, and do not wait for it; nor is a backup's copy waited for. The

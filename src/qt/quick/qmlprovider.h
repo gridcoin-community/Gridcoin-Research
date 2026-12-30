@@ -22,6 +22,7 @@ class SendAdapter;
 class SettingsAdapter;
 class ShellAdapter;
 class SplashAdapter;
+class TransactionHistory;
 class VotingSummary;
 class WalletBackup;
 class WalletOpGate;
@@ -54,6 +55,7 @@ public:
     WalletSummary& walletSummary();
     ResearcherSummary& researcherSummary();
     RecentTransactions& recentTransactions();
+    TransactionHistory& transactionHistory();
     VotingSummary& votingSummary();
     AboutInfo& aboutInfo();
     Clipboard& clipboard();
@@ -77,6 +79,7 @@ private:
     std::unique_ptr<WalletSummary> m_wallet_summary;
     std::unique_ptr<ResearcherSummary> m_researcher_summary;
     std::unique_ptr<RecentTransactions> m_recent_transactions;
+    std::unique_ptr<TransactionHistory> m_transaction_history;
     std::unique_ptr<VotingSummary> m_voting_summary;
     std::unique_ptr<AboutInfo> m_about_info;
     std::unique_ptr<Clipboard> m_clipboard;

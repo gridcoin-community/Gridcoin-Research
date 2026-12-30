@@ -28,12 +28,13 @@ namespace interfaces {
 //! lifecycle property: the source's ctor/dtor is the attach/detach).
 //!
 //! Threading: the up-channel methods (registerView/getRows/...) are called on
-//! the GUI thread (except setViewLimit, which the QML module calls from its
-//! serial thread; the store serializes setViewLimit and getRows under
-//! cs_store); events are produced on core threads under core locks and
-//! pulled by the GUI's periodic drainEvents(). The seqno/viewId/epoch keys on
-//! the event and result value types make the drain/fetch race-free (see
-//! GRC::RowsResult). Only value types cross this boundary.
+//! the GUI thread. The QML module calls four of them, setViewSort,
+//! setViewFilter, setViewLimit and rowForKey, from its serial thread; the store
+//! serializes these and getRows under cs_store. Events are produced on core
+//! threads under core locks and pulled by the GUI's periodic drainEvents().
+//! The seqno/viewId/epoch keys on the event and result value types make the
+//! drain/fetch race-free (see GRC::RowsResult). Only value types cross this
+//! boundary.
 class WalletTxSource
 {
 public:
@@ -55,7 +56,8 @@ public:
 
     //! Change a registered view's sort / filter / served-row cap. Each pushes
     //! the cursor's resulting events (Reset for sort/filter, Insert/Remove at
-    //! the boundary for a limit change).
+    //! the boundary for a limit change). The QML module calls these from its
+    //! serial thread.
     virtual void setViewSort(int view_id, int sort_column, int sort_order) = 0;
     virtual void setViewFilter(int view_id, GRC::FilterSpec filter) = 0;
     virtual void setViewLimit(int view_id, int limit) = 0;
@@ -71,7 +73,8 @@ public:
 
     //! The accepted-view row of the record identified by (\p hash, \p idx), or
     //! -1 if absent / filtered out / the view is unknown. \p idx < 0 matches
-    //! the first part of the transaction.
+    //! the first part of the transaction. The QML module calls this from its
+    //! serial thread.
     virtual int rowForKey(int view_id, const uint256& hash, int idx) = 0;
 
     //! Structured transaction detail for (\p hash, \p idx) — the double-click

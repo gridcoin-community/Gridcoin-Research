@@ -1662,10 +1662,10 @@ void QmlStatusAdapterTests::detachOrder()
         const int level = fe.provider().clientStatus().connectionLevel();
         QVERIFY2(qml_test::PumpUntil([&] { return fe.provider().settings().loaded(); }, 2s), "Settings");
 
-        // detachWallet destroys the OverviewTxModel, which unregisters the
-        // view while the transaction source is alive.
+        // detachWallet destroys the OverviewTxModel and the DetailedTxModel,
+        // which unregister their views while the transaction source is alive.
         fe.detachModels();
-        QCOMPARE(harness.tx_source.unregisteredViews(), std::vector<int>{GRC::VIEW_OVERVIEW});
+        QCOMPARE(harness.tx_source.unregisteredViews(), (std::vector<int>{GRC::VIEW_OVERVIEW, GRC::VIEW_DETAILED}));
         QVERIFY(!fe.provider().settings().loaded());
 
         // A detached adapter no longer follows its model.

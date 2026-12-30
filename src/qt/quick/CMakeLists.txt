@@ -34,6 +34,8 @@ qt_add_qml_module(gridcoinqml
         researchersummary.h
         recenttransactions.cpp
         recenttransactions.h
+        transactionhistory.cpp
+        transactionhistory.h
         transactionicons.cpp
         transactionicons.h
         votingsummary.cpp

@@ -23,6 +23,7 @@
 #include "settingsadaptertests.h"
 #include "settingswiringtests.h"
 #include "statusadaptertests.h"
+#include "transactionhistorytests.h"
 #include "walletopgatetests.h"
 #include "walletpromptqmltests.h"
 
@@ -149,6 +150,9 @@ int main(int argc, char* argv[])
 
     QmlAddressBookQmlTests test22;
     if (QTest::qExec(&test22) != 0) fInvalid = true;
+
+    QmlTransactionHistoryTests test23;
+    if (QTest::qExec(&test23) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.
