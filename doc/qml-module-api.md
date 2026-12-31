@@ -136,7 +136,7 @@ that would start on another starts on the mode page, and solo and pool cannot be
 | `back()`, `next()`, `startOver()`, `showModeDetail()` | methods | Move between the pages. |
 | `openRequested()` | signal | The root shows or raises the window. |
 | `notInSync(title, text)` | signal | `requestOpen()` was refused because the wallet is out of sync; shown in the main window. |
-| `resultAfterClose(title, text)` | signal | A save failed after its wizard was closed; shown in the main window. |
+| `resultAfterClose(title, text)` | signal | A save failed after its wizard was closed; shown in the main window, which the root brings up for it. |
 | `viewChanged()`, `changed()` | signals | `page` or `saved` changed; any other property changed. |
 
 `RecentTransactions` (singleton): the overview's recent transaction list, a list model over
@@ -934,7 +934,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
 - Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
-  accepted URI too, for the wizard's out-of-sync notice and at the wizard's end. It then raises
+  accepted URI too, for the wizard's out-of-sync notice, for a wizard save that failed after
+  the close, and at the wizard's end. It then raises
   an open core message, the wallet's notices and, last, the application's modal window, and
   requests activation only for the window it raised last: X11 carries out the activation of a
   window that is being shown once it has appeared, after the raises. A core message, a wallet

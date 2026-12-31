@@ -98,9 +98,12 @@ Item {
         function onOpenRequested() {
             showOnboardingWindow()
         }
-        // The notice is shown in the main window, by WalletPrompts.
+        // Both are shown in the main window, by WalletPrompts.
         function onNotInSync(title, text) {
             showMainWindow()
+        }
+        function onResultAfterClose(title, text) {
+            if (!Shell.quitRequested) showMainWindow()
         }
     }
 

@@ -898,7 +898,17 @@ void QmlRootWiringTests::wizardNoticesShowInTheMainWindow()
     QMetaObject::invokeMethod(prompt, "close");
     QVERIFY(qml_test::PumpUntil([&] { return !prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND));
 
+    // So can a save that fails after its wizard was closed.
+    main->hide();
     emit bench.setup().resultAfterClose(QStringLiteral("t"), QStringLiteral("not saved"));
-    QVERIFY(qml_test::PumpUntil([&] { return prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND));
+    QVERIFY2(qml_test::PumpUntil([&] { return main->isVisible() && prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND),
+             "the failed save was not shown");
     QCOMPARE(prompt->property("text").toString(), QStringLiteral("not saved"));
+
+    // After a quit request the windows stay hidden.
+    main->hide();
+    bench.fe.provider().shell().setQuitRequested();
+    emit bench.setup().resultAfterClose(QStringLiteral("t"), QStringLiteral("not saved"));
+    qml_test::PumpFor(200ms);
+    QVERIFY(!main->isVisible());
 }
