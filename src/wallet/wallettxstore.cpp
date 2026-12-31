@@ -923,7 +923,7 @@ void WalletTxStore::applyChainTipRefresh()
     // Caller holds cs_main (EXCLUSIVE_LOCKS_REQUIRED). Acquire cs_wallet (recursive
     // — re-entrant if SetBestChain already holds it) for mapWallet + updateStatus,
     // then cs_store. Canonical cs_main -> cs_wallet -> cs_store. cs_main mutually
-    // excludes this from prime (which holds cs_main on the Qt thread),
+    // excludes this from prime (which holds cs_main),
     // and the worker never needs cs_main/cs_wallet, so there is no deadlock with
     // the rebuild park protocol.
     AssertLockHeld(cs_main);   // fail fast on misuse (this runs off boost::signals2)

@@ -193,6 +193,11 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_voting = &models.voting;
     m_psgt = models.psgt;
 
+    // A changed date limit scans the wallet again, on the serial lane. Once the
+    // runner is closed there is no list left to follow it.
+    models.wallet.setReloadRunner([runner = m_runner.get()](std::function<void()> scan, std::function<void()> finished) {
+        (void)runner->postSerial(std::move(scan), std::move(finished));
+    });
     m_provider->clientStatus().attach(models.client, *m_runner);
     m_provider->walletSummary().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->researcherSummary().attach(models.researcher, models.client.getOptionsModel());
@@ -329,6 +334,7 @@ void QmlFrontEnd::detachClient()
 
 void QmlFrontEnd::detachWallet()
 {
+    if (m_wallet) m_wallet->setReloadRunner({});
     m_wallet = nullptr;
     m_provider->walletSummary().detach();
     m_provider->recentTransactions().detach();

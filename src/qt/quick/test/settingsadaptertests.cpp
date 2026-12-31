@@ -4,6 +4,7 @@
 
 #include "settingsadaptertests.h"
 
+#include "historyfakes.h"
 #include "interfacefakes_qml.h"
 #include "modelharness.h"
 #include "qmltestutil.h"
@@ -21,12 +22,15 @@
 #include <qt/quick/settingsadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/sidestakelistmodel.h>
+#include <qt/quick/transactionhistory.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/sidestaketablemodel.h>
 #include <qt/test/modelfakes.h>
 
 #include <QAbstractItemModel>
 #include <QCoreApplication>
+#include <QDate>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -46,6 +50,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2243,4 +2248,127 @@ void QmlSettingsAdapterTests::hoursSetting()
     QVERIFY(harness.options.getDisablePollNotifications());
     QCOMPARE(harness.options.getPollExpireNotification(), 168.0);
     QCOMPARE(settings.pollExpireNotification(), QStringLiteral("168"));
+}
+
+void QmlSettingsAdapterTests::limitSetting()
+{
+    qml_test::StoreTxSource source;
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    fe.attachModels(harness.bundle());
+    SettingsAdapter& settings = fe.provider().settings();
+    QVERIFY2(SeedAfter(settings, 0), "the first seed was not delivered");
+    source.clearCalls();
+
+    // The scans one Save made: "<on or off> <first day>". The seed that a Save
+    // posts comes after them on the serial lane.
+    const auto saved = [&] {
+        const int before = settings.seedGeneration();
+        if (!Save(settings) || !SeedAfter(settings, before)) return QStringLiteral("not saved: ") + settings.lastError();
+        QStringList scans;
+        for (const auto& call : source.primeCalls()) {
+            const QDateTime from = QDateTime::fromSecsSinceEpoch(call.from);
+            scans << QStringLiteral("%1 %2").arg(call.limit ? "on" : "off", from.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        }
+        source.clearCalls();
+        return scans.join(QStringLiteral(", "));
+    };
+    const auto stored = [&] { return harness.options.getLimitTxnDate(); };
+
+    // Nothing was ever stored: the day OptionsDialog's field starts with. It is
+    // stored with the limit, although nobody edited it.
+    QVERIFY(!settings.limitTransactions());
+    QVERIFY(!stored().isValid());
+    QCOMPARE(settings.limitTransactionsDate(), QStringLiteral("2000-01-01"));
+    settings.setLimitTransactions(true);
+    QCOMPARE(saved(), QStringLiteral("on 2000-01-01 00:00"));
+    QCOMPARE(stored(), QDate(2000, 1, 1));
+
+    // Another day while the limit is on, with spaces around it.
+    settings.setLimitTransactionsDate(QStringLiteral(" 2026-03-04 "));
+    QCOMPARE(saved(), QStringLiteral("on 2026-03-04 00:00"));
+    QCOMPARE(stored(), QDate(2026, 3, 4));
+    QCOMPARE(settings.limitTransactionsDate(), QStringLiteral("2026-03-04"));
+    QVERIFY(!settings.dirty());
+
+    for (const char* refused : {"2026-02-30", "2026-3-4", "04.03.2026", "abc", ""}) {
+        settings.setLimitTransactionsDate(QString::fromLatin1(refused));
+        QVERIFY2(!settings.apply(), refused);
+        QCOMPARE(settings.lastError(), QStringLiteral("Enter the first day of the transaction list as YYYY-MM-DD."));
+        QCOMPARE(stored(), QDate(2026, 3, 4));
+    }
+    QVERIFY(source.primeCalls().empty());
+
+    // Off: the field is hidden, so what was typed there neither stops the Save
+    // nor is stored.
+    settings.setLimitTransactions(false);
+    QVERIFY(saved().startsWith(QStringLiteral("off ")));
+    QVERIFY(!harness.options.getLimitTxnDisplay());
+    QCOMPARE(stored(), QDate(2026, 3, 4));
+    QCOMPARE(settings.limitTransactionsDate(), QStringLiteral("2026-03-04"));
+
+    // On again together with another day: one scan, with that day.
+    settings.setLimitTransactions(true);
+    settings.setLimitTransactionsDate(QStringLiteral("2026-05-06"));
+    QCOMPARE(saved(), QStringLiteral("on 2026-05-06 00:00"));
+    QCOMPARE(stored(), QDate(2026, 5, 6));
+
+    // A Save of something else scans nothing.
+    settings.setDisplayAddresses(!settings.displayAddresses());
+    QCOMPARE(saved(), QString());
+}
+
+void QmlSettingsAdapterTests::limitScanOffTheGuiThread()
+{
+    qml_test::StoreTxSource source;
+    qml_test::ModelHarness harness(std::make_unique<qt_test::QmlFakeWallet>(), &source);
+    const auto toggle = [&harness] {
+        harness.options.setData(harness.options.index(OptionsModel::LimitTxnDisplay), !harness.options.getLimitTxnDisplay(),
+                                Qt::EditRole);
+    };
+    qt_test::FakeLatch latch;
+    {
+        std::atomic<int> disconnects{0};
+        qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+        qml_test::ScopeExit detach([&] {
+            latch.open = true;
+            fe.detachModels();
+        });
+        fe.attachModels(harness.bundle());
+        QVERIFY2(SeedAfter(fe.provider().settings(), 0), "the first seed was not delivered");
+        source.clearCalls();
+        source.before_prime = [&latch] { latch.wait(); };
+
+        // The change returns while the scan is held.
+        QSignalSpy counts(&harness.wallet_model, &WalletModel::numTransactionsChanged);
+        toggle();
+        QVERIFY(qml_test::PumpUntil([&] { return source.primeCalls().size() == 1; }, qml_test::WAIT_BOUND));
+        QVERIFY(source.primeCalls().front().thread != std::this_thread::get_id());
+
+        // The list still takes a new row. The number of transactions, whose read
+        // would wait for the scan's lock, is left alone.
+        harness.wallet_fake->m_num_transactions = 1;
+        QVERIFY(source.insert({qml_test::MakeRecord(1, 1700000000, 100)}));
+        QVERIFY(qml_test::PumpUntil([&] { return fe.provider().transactionHistory().rowCount() == 1; }, qml_test::WAIT_BOUND));
+        QCOMPARE(counts.count(), 0);
+
+        // A second change waits for the first scan and then takes its own value.
+        toggle();
+        QVERIFY(!qml_test::PumpUntil([&] { return source.primeCalls().size() > 1; }, 200ms));
+        latch.open = true;
+        QVERIFY(qml_test::PumpUntil([&] { return source.primeCalls().size() == 2; }, qml_test::WAIT_BOUND));
+        QVERIFY(source.primeCalls().at(0).limit);
+        QVERIFY(!source.primeCalls().at(1).limit);
+        QVERIFY(qml_test::PumpUntil([&] { return counts.count() == 1; }, qml_test::WAIT_BOUND));
+        QCOMPARE(counts.front().front().toInt(), 1);
+    }
+
+    // Without the front end the wallet model scans by itself, as for Widgets.
+    source.before_prime = {};
+    source.clearCalls();
+    toggle();
+    QCOMPARE(source.primeCalls().size(), std::size_t{1});
+    QVERIFY(source.primeCalls().front().thread == std::this_thread::get_id());
 }

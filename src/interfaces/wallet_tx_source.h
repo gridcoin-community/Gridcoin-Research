@@ -28,9 +28,11 @@ namespace interfaces {
 //! lifecycle property: the source's ctor/dtor is the attach/detach).
 //!
 //! Threading: the up-channel methods (registerView/getRows/...) are called on
-//! the GUI thread. The QML module calls four of them, setViewSort,
-//! setViewFilter, setViewLimit and rowForKey, from its serial thread; the store
-//! serializes these and getRows under cs_store. Events are produced on core
+//! the GUI thread. The QML module calls five of them, setViewSort,
+//! setViewFilter, setViewLimit, rowForKey and, for a changed cutoff, prime, from
+//! its serial thread; the store serializes these and getRows under cs_store. A
+//! getRows that falls between prime's rebuild and its Reset has the new epoch, so
+//! a view of the old one does not take its rows. Events are produced on core
 //! threads under core locks and pulled by the GUI's periodic drainEvents().
 //! The seqno/viewId/epoch keys on the event and result value types make the
 //! drain/fetch race-free (see GRC::RowsResult). Only value types cross this

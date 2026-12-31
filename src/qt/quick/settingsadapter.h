@@ -80,6 +80,8 @@ class SettingsAdapter : public QObject
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY changed)
     Q_PROPERTY(QString theme READ theme WRITE setTheme NOTIFY changed)
     Q_PROPERTY(bool displayAddresses READ displayAddresses WRITE setDisplayAddresses NOTIFY changed)
+    Q_PROPERTY(bool limitTransactions READ limitTransactions WRITE setLimitTransactions NOTIFY changed)
+    Q_PROPERTY(QString limitTransactionsDate READ limitTransactionsDate WRITE setLimitTransactionsDate NOTIFY changed)
     Q_PROPERTY(bool coinControlFeatures READ coinControlFeatures WRITE setCoinControlFeatures NOTIFY changed)
 
     Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
@@ -183,6 +185,10 @@ public:
     QString language() const;
     QString theme() const;
     bool displayAddresses() const;
+    bool limitTransactions() const;
+    //! The first day shown while limitTransactions is on, as "yyyy-MM-dd".
+    //! 2000-01-01, as in OptionsDialog, while none was ever stored.
+    QString limitTransactionsDate() const;
     bool coinControlFeatures() const;
 
     void setStartAtStartup(bool value);
@@ -209,6 +215,8 @@ public:
     void setLanguage(const QString& value);
     void setTheme(const QString& value);
     void setDisplayAddresses(bool value);
+    void setLimitTransactions(bool value);
+    void setLimitTransactionsDate(const QString& value);
     void setCoinControlFeatures(bool value);
 
     bool loaded() const { return m_loaded; }

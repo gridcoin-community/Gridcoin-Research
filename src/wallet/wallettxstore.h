@@ -241,7 +241,8 @@ public:
     WalletTxDetail getRowDetail(const uint256& hash, int idx);
 
     //!
-    //! \brief Qt thread: (re)build the store from the wallet and re-arm every
+    //! \brief Qt thread, or the QML module's serial thread for a changed cutoff:
+    //! (re)build the store from the wallet and re-arm every
     //! registered view cursor. Returns nothing — the full transaction list never
     //! leaves the node; the windowed consumers refill their slice via getRows()
     //! off the Reset this pushes to each cursor.

@@ -21,6 +21,7 @@
 #include <util.h> /* for LogPrintf */
 
 #include <QCoreApplication>
+#include <QDate>
 #include <QDir>
 #include <QJSEngine>
 #include <QLocale>
@@ -54,6 +55,8 @@ const int STAGED_ROWS[] = {
     OptionsModel::Language,
     OptionsModel::WalletStylesheet,
     OptionsModel::CoinControlFeatures,
+    OptionsModel::LimitTxnDisplay,
+    OptionsModel::LimitTxnDate,
     OptionsModel::DisableUpdateCheck,
     OptionsModel::EnableStaking,
     OptionsModel::EnableStakeSplit,
@@ -114,6 +117,21 @@ bool ParsePollExpireHours(const QString& text, double& value)
     return ok && value >= 0.25 && value <= 168.0;
 }
 
+//! The form a day is staged in, and the one a user types.
+const QString DAY_FORMAT = QStringLiteral("yyyy-MM-dd");
+
+QDate ParseDay(const QString& text)
+{
+    return QDate::fromString(text.trimmed(), DAY_FORMAT);
+}
+
+//! The text for the options model's limit date. It holds none until one was
+//! stored; OptionsDialog's field then shows this day, the first of QDateEdit.
+QString LimitDateText(const QDate& date)
+{
+    return (date.isValid() ? date : QDate(2000, 1, 1)).toString(DAY_FORMAT);
+}
+
 } // namespace
 
 //! What the seed reads on the serial lane: the core settings, with the keys
@@ -149,6 +167,7 @@ SettingsAdapter::SettingsAdapter(int marker, ShellAdapter& shell, WalletOpGate& 
     m_seed[OptionsModel::DisplayUnit] = static_cast<int>(BitcoinUnits::BTC);
     m_seed[OptionsModel::Language] = QString();
     m_seed[OptionsModel::WalletStylesheet] = QStringLiteral("dark");
+    m_seed[OptionsModel::LimitTxnDate] = LimitDateText(QDate());
     m_seed[OptionsModel::StakingEfficiency] = QStringLiteral("90");
     m_seed[OptionsModel::MinStakeSplitValue] = QString::number(MIN_STAKE_SPLIT_VALUE_GRC);
     m_seed[OptionsModel::PollExpireNotification] = QStringLiteral("8");
@@ -400,6 +419,14 @@ bool SettingsAdapter::checkStaged()
         if (reset) emit changed();
     }
 
+    // The same for the first day of the transaction list while it has no limit.
+    if (!limitTransactions()) {
+        const int row = OptionsModel::LimitTxnDate;
+        const bool reset = m_touched.remove(row) || m_staged[row] != m_seed[row];
+        m_staged[row] = m_seed[row];
+        if (reset) emit changed();
+    }
+
     for (const int row : STAGED_ROWS) {
         if (!m_touched.contains(row)) continue;
         const QString refusal = validate(row);
@@ -445,6 +472,12 @@ bool SettingsAdapter::commitStaged()
         // The login item is never written from this front end.
         if ((row == OptionsModel::StartAtStartup || row == OptionsModel::StartMin) && !startupOptionsAvailable()) {
             continue;
+        }
+        // The day goes first when the limit is turned on: the options model
+        // scans the wallet again for each change made while it is on, and once
+        // is enough. An unchanged day too, for one that was never stored.
+        if (row == OptionsModel::LimitTxnDisplay && limitTransactions() && submit(OptionsModel::LimitTxnDate)) {
+            seedAccepted(OptionsModel::LimitTxnDate);
         }
         // The options model already has a kept proxy on: a changed address or
         // port sends it, from its own row.
@@ -549,6 +582,8 @@ int SettingsAdapter::displayUnit() const { return staged(OptionsModel::DisplayUn
 QString SettingsAdapter::language() const { return staged(OptionsModel::Language).toString(); }
 QString SettingsAdapter::theme() const { return staged(OptionsModel::WalletStylesheet).toString(); }
 bool SettingsAdapter::displayAddresses() const { return staged(OptionsModel::DisplayAddresses).toBool(); }
+bool SettingsAdapter::limitTransactions() const { return staged(OptionsModel::LimitTxnDisplay).toBool(); }
+QString SettingsAdapter::limitTransactionsDate() const { return staged(OptionsModel::LimitTxnDate).toString(); }
 bool SettingsAdapter::coinControlFeatures() const { return staged(OptionsModel::CoinControlFeatures).toBool(); }
 
 void SettingsAdapter::setStartAtStartup(bool value) { stage(OptionsModel::StartAtStartup, value); }
@@ -573,6 +608,8 @@ void SettingsAdapter::setPollExpireNotification(const QString& value) { stage(Op
 void SettingsAdapter::setLanguage(const QString& value) { stage(OptionsModel::Language, value); }
 void SettingsAdapter::setTheme(const QString& value) { stage(OptionsModel::WalletStylesheet, value); }
 void SettingsAdapter::setDisplayAddresses(bool value) { stage(OptionsModel::DisplayAddresses, value); }
+void SettingsAdapter::setLimitTransactions(bool value) { stage(OptionsModel::LimitTxnDisplay, value); }
+void SettingsAdapter::setLimitTransactionsDate(const QString& value) { stage(OptionsModel::LimitTxnDate, value); }
 void SettingsAdapter::setCoinControlFeatures(bool value) { stage(OptionsModel::CoinControlFeatures, value); }
 
 void SettingsAdapter::setDisplayUnit(int value)
@@ -725,6 +762,9 @@ QVariant SettingsAdapter::submitted(int row) const
         ParsePollExpireHours(m_staged[row].toString(), value);
         return QString::number(value);
     }
+    case OptionsModel::LimitTxnDate:
+        // The options model reads the text as a QDate.
+        return ParseDay(m_staged[row].toString()).toString(DAY_FORMAT);
     default:
         return m_staged[row];
     }
@@ -765,6 +805,7 @@ bool SettingsAdapter::differsFromSeed(int row) const
     case OptionsModel::StakingEfficiency:
     case OptionsModel::MinStakeSplitValue:
     case OptionsModel::PollExpireNotification:
+    case OptionsModel::LimitTxnDate:
         return submitted(row) != m_seed[row];
     case OptionsModel::ProxyUse:
         // A kept proxy reads as off, and off, when the user chose it, drops it.
@@ -793,6 +834,9 @@ QString SettingsAdapter::validate(int row) const
         if (ParsePollExpireHours(m_staged[row].toString(), value)) return QString();
         return tr("The supplied time for notification before poll expires must be between 0.25 and 168 hours.");
     }
+    case OptionsModel::LimitTxnDate:
+        if (ParseDay(m_staged[row].toString()).isValid()) return QString();
+        return tr("Enter the first day of the transaction list as YYYY-MM-DD.");
     case OptionsModel::ProxyUse:
     case OptionsModel::ProxyIP:
     case OptionsModel::ProxyPort: {
@@ -885,6 +929,8 @@ void SettingsAdapter::deliverSeed(uint64_t epoch, const SeedResult& result)
     next[OptionsModel::Language] = edit_value(OptionsModel::Language).toString();
     next[OptionsModel::WalletStylesheet] = options.getCurrentStyle();
     next[OptionsModel::CoinControlFeatures] = options.getCoinControlFeatures();
+    next[OptionsModel::LimitTxnDisplay] = options.getLimitTxnDisplay();
+    next[OptionsModel::LimitTxnDate] = LimitDateText(options.getLimitTxnDate());
     next[OptionsModel::DisableUpdateCheck] = result.disable_update_check;
     next[OptionsModel::EnableStaking] = result.staking;
     next[OptionsModel::EnableStakeSplit] = result.stake_split;

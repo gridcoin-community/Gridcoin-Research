@@ -40,6 +40,8 @@ private Q_SLOTS:
     void keptProxyShownOff();
     void minSplitAtLeastFloor();
     void hoursSetting();
+    void limitSetting();
+    void limitScanOffTheGuiThread();
     void failedRowDoesNotStopApply();
     void savedValueSetBackAtOnce();
     void lateRefusalTextIsTrue();
