@@ -74,6 +74,13 @@ public:
     //! staking fields).
     void refreshMinerStatus();
 
+    //! Stops the poll of the traffic totals for good. For a front end that stays
+    //! open for a message after the core has stopped: the poll calls the core
+    //! from a timer's slot, and the exception of a lost connection would there
+    //! have to cross Qt's event delivery, which not every platform allows.
+    //! Nothing starts it again, since such a front end only waits to quit.
+    void stopPolling();
+
     QString formatFullVersion() const;
     QString clientName() const;
     QString formatClientStartupTime() const;

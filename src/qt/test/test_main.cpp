@@ -28,6 +28,7 @@
 #include "researcherwizardpagetests.h"
 #include "rpcconsoletests.h"
 #include "sendcoinsdialogtests.h"
+#include "sendfeenegotiatortests.h"
 #include "sidestakemodeltests.h"
 #include "splashscreentests.h"
 #include "tablemodelindextests.h"
@@ -298,6 +299,10 @@ int main(int argc, char *argv[])
 
     SplashScreenTests test28;
     if (QTest::qExec(&test28) != 0)
+        fInvalid = true;
+
+    SendFeeNegotiatorTests test29;
+    if (QTest::qExec(&test29) != 0)
         fInvalid = true;
 
     return fInvalid;
