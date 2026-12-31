@@ -4,8 +4,10 @@
 
 #include "qt/test/guiutiltests.h"
 
+#include "interfaces/wallet_tx_channel.h"
 #include "qt/guiutil.h"
 #include "qt/overviewpage.h"
+#include "qt/transactiondesc.h"
 #include "qt/voting/pollwizardsummarypage.h"
 #include "qt/voting/votewizardsummarypage.h"
 #include "util.h"
@@ -16,6 +18,7 @@
 #include <QSettings>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QWidget>
 
 #include <string>
@@ -255,4 +258,30 @@ void GUIUtilTests::pollTitleLabelsShowPlainText()
 
     const PollWizardSummaryPage poll_summary;
     QCOMPARE(format_of(poll_summary, "pollTitleLabel"), Qt::PlainText);
+}
+
+void GUIUtilTests::transactionDetailsShowPlainText()
+{
+    // Each text holds markup, and a number to tell the fields apart.
+    const auto text = [](int field) { return QStringLiteral("<b>field %1</b> & more").arg(field); };
+
+    GRC::WalletTxDetail detail;
+    detail.found = true;
+    detail.source = GRC::WalletTxDetail::Source::CoinStake;
+    detail.is_generated = true;
+    detail.stake_info.emplace_back(text(1).toStdString(), text(2).toStdString());
+    detail.txid = text(3).toStdString();
+    detail.has_block_hash = true;
+    detail.block_hash = text(4).toStdString();
+    detail.inputs.emplace_back();
+    detail.inputs.back().has_address = true;
+    detail.inputs.back().address = text(5).toStdString();
+
+    // The window shows this HTML; the reader has to see each text as it is.
+    QTextDocument document;
+    document.setHtml(TransactionDesc::toHTML(detail));
+    const QString shown = document.toPlainText();
+    for (int field = 1; field <= 5; ++field) {
+        QVERIFY2(shown.contains(text(field)), qPrintable(QStringLiteral("field %1 in: %2").arg(field).arg(shown)));
+    }
 }
