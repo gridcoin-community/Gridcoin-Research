@@ -89,6 +89,14 @@ Item {
             if (Shell.quitRequested) return
             if (mainWindow) showMainWindow()
         }
+        // WalletPrompts shows both in the main window. A sent or aborted
+        // request carries no message.
+        function onUriRejected(title, text) {
+            if (mainWindow && !Shell.quitRequested) showMainWindow()
+        }
+        function onFinished(id, outcome, title, message, txid) {
+            if (message !== "" && mainWindow && !Shell.quitRequested) showMainWindow()
+        }
     }
 
     // The researcher wizard. Its window belongs to the root, so the tray can
@@ -103,6 +111,23 @@ Item {
             showMainWindow()
         }
         function onResultAfterClose(title, text) {
+            if (!Shell.quitRequested) showMainWindow()
+        }
+    }
+
+    // A vote or a poll that was not sent, and an address-book change that
+    // failed, when nobody waited for it. WalletPrompts shows both in the main
+    // window. One that was sent leaves a hidden window hidden.
+    Connections {
+        target: PollActions
+        function onResultAfterClose(title, text, failed) {
+            if (failed && !Shell.quitRequested) showMainWindow()
+        }
+    }
+
+    Connections {
+        target: AddressBook
+        function onFailedUnattended(title, message) {
             if (!Shell.quitRequested) showMainWindow()
         }
     }

@@ -26,6 +26,7 @@ private Q_SLOTS:
     void secondRequestActivatesTheWizard();
     void wizardDoesNotOpenAfterAQuit();
     void wizardNoticesShowInTheMainWindow();
+    void unattendedFailuresShowInTheMainWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_ROOTWIRINGTESTS_H

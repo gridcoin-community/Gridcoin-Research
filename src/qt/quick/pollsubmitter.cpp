@@ -407,10 +407,10 @@ void PollSubmitter::finish(Outcome outcome, const QString& text, const QString& 
     if (outcome == Sent) {
         emit resultAfterClose(request.poll ? QCoreApplication::translate("PollWizardSummaryPage", "Poll Created")
                                            : QCoreApplication::translate("VoteWizardSummaryPage", "Vote Submitted"),
-                              request.title + QStringLiteral("\n\n") + txid);
+                              request.title + QStringLiteral("\n\n") + txid, false);
     } else {
         emit resultAfterClose(request.poll ? tr("Your poll was not created") : tr("Your vote was not sent"),
-                              request.title + QStringLiteral("\n\n") + text);
+                              request.title + QStringLiteral("\n\n") + text, true);
     }
 }
 

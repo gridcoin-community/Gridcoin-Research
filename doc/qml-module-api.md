@@ -238,7 +238,7 @@ close at any time.
 | `confirmFee(id, yes)` | invokable | Answers it. False when the request does not wait for that answer. `finished` may come from inside the call: `Aborted` for no, `Busy` when another wallet operation is open. |
 | `windowClosed(id)` | invokable | The user closed the window of the request `id`. Nothing is sent unless the send was under way already; its result is then told through `resultAfterClose`. Not to be called for a window that is only hidden. |
 | `finished(id, outcome, text, txid)` | signal | The request ended. `text` is the reason for `Failed` and `Busy`; `txid` is set for `Sent`. A connection lost during the send, or while a poll's fee is read, brings no signal, and the request stays open until the detach; the vote or the poll may have been sent. |
-| `resultAfterClose(title, text)` | signal | The result of a send whose window was closed. Plain text. |
+| `resultAfterClose(title, text, failed)` | signal | The result of a send whose window was closed. Plain text. The main window shows it; the root brings that window up when `failed` is true. |
 | `requestChanged` | signal | `requestId` or `unlockId` changed. |
 
 `AboutInfo` (singleton): the About window's version, copyright and version-information
@@ -406,7 +406,7 @@ every other request, but for the passphrase check, which is `WalletOps`', and a 
 | `abandon(id)` | invokable | Nobody waits for the change `id` any more. A new address whose first draw has not ended yet then asks for no passphrase, and a failure is told through `failedUnattended`. A change already sent goes on. |
 | `finished(id, outcome, message, address)` | signal | The change `id` ended. The message is plain text, empty for `Done`, `Unchanged` and `Cancelled`; the address is the entry's when the outcome is `Done`. |
 | `unbookedReady(id, addresses)` | signal | The answer to `requestUnbooked`, sorted. |
-| `failedUnattended(title, message)` | signal | A change nobody waited for ended in a failure. `WalletPrompts.qml` shows it. |
+| `failedUnattended(title, message)` | signal | A change nobody waited for ended in a failure. `WalletPrompts.qml` shows it in the main window, which the root brings up for it. |
 | `busyChanged` | signal | The matching property changed. |
 
 Each request returns an id from 1, or 0 when unattached, when the runner, closed at quit, refuses it, or, but for
@@ -934,9 +934,10 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `visible` or `visibility` given to `createObject`, so those are left to review. A later
   change that writes a window's state from another file follows the same rule.
 - Stacking: only the root's `showMainWindow()` raises the main window, for a tray click and an
-  accepted URI too, for the wizard's out-of-sync notice, for a wizard save that failed after
-  the close, and at the wizard's end. It then raises
-  an open core message, the wallet's notices and, last, the application's modal window, and
+  accepted or rejected URI too, for the wizard's out-of-sync notice, for a failed send, for a
+  wizard save, a vote, a poll or an address-book change that failed with nobody waiting for it, and
+  at the wizard's end. It then raises an open core message, the wallet's notices and, last, the
+  application's modal window, and
   requests activation only for the window it raised last: X11 carries out the activation of a
   window that is being shown once it has appeared, after the raises. A core message, a wallet
   notice, the About window, its version window, the researcher wizard and a window opened

@@ -1,9 +1,11 @@
 /*
     The wallet operations' prompts: the send confirmation, the fee question,
     the send result, a rejected URI, the out-of-sync warning, an address-book
-    change that failed when nobody waited for it, the result of a vote whose
-    window was closed, and the researcher wizard's notices. They live in the
-    main window, so a prompt never closes with the view that asked for it.
+    change that failed when nobody waited for it, the result of a vote or a
+    new poll whose window was closed, and the researcher wizard's notices. They
+    live in the main window, so a prompt never closes with the view that asked
+    for it. The root shows a hidden main window for a failure and for a rejected
+    URI, and leaves it hidden for a vote or a poll that was sent.
 */
 import QtQuick
 import Gridcoin.Qml

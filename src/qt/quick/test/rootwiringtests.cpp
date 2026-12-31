@@ -11,9 +11,12 @@
 
 #include <interfaces/researcher.h>
 #include <qt/guifrontend.h>
+#include <qt/quick/addressbookadapter.h>
+#include <qt/quick/pollsubmitter.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/researchersetup.h>
+#include <qt/quick/sendadapter.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
 
@@ -909,6 +912,68 @@ void QmlRootWiringTests::wizardNoticesShowInTheMainWindow()
     main->hide();
     bench.fe.provider().shell().setQuitRequested();
     emit bench.setup().resultAfterClose(QStringLiteral("t"), QStringLiteral("not saved"));
+    qml_test::PumpFor(200ms);
+    QVERIFY(!main->isVisible());
+}
+
+void QmlRootWiringTests::unattendedFailuresShowInTheMainWindow()
+{
+    WizardBench bench;
+    QVERIFY2(bench.start(false), "the root did not load");
+    QPointer<QQuickWindow> main = RootWindow(bench.fe, "mainWindow");
+    QVERIFY(main);
+    QObject* prompt = main->findChild<QObject*>(QStringLiteral("resultPrompt"));
+    QVERIFY(prompt);
+    PollSubmitter& polls = bench.fe.provider().pollActions();
+    AddressBookAdapter& book = bench.fe.provider().addressBook();
+    SendAdapter& sends = bench.fe.provider().sendAdapter();
+    const auto shown = [&](const char* text) {
+        return qml_test::PumpUntil([&] { return main->isVisible() && prompt->property("visible").toBool() &&
+                                                prompt->property("text").toString() == QLatin1String(text); },
+                                   qml_test::WAIT_BOUND);
+    };
+    const auto put_away = [&] {
+        QMetaObject::invokeMethod(prompt, "close");
+        return qml_test::PumpUntil([&] { return !prompt->property("visible").toBool(); }, qml_test::WAIT_BOUND);
+    };
+
+    main->hide();
+    emit polls.resultAfterClose(QStringLiteral("t"), QStringLiteral("not sent"), true);
+    QVERIFY2(shown("not sent"), "the failed vote was not shown");
+    QVERIFY(put_away());
+
+    main->hide();
+    emit book.failedUnattended(QStringLiteral("t"), QStringLiteral("not deleted"));
+    QVERIFY2(shown("not deleted"), "the failed change was not shown");
+    QVERIFY(put_away());
+
+    main->hide();
+    emit sends.finished(1, SendAdapter::Failed, QStringLiteral("t"), QStringLiteral("no coins"), QString());
+    QVERIFY2(shown("no coins"), "the failed send was not shown");
+    QVERIFY(put_away());
+
+    main->hide();
+    emit sends.uriRejected(QStringLiteral("t"), QStringLiteral("bad link"));
+    QVERIFY2(shown("bad link"), "the rejected URI was not shown");
+    QVERIFY(put_away());
+
+    // One that was sent waits until the user comes back.
+    main->hide();
+    emit sends.finished(2, SendAdapter::Sent, QString(), QString(), QStringLiteral("beef"));
+    emit polls.resultAfterClose(QStringLiteral("t"), QStringLiteral("sent"), false);
+    qml_test::PumpFor(200ms);
+    QVERIFY(!main->isVisible());
+    main->show();
+    QVERIFY2(shown("sent"), "the sent vote was not shown");
+    QVERIFY(put_away());
+
+    // After a quit request the window stays hidden.
+    main->hide();
+    bench.fe.provider().shell().setQuitRequested();
+    emit polls.resultAfterClose(QStringLiteral("t"), QStringLiteral("not sent"), true);
+    emit book.failedUnattended(QStringLiteral("t"), QStringLiteral("not deleted"));
+    emit sends.finished(3, SendAdapter::Failed, QStringLiteral("t"), QStringLiteral("no coins"), QString());
+    emit sends.uriRejected(QStringLiteral("t"), QStringLiteral("bad link"));
     qml_test::PumpFor(200ms);
     QVERIFY(!main->isVisible());
 }

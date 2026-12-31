@@ -1251,6 +1251,7 @@ void QmlPollWiringTests::closedDuringSend()
     QObject* prompt = root.child("resultPrompt");
     QVERIFY(prompt);
     QSignalSpy opened(prompt, SignalOf(prompt, "aboutToShow()"));
+    QSignalSpy after_close(&root.fe.provider().pollActions(), &PollSubmitter::resultAfterClose);
     root.harness.voting_manager.m_vote_latch = &root.latch;
 
     const std::vector<interfaces::VotingSubmitResult> results{{Status::OK, "beef", ""},
@@ -1268,6 +1269,8 @@ void QmlPollWiringTests::closedDuringSend()
         root.latch.open = true;
 
         QVERIFY(root.waitShown(prompt, true));
+        QCOMPARE(after_close.count(), count);
+        QCOMPARE(after_close.last().at(2).toBool(), result.status != Status::OK);
         QCOMPARE(prompt->property("title").toString(), result.status == Status::OK
                                                             ? QStringLiteral("Vote Submitted")
                                                             : QStringLiteral("Your vote was not sent"));

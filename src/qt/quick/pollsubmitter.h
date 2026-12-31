@@ -130,8 +130,9 @@ signals:
     //! set for Sent.
     void finished(quint64 id, PollSubmitter::Outcome outcome, const QString& text, const QString& txid);
     //! The result of a send whose window was closed meanwhile, for a message.
-    //! Its text holds the poll's title, so it is plain text.
-    void resultAfterClose(const QString& title, const QString& text);
+    //! Its text holds the poll's title, so it is plain text. `failed` is false
+    //! for a vote or a poll that was sent.
+    void resultAfterClose(const QString& title, const QString& text, bool failed);
 
 private:
     //! What a request waits for. Once the send was posted it can no longer be
