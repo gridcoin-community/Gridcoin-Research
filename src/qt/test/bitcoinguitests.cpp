@@ -5,6 +5,7 @@
 #include "qt/test/bitcoinguitests.h"
 
 #include "qt/bitcoingui.h"
+#include "qt/upgradeqt.h"
 
 #include <QString>
 
@@ -133,6 +134,39 @@ void BitcoinGUITests::autoUnlockActionShownOnlyInMultiprocessWithAStore()
     QVERIFY(!GetAutoUnlockStatus().supported);
     QVERIFY(!BitcoinGUI::AutoUnlockActionVisible(/*multiprocess=*/true, [] { return GetAutoUnlockStatus(); }));
 #endif
+}
+
+void BitcoinGUITests::requestedResetFollowsStartAndStop_data()
+{
+    using Action = UpgradeQt::ResetAction;
+
+    QTest::addColumn<bool>("requested");
+    QTest::addColumn<bool>("core_started");
+    QTest::addColumn<bool>("stop_requested");
+    QTest::addColumn<int>("expected");
+
+    const auto row = [](const char* name, bool requested, bool core_started, bool stop_requested, Action expected) {
+        QTest::newRow(name) << requested << core_started << stop_requested << static_cast<int>(expected);
+    };
+
+    row("nothing requested, failed start", false, false, false, Action::None);
+    row("nothing requested, failed start, stop", false, false, true, Action::None);
+    row("nothing requested, running", false, true, false, Action::None);
+    row("nothing requested, running, stop", false, true, true, Action::None);
+    row("damaged data, message read", true, false, false, Action::Delete);
+    row("damaged data, stop during the message", true, false, true, Action::Keep);
+    row("reset from the menu", true, true, false, Action::Delete);
+    row("reset from the menu, stop while quitting", true, true, true, Action::DeleteQuietly);
+}
+
+void BitcoinGUITests::requestedResetFollowsStartAndStop()
+{
+    QFETCH(bool, requested);
+    QFETCH(bool, core_started);
+    QFETCH(bool, stop_requested);
+    QFETCH(int, expected);
+
+    QCOMPARE(static_cast<int>(UpgradeQt::DecideReset(requested, core_started, stop_requested)), expected);
 }
 
 // Windows sends the session-end messages to the window procedure, and Qt's
