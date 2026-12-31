@@ -686,6 +686,8 @@ Window {
                 onPaint: {
                     var ctx = getContext("2d")
                     ctx.reset()
+                    // On a scaled display the default joins put a tip on a narrow peak, above its value.
+                    ctx.lineJoin = "bevel"
                     ctx.fillStyle = graphColor
                     ctx.fillRect(0, 0, width, height)
                     if (maxRate <= 0) return

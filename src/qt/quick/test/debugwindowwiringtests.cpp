@@ -44,6 +44,7 @@
 #include <QPointF>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QString>
@@ -885,6 +886,11 @@ void QmlDebugWindowWiringTests::canvasGetsSamples()
     QVERIFY(canvas->setProperty("axisColor", other));
     picture = debug.window()->grabWindow();
     QVERIFY2(line_at(10, other), "the grid kept the old theme's color");
+
+    // On a scaled display the default joins put a tip on a narrow peak. Without
+    // scaling Qt draws these lines without joins, so look at the setting.
+    QQmlExpression join(QQmlEngine::contextForObject(canvas), canvas, QStringLiteral("getContext(\"2d\").lineJoin"));
+    QCOMPARE(join.evaluate().toString(), QStringLiteral("bevel"));
 }
 
 void QmlDebugWindowWiringTests::suppressedTrafficIsTold()
