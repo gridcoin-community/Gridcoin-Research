@@ -203,7 +203,8 @@ public:
     //! Reset refetch and the PR5 scroll fetch — see \ref RowsResult.
     RowsResult getRows(int viewId, int first, int count);
 
-    //! Qt thread: ALL accepted rows of \p viewId in view order, plus the same
+    //! Qt thread, or the QML module's serial thread (cs_store serializes them):
+    //! ALL accepted rows of \p viewId in view order, plus the same
     //! metadata as getRows, under ONE cs_store hold. CAP-INDEPENDENT — iterates the
     //! full accepted set (totalAccepted), not the served window — so a CSV export
     //! covers every matching row even if a finite served cap is ever introduced

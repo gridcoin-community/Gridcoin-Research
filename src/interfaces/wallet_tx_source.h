@@ -28,9 +28,9 @@ namespace interfaces {
 //! lifecycle property: the source's ctor/dtor is the attach/detach).
 //!
 //! Threading: the up-channel methods (registerView/getRows/...) are called on
-//! the GUI thread. The QML module calls four of them, setViewSort,
-//! setViewFilter, setViewLimit and rowForKey, from its serial thread; the store
-//! serializes these and getRows under cs_store. Events are produced on core
+//! the GUI thread. The QML module calls five of them, setViewSort,
+//! setViewFilter, setViewLimit, rowForKey and getAllRows, from its serial
+//! thread; the store serializes these and getRows under cs_store. Events are produced on core
 //! threads under core locks and pulled by the GUI's periodic drainEvents().
 //! The seqno/viewId/epoch keys on the event and result value types make the
 //! drain/fetch race-free (see GRC::RowsResult). Only value types cross this
@@ -68,7 +68,8 @@ public:
     virtual GRC::RowsResult getRows(int view_id, int first, int count) = 0;
 
     //! ALL accepted rows of \p view_id in view order, cap-independent (CSV
-    //! export covers every matching row even under a served-window cap).
+    //! export covers every matching row even under a served-window cap). The QML
+    //! module calls this from its serial thread.
     virtual GRC::RowsResult getAllRows(int view_id) = 0;
 
     //! The accepted-view row of the record identified by (\p hash, \p idx), or

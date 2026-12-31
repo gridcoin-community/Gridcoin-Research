@@ -65,6 +65,19 @@ private Q_SLOTS:
     void eachSearchHasItsOwnTries();
     void choiceDuringASortIsKept();
     void dateChosenAgainIsReadAgain();
+    void customRange();
+    void copyTexts();
+    void exportMatchesWidgets();
+    void exportHasTheFiltersOfTheCall();
+    void exportToMissingFolder();
+    void exportFailureKeepsOldFile();
+    void exportAsksBeforeReplacing();
+    void exportKeepsAFileThatCame();
+    void exportPaths();
+    void exportInAFlatpak();
+    void writeWaitsOnThePool();
+    void startedWriteIsFinished();
+    void quitDropsQueuedExport();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_TRANSACTIONHISTORYTESTS_H

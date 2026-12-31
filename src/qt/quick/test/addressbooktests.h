@@ -28,6 +28,7 @@ private Q_SLOTS:
 
     void listsSplitByType();
     void pickerReceivingIsItsOwn();
+    void entryOfAnAddress();
     void searchLabelAndAddress();
     void sortOrders();
     void listsFollowTheWallet();

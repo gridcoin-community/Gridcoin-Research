@@ -468,6 +468,18 @@ quint64 AddressBookAdapter::requestUnbooked()
     return posted ? id : 0;
 }
 
+QVariantMap AddressBookAdapter::entry(const QString& address) const
+{
+    const AddressTableModel* table = m_wallet ? m_wallet->getAddressTableModel() : nullptr;
+    const int row = table && !address.isEmpty() ? table->lookupAddress(address) : -1;
+    const QModelIndex label = row < 0 ? QModelIndex() : table->index(row, AddressTableModel::Label, QModelIndex());
+    return {
+        {QStringLiteral("found"), label.isValid()},
+        {QStringLiteral("receiving"), label.data(AddressTableModel::TypeRole).toString() == AddressTableModel::Receive},
+        {QStringLiteral("label"), label.data(Qt::EditRole).toString()},
+    };
+}
+
 void AddressBookAdapter::abandon(quint64 id)
 {
     if (isOpen(id, m_epoch)) m_request->unattended = true;

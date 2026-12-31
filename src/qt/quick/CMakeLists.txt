@@ -64,6 +64,8 @@ qt_add_qml_module(gridcoinqml
         addressbookadapter.h
         walletbackup.cpp
         walletbackup.h
+        historyexport.cpp
+        historyexport.h
         networkadapter.cpp
         networkadapter.h
         debuginfo.cpp

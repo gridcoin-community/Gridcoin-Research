@@ -39,6 +39,7 @@
 #include <QTranslator>
 #include <QUrl>
 #include <QVariant>
+#include <QVariantMap>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -482,6 +483,32 @@ void QmlAddressBookTests::pickerReceivingIsItsOwn()
 
     f.adapter.detach();
     QCOMPARE(list.count(), 0);
+}
+
+void QmlAddressBookTests::entryOfAnAddress()
+{
+    qml_test::Watchdog watchdog("QmlAddressBookTests::entryOfAnAddress");
+    BookFixture f([](AddressFakeWallet& wallet) {
+        wallet.fill(Std(1), "mine", true);
+        wallet.fill(Std(2), "theirs", false);
+        wallet.fill(Std(3), "", false);
+    });
+    // A search does not hide an entry from it.
+    f.adapter.receiving()->setFilterText(QStringLiteral("nothing"));
+    f.adapter.sending()->setFilterText(QStringLiteral("nothing"));
+    const auto entry = [&](const QString& address) {
+        const QVariantMap map = f.adapter.entry(address);
+        return QStringLiteral("%1 %2 %3").arg(map.value(QStringLiteral("found")).toBool())
+            .arg(map.value(QStringLiteral("receiving")).toBool()).arg(map.value(QStringLiteral("label")).toString());
+    };
+    QCOMPARE(entry(Address(1)), QStringLiteral("1 1 mine"));
+    QCOMPARE(entry(Address(2)), QStringLiteral("1 0 theirs"));
+    QCOMPARE(entry(Address(3)), QStringLiteral("1 0 "));
+    QCOMPARE(entry(Address(4)), QStringLiteral("0 0 "));
+    QCOMPARE(entry(QString()), QStringLiteral("0 0 "));
+    f.runner.drain();
+    f.adapter.detach();
+    QCOMPARE(entry(Address(1)), QStringLiteral("0 0 "));
 }
 
 void QmlAddressBookTests::searchLabelAndAddress()

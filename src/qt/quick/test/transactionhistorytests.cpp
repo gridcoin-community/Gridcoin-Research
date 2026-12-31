@@ -13,6 +13,7 @@
 #include <interfaces/wallet_tx_filter.h>
 #include <interfaces/wallet_tx_record.h>
 #include <qt/bitcoinunits.h>
+#include <qt/csvmodelwriter.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/quick/qmlcallrunner.h>
@@ -21,29 +22,44 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 
+#include <QAbstractTableModel>
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QIODevice>
 #include <QList>
+#include <QLocale>
 #include <QMetaType>
 #include <QModelIndex>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
+#include <QTranslator>
+#include <QUrl>
 #include <QVariant>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef WIN32
+#include <test/file_size_limit_guard.h>
+#endif
 
 namespace {
 
@@ -93,7 +109,8 @@ bool PumpPast(std::chrono::milliseconds span)
 class Bench
 {
 public:
-    Bench() : harness(std::make_unique<qt_test::QmlFakeWallet>(), &source), runner(TestPolicy())
+    explicit Bench(std::unique_ptr<qt_test::QmlFakeWallet> wallet = std::make_unique<qt_test::QmlFakeWallet>())
+        : harness(std::move(wallet), &source), runner(TestPolicy())
     {
         // No case may pass because the periodic drain came at the right time.
         const auto timers = harness.wallet_model.findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
@@ -107,10 +124,10 @@ public:
     Bench(const Bench&) = delete;
     Bench& operator=(const Bench&) = delete;
 
-    void attach()
+    void attach(bool folder_only = false)
     {
         (void)source.drainEvents(source.pending());
-        history.attach(harness.wallet_model, &harness.options, runner);
+        history.attach(harness.wallet_model, &harness.options, runner, folder_only);
         source.clearCalls();
     }
 
@@ -188,6 +205,115 @@ QString TxId(int n)
 {
     return QString::fromStdString(HashOf(n).GetHex());
 }
+
+//! A wallet whose address book has labels, for the Widgets page's formatter.
+class LabelWallet : public qt_test::QmlFakeWallet
+{
+public:
+    explicit LabelWallet(std::map<std::string, std::string> labels) : m_labels(std::move(labels)) {}
+    bool getAddressLabel(const std::string& address, std::string& label_out) override
+    {
+        ++m_address_label_calls;
+        const auto it = m_labels.find(address);
+        if (it == m_labels.end()) return false;
+        label_out = it->second;
+        return true;
+    }
+
+private:
+    const std::map<std::string, std::string> m_labels;
+};
+
+//! The rows the Widgets page gives to CSVModelWriter.
+class WidgetsRows : public QAbstractTableModel
+{
+public:
+    WidgetsRows(std::vector<TransactionRecord> rows, const TransactionTableModel& table)
+        : m_rows(std::move(rows)), m_table(table) {}
+    int rowCount(const QModelIndex& = QModelIndex()) const override { return static_cast<int>(m_rows.size()); }
+    int columnCount(const QModelIndex& = QModelIndex()) const override { return m_table.columnCount(QModelIndex()); }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        return m_table.formatRole(&m_rows.at(index.row()), index.column(), role);
+    }
+
+private:
+    const std::vector<TransactionRecord> m_rows;
+    const TransactionTableModel& m_table;
+};
+
+QByteArray Bytes(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("<not readable>");
+}
+
+bool Put(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+//! Every file in a folder, also a hidden one.
+QStringList Files(const QString& folder)
+{
+    return QDir(folder).entryList(QDir::Files | QDir::Hidden | QDir::System);
+}
+
+//! The addresses in an exported file, in its order.
+QStringList ExportedAddresses(const QString& path)
+{
+    QStringList out;
+    const QStringList lines = QString::fromUtf8(Bytes(path)).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (int i = 1; i < lines.size(); ++i) out << lines.at(i).section(QStringLiteral("\",\""), 4, 4);
+    return out;
+}
+
+//! Holds an export at its first header text, on the pool's thread: the file is
+//! open by then and not written yet.
+class HeldHeader : public QTranslator
+{
+public:
+    mutable std::atomic<bool> entered{false};
+    mutable qt_test::FakeLatch latch;
+
+    bool isEmpty() const override { return false; }
+    QString translate(const char* context, const char* source, const char*, int) const override
+    {
+        if (QThread::currentThread() != qApp->thread() && qstrcmp(context, "TransactionView") == 0 &&
+            qstrcmp(source, "Confirmed") == 0) {
+            entered = true;
+            latch.wait();
+        }
+        return QString();
+    }
+};
+
+//! Occupies every thread of the global pool until it goes out of scope or
+//! release() is called.
+class BusyPool
+{
+public:
+    BusyPool()
+    {
+        QThreadPool* pool = QThreadPool::globalInstance();
+        for (int i = pool->maxThreadCount(); i > 0; --i) {
+            const std::shared_ptr<qt_test::FakeLatch> latch = m_latch;
+            pool->start([latch] { latch->wait(); });
+        }
+    }
+    ~BusyPool() { release(); }
+    BusyPool(const BusyPool&) = delete;
+    BusyPool& operator=(const BusyPool&) = delete;
+    void release()
+    {
+        m_latch->open = true;
+        QThreadPool::globalInstance()->waitForDone();
+    }
+
+private:
+    const std::shared_ptr<qt_test::FakeLatch> m_latch{std::make_shared<qt_test::FakeLatch>()};
+};
 
 //! The dataChanged signals that start in column 0, the one QML reads.
 QList<QList<QVariant>> ColumnZero(const QSignalSpy& changed)
@@ -404,7 +530,7 @@ void QmlTransactionHistoryTests::filterRoundTrip()
     QSignalSpy dates(&history, &TransactionHistory::dateIndexChanged);
     QSignalSpy chosen_types(&history, &TransactionHistory::typeIndexChanged);
     QSignalSpy sorted(&history, &TransactionHistory::sortChanged);
-    history.setDateIndex(6);
+    history.setDateIndex(7);
     history.setDateIndex(-1);
     history.setTypeIndex(static_cast<int>(history.typeChoices().size()));
     history.setTypeIndex(-1);
@@ -426,7 +552,9 @@ void QmlTransactionHistoryTests::datePresets()
     Bench bench;
     QCOMPARE(bench.history.dateChoices(),
              (QStringList{QStringLiteral("All Time"), QStringLiteral("Today"), QStringLiteral("This week"),
-                          QStringLiteral("This month"), QStringLiteral("Last month"), QStringLiteral("This year")}));
+                          QStringLiteral("This month"), QStringLiteral("Last month"), QStringLiteral("This year"),
+                          QStringLiteral("Range...")}));
+    QCOMPARE(bench.history.customDateIndex(), 6);
 
     struct Case {
         const char* name;
@@ -1130,7 +1258,7 @@ void QmlTransactionHistoryTests::detachDropsDeliveries()
     QVERIFY(qml_test::PumpUntil([&] { return lookups == 1; }, qml_test::WAIT_BOUND));
     history.detach();
     QCOMPARE(bench.source.m_unregistered_detailed.load(), 2);
-    history.attach(bench.harness.wallet_model, &bench.harness.options, bench.runner);
+    history.attach(bench.harness.wallet_model, &bench.harness.options, bench.runner, false);
     history.focusTransaction(TxId(6));
     lookup_latch.open = true;
     QVERIFY(bench.settle());
@@ -1938,4 +2066,468 @@ void QmlTransactionHistoryTests::dateChosenAgainIsReadAgain()
     QVERIFY(bench.settle());
     QCOMPARE(static_cast<int>(bench.source.filterCalls().size()), 1);
     QCOMPARE(changed.count(), 0);
+}
+
+void QmlTransactionHistoryTests::customRange()
+{
+    Bench bench;
+    const QDate first(2026, 3, 10);
+    const QDate last(2026, 3, 12);
+    const auto start = [](const QDate& day) { return int64_t{GUIUtil::StartOfDay(day).toSecsSinceEpoch()}; };
+    QVERIFY(bench.source.insert({MakeRecord(1, start(first) - 1, COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(2, start(first), COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(3, start(last), COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(4, start(last.addDays(1)) - 1, COIN)}));
+    QVERIFY(bench.source.insert({MakeRecord(5, start(last.addDays(1)) + 1, COIN)}));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+
+    // It starts with the last week.
+    QCOMPARE(history.rangeTo(), QDate::currentDate().toString(Qt::ISODate));
+    QCOMPARE(history.rangeFrom(), QDate::currentDate().addDays(-7).toString(Qt::ISODate));
+
+    // Both days are included.
+    QSignalSpy chosen(&history, &TransactionHistory::dateIndexChanged);
+    QSignalSpy range(&history, &TransactionHistory::rangeChanged);
+    QVERIFY(history.setDateRange(QStringLiteral("2026-03-10"), QStringLiteral("2026-03-12")));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), (QStringList{QStringLiteral("addr4"), QStringLiteral("addr3"), QStringLiteral("addr2")}));
+    QCOMPARE(history.dateIndex(), history.customDateIndex());
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(range.count(), 1);
+    QVERIFY2(history.rangeText().contains(QLocale().toString(first, QLocale::ShortFormat)), qPrintable(history.rangeText()));
+    QVERIFY2(history.rangeText().endsWith(QLocale().toString(last, QLocale::ShortFormat)), qPrintable(history.rangeText()));
+
+    // One day is a range.
+    QVERIFY(history.setDateRange(QStringLiteral("2026-03-12"), QStringLiteral("2026-03-12")));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), (QStringList{QStringLiteral("addr4"), QStringLiteral("addr3")}));
+
+    // An end before the start and a text that is no day change nothing.
+    bench.source.clearCalls();
+    QVERIFY(!history.setDateRange(QStringLiteral("2026-03-12"), QStringLiteral("2026-03-11")));
+    QVERIFY(!history.setDateRange(QStringLiteral("2026-02-30"), QStringLiteral("2026-03-11")));
+    QVERIFY(!history.setDateRange(QString(), QStringLiteral("2026-03-11")));
+    QVERIFY(!history.setDateRange(QStringLiteral("2026-03-10 x"), QStringLiteral("2026-03-11")));
+    QVERIFY(!history.setDateRange(QStringLiteral("2026-03-10"), QStringLiteral("tomorrow")));
+    QVERIFY(bench.settle());
+    QVERIFY(bench.source.filterCalls().empty());
+    QCOMPARE(history.rangeFrom(), QStringLiteral("2026-03-12"));
+
+    // The choice shows the range set last.
+    history.setDateIndex(0);
+    QVERIFY(bench.settle());
+    QCOMPARE(history.rowCount(), 5);
+    history.setDateIndex(history.customDateIndex());
+    QVERIFY(bench.settle());
+    QCOMPARE(history.dateIndex(), history.customDateIndex());
+    QCOMPARE(history.rowCount(), 2);
+}
+
+void QmlTransactionHistoryTests::copyTexts()
+{
+    Bench bench;
+    std::vector<TransactionRecord> parts = Parts(1, 1000, T0);
+    for (TransactionRecord& part : parts) part.label = "label of " + part.address;
+    QVERIFY(bench.source.insert(parts));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+    QCOMPARE(history.currentTxId(), QString());
+    QCOMPARE(history.currentAmount(), QString());
+
+    history.setCurrentRow(3);
+    const TransactionRecord chosen = bench.source.getAllRows(GRC::VIEW_DETAILED).records.at(3);
+    const QString address = QString::fromStdString(chosen.address);
+    const auto shows_chosen = [&](int unit) {
+        return history.currentAddress() == address && history.currentLabel() == QStringLiteral("label of ") + address &&
+               history.currentAmount() == BitcoinUnits::format(unit, chosen.credit) && history.currentTxId() == TxId(1);
+    };
+    QVERIFY(shows_chosen(BitcoinUnits::BTC));
+
+    // Also once the row is no longer among those held.
+    history.reportVisibleRows(800, 824);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(800) && !bench.loaded(3); }, qml_test::WAIT_BOUND));
+    QVERIFY(shows_chosen(BitcoinUnits::BTC));
+
+    // The amount follows the display unit.
+    QSignalSpy changed(&history, &TransactionHistory::currentTextsChanged);
+    bench.harness.options.setData(bench.harness.options.index(OptionsModel::DisplayUnit),
+                                  static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    QVERIFY(shows_chosen(BitcoinUnits::mBTC));
+    QCOMPARE(changed.count(), 1);
+
+    // A row that is not held yet has no texts until it is read.
+    history.setCurrentRow(3);
+    history.setCurrentRow(500);
+    QVERIFY(!bench.loaded(500));
+    QCOMPARE(history.currentTxId(), QString());
+    QCOMPARE(history.currentAddress(), QString());
+    history.reportVisibleRows(495, 519);
+    QVERIFY(qml_test::PumpUntil([&] { return bench.loaded(500); }, qml_test::WAIT_BOUND));
+    QCOMPARE(history.currentTxId(), TxId(1));
+    QVERIFY(history.currentAddress() != address);
+
+    // The transaction leaves the list.
+    QVERIFY(bench.source.remove(HashOf(1)));
+    bench.drain();
+    QCOMPARE(history.currentRow(), -1);
+    QCOMPARE(history.currentTxId(), QString());
+    QCOMPARE(history.currentAddress(), QString());
+}
+
+void QmlTransactionHistoryTests::exportMatchesWidgets()
+{
+    const std::vector<std::string> labels{"plain", "with \"quotes\"", "a, comma", "two\nlines", "\xc3\xa9\xe2\x82\xac", ""};
+    std::map<std::string, std::string> book;
+    std::vector<TransactionRecord> records;
+    int n = 0;
+    for (const std::string& label : labels) {
+        TransactionRecord record = MakeRecord(n, T0 + n, (n - 2) * COIN + 12345);
+        record.label = label;
+        if (!label.empty()) book[record.address] = label;
+        if (n % 2 == 1) {
+            record.status.status = TransactionStatus::Unconfirmed;
+            record.status.countsForBalance = false;
+        }
+        records.push_back(record);
+        ++n;
+    }
+    for (int mined = GRC::MinedType::UNKNOWN; mined <= GRC::MinedType::MRC_SEND; ++mined) {
+        TransactionRecord record = MakeRecord(n, T0 + n, 123456 * COIN);
+        record.type = TransactionRecord::Generated;
+        record.status.generated_type = static_cast<GRC::MinedType>(mined);
+        records.push_back(record);
+        ++n;
+    }
+    Bench bench(std::make_unique<LabelWallet>(book));
+    for (const TransactionRecord& record : records) QVERIFY(bench.source.insert({record}));
+    bench.harness.options.setData(bench.harness.options.index(OptionsModel::DisplayUnit),
+                                  static_cast<int>(BitcoinUnits::mBTC), Qt::EditRole);
+    bench.attach();
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+
+    // As TransactionView::exportClicked.
+    const QString reference = folder.filePath(QStringLiteral("widgets.csv"));
+    const WidgetsRows rows(bench.source.getAllRows(GRC::VIEW_DETAILED).records,
+                           *bench.harness.wallet_model.getTransactionTableModel());
+    CSVModelWriter writer(reference);
+    writer.setModel(&rows);
+    const auto title = [](const char* text) { return QCoreApplication::translate("TransactionView", text); };
+    writer.addColumn(title("Confirmed"), 0, TransactionTableModel::ConfirmedRole);
+    writer.addColumn(title("Date"), 0, TransactionTableModel::DateRole);
+    writer.addColumn(title("Type"), TransactionTableModel::Type, Qt::EditRole);
+    writer.addColumn(title("Label"), 0, TransactionTableModel::LabelRole);
+    writer.addColumn(title("Address"), 0, TransactionTableModel::AddressRole);
+    writer.addColumn(title("Amount"), 0, TransactionTableModel::FormattedAmountRole);
+    writer.addColumn(title("ID"), 0, TransactionTableModel::TxIDRole);
+    QVERIFY(writer.write());
+    const QByteArray expected = Bytes(reference);
+    QVERIFY(expected.contains("\"with \"\"quotes\"\"\""));
+    QVERIFY(expected.contains("\xc3\xa9\xe2\x82\xac"));
+
+    const QString path = folder.filePath(QStringLiteral("quick.csv"));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+    QSignalSpy failed(&bench.history, &TransactionHistory::exportFailed);
+    const int label_calls = bench.harness.wallet().m_address_label_calls;
+    QCOMPARE(bench.history.exportCsv(path, false), TransactionHistory::ExportStarted);
+    QVERIFY(bench.history.exporting());
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(!bench.history.exporting());
+    QVERIFY(finished.at(0).at(0).toBool());
+    QCOMPARE(failed.count(), 0);
+    QCOMPARE(Bytes(path), expected);
+    // It asked the wallet for no label.
+    QCOMPARE(bench.harness.wallet().m_address_label_calls.load(), label_calls);
+}
+
+void QmlTransactionHistoryTests::exportHasTheFiltersOfTheCall()
+{
+    Bench bench;
+    QVERIFY(bench.fill(30));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QSignalSpy finished(&history, &TransactionHistory::exportFinished);
+
+    // The first filter is still on its way when the second one, the sort and
+    // the export are asked for.
+    qt_test::FakeLatch latch;
+    qml_test::ScopeExit unlatch([&latch] { latch.open = true; });
+    std::atomic<int> entered{0};
+    bench.source.before_setViewFilter = [&] {
+        if (++entered == 1) latch.wait();
+    };
+    history.setSearchText(QStringLiteral("addr1"));
+    QVERIFY(qml_test::PumpUntil([&] { return entered == 1; }, qml_test::WAIT_BOUND));
+    history.setSearchText(QStringLiteral("addr2"));
+    history.setSort(BY_DATE, true);
+    QCOMPARE(history.exportCsv(path, false), TransactionHistory::ExportStarted);
+    // A change after the call is not in the file.
+    history.setSearchText(QStringLiteral("addr3"));
+    // One export at a time.
+    QCOMPARE(history.exportCsv(path, true), TransactionHistory::ExportUnavailable);
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
+    latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QStringList expected{QStringLiteral("addr2")};
+    for (int i = 20; i < 30; ++i) expected << QStringLiteral("addr%1").arg(i);
+    QCOMPARE(ExportedAddresses(path), expected);
+
+    // The list then shows the last filter.
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.shown(), QStringList{QStringLiteral("addr3")});
+}
+
+void QmlTransactionHistoryTests::exportToMissingFolder()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("missing/out.csv"));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+    QSignalSpy failed(&bench.history, &TransactionHistory::exportFailed);
+    QCOMPARE(bench.history.exportCsv(path, false), TransactionHistory::ExportStarted);
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(!finished.at(0).at(0).toBool());
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.at(0).at(0).toString(), QStringLiteral("Error exporting"));
+    QCOMPARE(failed.at(0).at(1).toString(), QStringLiteral("Could not write to file %1.").arg(QDir::toNativeSeparators(path)));
+    QVERIFY(!bench.history.exporting());
+}
+
+void QmlTransactionHistoryTests::exportFailureKeepsOldFile()
+{
+#ifdef WIN32
+    QSKIP("the file size limit is POSIX only");
+#else
+    Bench bench;
+    QVERIFY(bench.source.insert(Parts(1, 1000, T0)));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    const QByteArray old("an older export");
+    QVERIFY(Put(path, old));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+    QSignalSpy failed(&bench.history, &TransactionHistory::exportFailed);
+    bool ended = false;
+    {
+        // As on a full disk.
+        grc_test::FileSizeLimitGuard limit(4096);
+        if (bench.history.exportCsv(path, true) == TransactionHistory::ExportStarted) {
+            ended = qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND);
+        }
+    }
+    QVERIFY(ended);
+    QVERIFY(!finished.at(0).at(0).toBool());
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(Bytes(path), old);
+    QCOMPARE(Files(folder.path()), QStringList{QStringLiteral("out.csv")});
+#endif
+}
+
+void QmlTransactionHistoryTests::exportAsksBeforeReplacing()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    TransactionHistory& history = bench.history;
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    const QByteArray old("an older export");
+    QVERIFY(Put(path, old));
+    QSignalSpy finished(&history, &TransactionHistory::exportFinished);
+
+    QCOMPARE(history.exportCsv(path, false), TransactionHistory::ExportExists);
+    // Also when the suffix that the name gets makes it an existing one.
+    QCOMPARE(history.exportCsv(folder.filePath(QStringLiteral("out")), false), TransactionHistory::ExportExists);
+    QVERIFY(!history.exporting());
+    QVERIFY(SerialProbe(bench.runner));
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
+    QCOMPARE(Bytes(path), old);
+
+    QCOMPARE(history.exportCsv(path, true), TransactionHistory::ExportStarted);
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(static_cast<int>(ExportedAddresses(path).size()), 3);
+}
+
+void QmlTransactionHistoryTests::exportKeepsAFileThatCame()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+    QSignalSpy failed(&bench.history, &TransactionHistory::exportFailed);
+    QCOMPARE(bench.history.exportCsv(path, false), TransactionHistory::ExportStarted);
+    // The write is posted by the read's delivery, which needs the event loop.
+    const QByteArray other("somebody else's file");
+    QVERIFY(Put(path, other));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(!finished.at(0).at(0).toBool());
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(Bytes(path), other);
+    QCOMPARE(Files(folder.path()), QStringList{QStringLiteral("out.csv")});
+}
+
+void QmlTransactionHistoryTests::exportPaths()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    TransactionHistory& history = bench.history;
+    QTemporaryDir folder;
+    // Unattached.
+    QCOMPARE(history.exportCsv(folder.filePath(QStringLiteral("out.csv")), false), TransactionHistory::ExportUnavailable);
+    bench.attach();
+    QVERIFY(!history.exportFolderOnly());
+
+    for (const QString& path : {QString(), QStringLiteral("  "), QStringLiteral("out.csv"), folder.path(),
+                                folder.path() + QLatin1Char('/'), folder.filePath(QStringLiteral("new.folder/"))}) {
+        QVERIFY2(history.exportCsv(path, true) == TransactionHistory::ExportBadPath, qPrintable(path));
+    }
+    QVERIFY(QDir(folder.path()).mkdir(QStringLiteral("dir.csv")));
+    QCOMPARE(history.exportCsv(folder.filePath(QStringLiteral("dir")), true), TransactionHistory::ExportBadPath);
+    QVERIFY(!history.exporting());
+
+    // A name without a suffix gets one, another suffix stays.
+    QSignalSpy finished(&history, &TransactionHistory::exportFinished);
+    QCOMPARE(history.exportCsv(folder.filePath(QStringLiteral("a")), false), TransactionHistory::ExportStarted);
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(history.exportCsv(folder.filePath(QStringLiteral("b.txt")), false), TransactionHistory::ExportStarted);
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 2; }, qml_test::WAIT_BOUND));
+    QCOMPARE(Files(folder.path()), (QStringList{QStringLiteral("a.csv"), QStringLiteral("b.txt")}));
+
+    // The folder dialog's helpers.
+    const QUrl url = QUrl::fromLocalFile(folder.path());
+    const QString named = QDir::toNativeSeparators(folder.filePath(QStringLiteral("mine.csv")));
+    QCOMPARE(history.exportPathIn(url, QDir::homePath() + QStringLiteral("/mine.csv")), named);
+    QCOMPARE(history.exportPathIn(url, QString()), QDir::toNativeSeparators(folder.filePath(QStringLiteral("transactions.csv"))));
+    QCOMPARE(history.exportPathIn(QUrl(QStringLiteral("smb://host/share")), named), QString());
+    QCOMPARE(history.exportPathIn(QUrl(), named), QString());
+    QCOMPARE(history.exportTarget(folder.filePath(QStringLiteral("c"))), QDir::toNativeSeparators(folder.filePath(QStringLiteral("c.csv"))));
+    QCOMPARE(history.exportTarget(folder.filePath(QStringLiteral("c."))), QDir::toNativeSeparators(folder.filePath(QStringLiteral("c.csv"))));
+    QCOMPARE(history.exportTarget(QStringLiteral("c.csv")), QString());
+    QCOMPARE(history.exportFolder(named), url);
+    QCOMPARE(history.exportFolder(QStringLiteral("nothing")), QUrl::fromLocalFile(QDir::homePath()));
+    QVERIFY(QFileInfo(history.suggestedExportPath()).isAbsolute());
+    QCOMPARE(QFileInfo(history.suggestedExportPath()).fileName(), QStringLiteral("transactions.csv"));
+}
+
+void QmlTransactionHistoryTests::exportInAFlatpak()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach(true);
+    TransactionHistory& history = bench.history;
+    QVERIFY(history.exportFolderOnly());
+    // No folder is suggested, since it could be one of the sandbox: the export
+    // is refused until the user chose one.
+    const QString suggested = history.suggestedExportPath();
+    QCOMPARE(suggested, QStringLiteral("transactions.csv"));
+    QCOMPARE(history.exportCsv(suggested, true), TransactionHistory::ExportBadPath);
+    QTemporaryDir folder;
+    QCOMPARE(history.exportPathIn(QUrl::fromLocalFile(folder.path()), suggested),
+             QDir::toNativeSeparators(folder.filePath(suggested)));
+}
+
+void QmlTransactionHistoryTests::writeWaitsOnThePool()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+
+    BusyPool pool;
+    QCOMPARE(bench.history.exportCsv(path, false), TransactionHistory::ExportStarted);
+    // The rows are read and the write waits for a pool thread; the serial lane
+    // is free.
+    QVERIFY(SerialProbe(bench.runner));
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 1);
+    QVERIFY(SerialProbe(bench.runner));
+    QVERIFY(bench.history.exporting());
+    QVERIFY(Files(folder.path()).isEmpty());
+
+    // A quit drops a write that has not begun.
+    bench.runner.drain();
+    bench.history.detach();
+    QVERIFY(!bench.history.exporting());
+    pool.release();
+    QCoreApplication::processEvents();
+    QVERIFY(Files(folder.path()).isEmpty());
+    QCOMPARE(finished.count(), 0);
+}
+
+void QmlTransactionHistoryTests::startedWriteIsFinished()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QSignalSpy finished(&bench.history, &TransactionHistory::exportFinished);
+    HeldHeader held;
+    QVERIFY(QCoreApplication::installTranslator(&held));
+    const TransactionHistory::ExportAnswer answer = bench.history.exportCsv(path, false);
+    const bool begun = qml_test::PumpUntil([&] { return held.entered.load(); }, qml_test::WAIT_BOUND);
+    const QStringList early = Files(folder.path());
+
+    // As at a quit: the wait for the pool, which FrontEndDetachGuard makes,
+    // finishes the file. No event is processed from here on.
+    bench.runner.drain();
+    bench.history.detach();
+    std::thread helper([&] {
+        std::this_thread::sleep_for(200ms);
+        held.latch.open = true;
+    });
+    QThreadPool::globalInstance()->waitForDone();
+    const QStringList late = Files(folder.path());
+    helper.join();
+    QCoreApplication::removeTranslator(&held);
+
+    QCOMPARE(answer, TransactionHistory::ExportStarted);
+    QVERIFY(begun);
+    QVERIFY(!early.contains(QStringLiteral("out.csv")));
+    QCOMPARE(late, QStringList{QStringLiteral("out.csv")});
+    QCOMPARE(static_cast<int>(ExportedAddresses(path).size()), 3);
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.count(), 0);
+}
+
+void QmlTransactionHistoryTests::quitDropsQueuedExport()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    bench.attach();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    const QByteArray old("an older export");
+    QVERIFY(Put(path, old));
+
+    qt_test::FakeLatch latch;
+    std::atomic<int> entered{0};
+    bench.source.before_setViewFilter = [&] {
+        ++entered;
+        latch.wait();
+    };
+    bench.history.setSearchText(QStringLiteral("addr1"));
+    QVERIFY(qml_test::PumpUntil([&] { return entered == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(bench.history.exportCsv(path, true), TransactionHistory::ExportStarted);
+    // As at a quit: the serial call in flight ends only after the runner closed.
+    std::thread helper([&] {
+        for (int i = 0; i < 30000 && !bench.runner.closed(); ++i) std::this_thread::sleep_for(1ms);
+        latch.open = true;
+    });
+    bench.runner.drain();
+    helper.join();
+    bench.history.detach();
+    QThreadPool::globalInstance()->waitForDone();
+    QVERIFY(!bench.history.exporting());
+    QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
+    QCOMPARE(Bytes(path), old);
+    QCOMPARE(Files(folder.path()), QStringList{QStringLiteral("out.csv")});
 }

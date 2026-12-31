@@ -195,17 +195,18 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->walletSummary().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
     m_provider->researcherSummary().attach(models.researcher, models.client.getOptionsModel());
     m_provider->recentTransactions().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
-    m_provider->transactionHistory().attach(models.wallet, models.client.getOptionsModel(), *m_runner);
+    // Flatpak puts that file into every sandbox it makes.
+    const bool folder_only = QFileInfo::exists(QStringLiteral("/.flatpak-info"));
+    m_provider->transactionHistory().attach(models.wallet, models.client.getOptionsModel(), *m_runner, folder_only);
     m_provider->votingSummary().attach(models.voting, models.voting_manager, *m_runner);
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
     m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
                                   m_callbacks.is_disconnect);
-    // Flatpak puts that file into every sandbox it makes.
     m_provider->walletBackup().attach(models.client.node(), models.wallet_interface, *m_runner,
                                       m_provider->walletPromptLatch(), m_callbacks.is_disconnect,
-                                      /*folder_only=*/QFileInfo::exists(QStringLiteral("/.flatpak-info")));
+                                      folder_only);
     m_provider->addressBook().attach(models.wallet, *m_runner);
     // Only construct() creates the core bridge; a front end that never
     // constructed has no URI to hand over.

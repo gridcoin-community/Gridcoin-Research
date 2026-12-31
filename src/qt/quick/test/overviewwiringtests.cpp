@@ -1329,7 +1329,7 @@ void QmlOverviewWiringTests::historyScreenWiring()
     QCOMPARE(history.sortIndex(), 4);
     QVERIFY(settle());
     history.detach();
-    history.attach(harness.wallet_model, &harness.options, fe.callRunner());
+    history.attach(harness.wallet_model, &harness.options, fe.callRunner(), false);
     QCOMPARE(Arrow(header), QStringLiteral("1 down"));
     QCOMPARE(MainItem(fe, "searchBox")->property("text").toString(), QString());
     QCOMPARE(MainItem(fe, "typeComboBox")->property("currentIndex").toInt(), 0);

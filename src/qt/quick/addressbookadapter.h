@@ -11,6 +11,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QVariantMap>
 #include <QStringList>
 #include <QtGlobal>
 
@@ -106,6 +107,9 @@ public:
     //! book, on the pooled lane, and answers with unbookedReady(). It is no
     //! change: it runs beside one.
     Q_INVOKABLE quint64 requestUnbooked();
+    //! The entry of `address`, whatever the lists show at the moment: `found`,
+    //! `receiving` and `label`, the label as saved.
+    Q_INVOKABLE QVariantMap entry(const QString& address) const;
     //! Nobody waits for the request `id` any more: a new address whose first
     //! draw has not ended yet asks for no passphrase, and a failure is told
     //! through failedUnattended().
