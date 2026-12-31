@@ -428,6 +428,7 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `shown` | property | True once the composition root asked the root to show its main window (`showMain`). |
 | `startMinimized` | property | True when the main window was asked to show minimized (`-min`). |
 | `quitRequested` | property | True once a quit was made (one that waits, section 6, is made later); from then on `requestClose()` returns true, so the main window's close handler accepts every close. |
+| `keepsStartupMessages` | property | True while the only quit made is the core's and the main window was never shown: the core could not start or was asked to stop, and the root keeps the core's messages, which may say why, until the user closes them. A quit of the user's ends it. |
 | `ipcActive` | property | True in a split (`-multiprocess`) build, where the IPC facts below are set. |
 | `ipcGitCommitMismatch` | property | True when the GUI and the node were built from different commits. |
 | `ipcGuiVersion` | property | The GUI process's own version. |
@@ -441,7 +442,7 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 | `requestQuit()` | invokable | The user asks to quit. The front end quits at once, unless a passphrase change is running or an encryption's message has not opened yet: then it quits once the message about how that ended is closed (section 6). `Qt.quit()` and `Qt.exit()` do the same. |
 | `requestClose()` | invokable | For the main window's close handler. Returns true when the window may close and the application quits; false when it was hidden to the tray instead, or when a passphrase change is still running, or an encryption's message has not opened yet, in which case the quit is made once the message about how that ended is closed, or, while a change runs, when the user chooses "Close now". It hides through `hideToTrayRequested`; a hidden window with no tray could not be restored, so there is no hide without a tray. |
 | `raiseModalWindow()` | invokable | Raises and activates the application's modal window, if one is open, and restores it first when it is minimized; of several, the one opened last, which blocks the others. A dialog open on top of that window, as Qt's own folder dialog, is raised after it and activated in its place. False when none is open, and the caller then activates its own window. The root calls it after raising the main window, after opening a core message or the About window, and when the last core message is closed; the security host, the backup host and the main window's `openWindow()` after showing one of their windows; and the About window after opening its version window. |
-| `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
+| `shownChanged`, `startMinimizedChanged`, `quitRequestedChanged`, `keepsStartupMessagesChanged`, `ipcInfoChanged` | signals | The matching property changed; `ipcInfoChanged` is emitted each time the IPC details are set, whether or not they differ. |
 | `coreMessage(caption, message, modal)` | signal | A core message, delivered queued: the thread that raised it never waits for QML. `Settings.openConfigFile()` and `DebugInfo.openDebugLog()` also emit it, non-modal, on the GUI thread, for a file they cannot open. |
 | `updateAvailable(caption, version, updateVersion, message)` | signal | The core found a newer version. |
 | `buildMismatchWarning(guiCommit, nodeCommit)` | signal | The mixed-build banner. |
@@ -835,10 +836,20 @@ is logged.
 
 Each modal message is also written to the GUI log and to stderr when it is posted, so a
 message whose dialog closes before it is read (for example one followed at once by a
-shutdown) is still recorded. The root shows core messages as described below. For an init
-error that ends start-up, the log and stderr remain the only reliable record until a later
-change adds its dialog, because start-up returns before the event loop runs. The Widgets
+shutdown) is still recorded. The root shows core messages as described below. The Widgets
 front end still holds the raising thread until its dialog closes.
+
+A start that fails ends before the event loop runs. In the one-process build
+`WaitForStartupMessages()` shuts the core down and then handles events until the user has
+closed every message. A termination signal and the end of a Windows session end the wait too. So
+would a quit through `Shell.requestQuit()`, which also closes the message on screen; the QML files
+offer none before the main window is shown. A message the user did not close, or whose window
+could not be made, counts as unread, and blockchain data that such a start wants deleted is then
+kept: the next start checks it again and shows the message again. The front end reads the root's
+`coreMessagesPending` and `coreMessagesDropped` for this. A quit Qt makes itself does not close
+the message (see the last point below). On macOS, Cmd+Q or a logout ends the process there and
+then, because no event loop runs, and the data is kept as well. Under `-multiprocess` the daemon's
+start-up errors are in its own log and stderr only.
 
 The root, `WindowManager.qml`, shows each core message in a window of its own, a
 `CoreMessageWindow`, created when the message is shown and destroyed once it is dismissed:
@@ -854,7 +865,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
 - A modal message's window is application-modal and a non-modal message's window is not;
   each window takes its modality before it is shown.
 - Once a quit is requested, the queued messages are cleared and not shown; each is already
-  in the GUI log.
+  in the GUI log. The core's own quit before the main window was shown keeps them
+  (`Shell.keepsStartupMessages`).
 - Who logs what: the front end writes each modal message to the GUI log and stderr when it
   is posted, and the root writes each non-modal message to the GUI log when it is delivered,
   so every message the root receives reaches the GUI log once, whether or not a window shows
