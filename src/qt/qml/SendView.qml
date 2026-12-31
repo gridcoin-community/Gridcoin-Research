@@ -411,6 +411,11 @@ Rectangle {
                             text: qsTranslate("BitcoinGUI", "&Multisign (PSGT)...")
                             onTriggered: main.pageRequested("MultisignView.qml")
                         }
+                        MenuItem {
+                            objectName: "psgtPoolItem"
+                            text: qsTranslate("BitcoinGUI", "PSGT &pool...")
+                            onTriggered: main.pageRequested("PsgtPoolView.qml")
+                        }
                     }
                 }
 

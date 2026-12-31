@@ -89,6 +89,7 @@ qt_add_qml_module(gridcoinqmlapp
         PollTabButton.qml
         PollView.qml
         PollVoteWindow.qml
+        PsgtPoolView.qml
         QRCodeWindow.qml
         ReceiveView.qml
         RecentTransactionItem.qml

@@ -13,11 +13,17 @@
 #include <interfaces/psgt.h>
 #include <qt/bitcoinunits.h>
 #include <qt/clientmodel.h>
+#include <qt/guiipcworker.h>
 #include <qt/optionsmodel.h>
 #include <qt/psgtpooltablemodel.h>
+#include <qt/quick/clientstatus.h>
 #include <qt/quick/psgtpooladapter.h>
+#include <qt/quick/psgtworkbench.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/walletopgate.h>
+#include <qt/quick/walletpromptlatch.h>
+#include <qt/test/interfacefakes.h>
 #include <qt/test/modelfakes.h>
 
 #include <QAbstractItemModel>
@@ -27,12 +33,17 @@
 #include <QGuiApplication>
 #include <QMetaMethod>
 #include <QMetaObject>
+#include <QQmlProperty>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
 #include <QTest>
 #include <QThreadPool>
 #include <QUrl>
+#include <QVariant>
+#include <QVector>
 
 #include <atomic>
 #include <chrono>
@@ -152,6 +163,160 @@ struct Harness {
     }};
 };
 
+//! Makes the pool active, or not, as the core pushes it.
+void PushActive(qml_test::ModelHarness& models, bool active)
+{
+    models.push([active](interfaces::GuiStateSnapshot& next) {
+        next.psgt_status.v15_enabled = active;
+        next.psgt_status.out_of_sync = false;
+        next.psgt_status.active = active;
+    });
+}
+
+QString PageText(const char* text)
+{
+    return QCoreApplication::translate("PSGTPoolPage", text);
+}
+
+QString BusyMessage()
+{
+    return QCoreApplication::translate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.");
+}
+
+//! Keeps a closed QML window from quitting the application for the life of a
+//! test.
+class NoQuitOnLastWindow
+{
+public:
+    NoQuitOnLastWindow() : m_old(qApp->quitOnLastWindowClosed()) { qApp->setQuitOnLastWindowClosed(false); }
+    ~NoQuitOnLastWindow() { qApp->setQuitOnLastWindowClosed(m_old); }
+    NoQuitOnLastWindow(const NoQuitOnLastWindow&) = delete;
+    NoQuitOnLastWindow& operator=(const NoQuitOnLastWindow&) = delete;
+
+private:
+    bool m_old;
+};
+
+QObject* Child(QObject* parent, const char* name)
+{
+    return parent ? parent->findChild<QObject*>(QString::fromLatin1(name)) : nullptr;
+}
+
+QString Text(QObject* object)
+{
+    return object ? object->property("text").toString() : QString();
+}
+
+bool Visible(QObject* object)
+{
+    return object && object->property("visible").toBool();
+}
+
+bool Enabled(QObject* object)
+{
+    return object && object->property("enabled").toBool();
+}
+
+//! Clicks a button that can be clicked.
+bool Click(QObject* button)
+{
+    return Enabled(button) && QMetaObject::invokeMethod(button, "clicked");
+}
+
+//! The carried root over the models, a wallet that is not encrypted and an
+//! active pool, with its main window shown.
+struct RootHarness {
+    RootHarness() : models(std::make_unique<qt_test::ScriptedWallet>()), fe(ROOT_URL, qml_test::CountingCallbacks(disconnects))
+    {
+        models.psgt = &pool;
+        wallet().setLockState(false, false, false);
+    }
+    RootHarness(const RootHarness&) = delete;
+    RootHarness& operator=(const RootHarness&) = delete;
+
+    bool Start()
+    {
+        fe.createSplash();
+        try {
+            fe.construct();
+        } catch (const std::exception& e) {
+            qWarning().noquote() << "construct() threw:" << e.what();
+            return false;
+        }
+        if (!fe.rootObject()) return false;
+        PushActive(models, true);
+        fe.attachModels(models.bundle());
+        fe.showMain(false);
+        return Main() && Settle();
+    }
+
+    QObject* Main()
+    {
+        QObject* root = fe.rootObject();
+        return root ? root->property("mainWindow").value<QObject*>() : nullptr;
+    }
+    QObject* Item(const char* name) { return Child(Main(), name); }
+    QObject* View()
+    {
+        QObject* loader = Item("viewLoader");
+        return loader ? loader->property("item").value<QObject*>() : nullptr;
+    }
+    QObject* InView(const char* name) { return Child(View(), name); }
+    //! Pumps until the view at `path` is on show.
+    bool Shows(const char* path)
+    {
+        return PumpFor([&] {
+            QObject* loader = Item("viewLoader");
+            return View() && loader->property("source").toUrl().toString().endsWith(QLatin1String(path));
+        });
+    }
+    bool OpenPool()
+    {
+        return QMetaObject::invokeMethod(Main(), "openPage", Q_ARG(QVariant, QVariant(QStringLiteral("PsgtPoolView.qml")))) &&
+               Shows("PsgtPoolView.qml");
+    }
+    template <typename Condition>
+    bool PumpFor(Condition condition)
+    {
+        return qml_test::PumpUntil(condition, qml_test::WAIT_BOUND);
+    }
+    bool Settle() { return SerialProbe(fe.callRunner()) && SerialProbe(fe.callRunner()); }
+    //! Reads the pool again, with these rows.
+    bool Read(const Pool::Rows& rows)
+    {
+        pool.setPool({rows});
+        adapter().refresh();
+        return Settle();
+    }
+    //! The image given to the last call of `method`.
+    std::string LastImage(Method method)
+    {
+        std::string image;
+        for (const Pool::Call& call : pool.log()) {
+            if (call.method == method) image = call.image;
+        }
+        return image;
+    }
+    PsgtPool& adapter() { return fe.provider().psgtPool(); }
+    PsgtWorkbench& workbench() { return fe.provider().psgtWorkbench(); }
+    WalletOpGate& gate() { return fe.provider().walletOps(); }
+    qt_test::ScriptedWallet& wallet() { return static_cast<qt_test::ScriptedWallet&>(models.wallet()); }
+
+    NoQuitOnLastWindow no_quit;
+    GuiIpcWorker worker{GuiIpcWorker::Role::Modal};
+    Pool pool;
+    qt_test::FakeLatch latch;
+    qml_test::ModelHarness models;
+    // Joins the global pool, so no pooled read outlives the fakes.
+    qml_test::ScopeExit reap{[] { QThreadPool::globalInstance()->waitForDone(); }};
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe;
+    qml_test::ScopeExit detach{[this] {
+        latch.open = true;
+        fe.detachModels();
+    }};
+};
+
 } // namespace
 
 void QmlPsgtPoolTests::historyRules()
@@ -246,6 +411,7 @@ void QmlPsgtPoolTests::rowTexts()
     QSignalSpy changed(&adapter, &QAbstractItemModel::dataChanged);
     QVERIFY(h.models.options.setData(h.models.options.index(OptionsModel::DisplayUnit), BitcoinUnits::mBTC, Qt::EditRole));
     QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.first().at(2).value<QVector<int>>(), (QVector<int>{PsgtPool::AmountTextRole, PsgtPool::AccessibleTextRole}));
     QCOMPARE(adapter.data(index, PsgtPool::AmountTextRole).toString(),
              BitcoinUnits::formatWithUnit(BitcoinUnits::mBTC, ABOVE_2P53));
 }
@@ -574,4 +740,471 @@ void QmlPsgtPoolTests::noticeInTheRoot()
     QCOMPARE(root->property("noticeTitle").toString(), QStringLiteral("Multisig signature requested"));
     QCOMPARE(root->property("noticeText").toString(),
              QStringLiteral("A multisig transaction is waiting for your signature. Open the PSGT pool to review and sign it."));
+}
+
+void QmlPsgtPoolTests::selectionAndButtons()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::selectionAndButtons");
+    Harness h;
+    PushActive(h.models, true);
+    h.pool.setPool({{Entry("a", "ra", "sa", PSGTRelevance::MINE_AWAITING_OTHERS), Entry("b", "rb", "sb")}});
+    h.Attach();
+    QVERIFY(h.Settle());
+    PsgtPool& adapter = h.adapter();
+    const auto actions = [&adapter] {
+        return QStringLiteral("%1%2%3").arg(adapter.canSign()).arg(adapter.canRemove()).arg(adapter.canShowDetails());
+    };
+    QCOMPARE(adapter.selectedRow(), -1);
+    QCOMPARE(actions(), QStringLiteral("000"));
+
+    // Sign needs an entry that waits for this wallet.
+    adapter.select(0);
+    QCOMPARE(actions(), QStringLiteral("011"));
+    QVERIFY(!adapter.sign());
+    adapter.select(1);
+    QCOMPARE(actions(), QStringLiteral("111"));
+
+    // A new revision of the entry, under another one: the same entry stays
+    // selected.
+    h.pool.setPool({{Entry("c", "rc", "sc"), Entry("a", "ra", "sa"), Entry("b", "rb2", "sb", PSGTRelevance::MINE_AWAITING_OTHERS)}});
+    h.Change("rb2", CT_UPDATED);
+    QVERIFY(h.Settle());
+    QCOMPARE(adapter.selectedRow(), 2);
+    QCOMPARE(actions(), QStringLiteral("011"));
+
+    // Nothing can start while the pool is not active.
+    QSignalSpy changed(&adapter, &PsgtPool::actionsChanged);
+    PushActive(h.models, false);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(actions(), QStringLiteral("000"));
+    QVERIFY(!adapter.remove());
+    QVERIFY(!adapter.details());
+    PushActive(h.models, true);
+    QCOMPARE(actions(), QStringLiteral("011"));
+
+    // The entry leaves the pool: its row is still the selected one, and can no
+    // longer be acted on.
+    h.pool.setPool({{Entry("c", "rc", "sc"), Entry("a", "ra", "sa")}});
+    h.Change("rb2", CT_DELETED);
+    QVERIFY(h.Settle());
+    QCOMPARE(adapter.selectedRow(), 2);
+    QCOMPARE(adapter.data(adapter.index(2, 0), PsgtPool::AddressRole).toString(), QStringLiteral("b"));
+    QCOMPARE(actions(), QStringLiteral("000"));
+
+    // An entry that leaves no row takes the selection with it.
+    h.pool.setPool({{Entry("d", "rd", "sd", PSGTRelevance::NOT_MINE)}});
+    h.Change("rd", CT_NEW);
+    QVERIFY(h.Settle());
+    adapter.select(0);
+    QCOMPARE(actions(), QStringLiteral("011"));
+    h.pool.setPool({{}});
+    h.Change("rd", CT_DELETED);
+    QVERIFY(h.Settle());
+    QCOMPARE(adapter.selectedRow(), -1);
+
+    adapter.select(adapter.rowCount());
+    QCOMPARE(adapter.selectedRow(), -1);
+    QCOMPARE(h.pool.count(Method::SignEntry) + h.pool.count(Method::RemoveEntry) + h.pool.count(Method::EntryPsgt), 0);
+}
+
+void QmlPsgtPoolTests::signResults()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::signResults");
+    using Status = interfaces::PSGTSignStatus;
+    const std::vector<std::pair<Status, QString>> results{
+        {Status::COMPLETED_AND_BROADCAST, PageText("The multisig is complete. The transaction was broadcast:\n%1").arg(QStringLiteral("txid"))},
+        {Status::SIGNED_AND_RELAYED, PageText("Your signature was added and relayed to the other co-signers.")},
+        {Status::ALREADY_KNOWN, PageText("Your signature was added, but this exact revision is already known to the network (a "
+                                         "co-signer may have signed it first). Nothing more to do.")},
+        {Status::NO_NEW_SIGNATURES, PageText("This wallet holds no key that can add a signature to this PSGT.")},
+        {Status::FAILED, PageText("Signing failed: %1").arg(QStringLiteral("<b>reason</b>"))},
+        {Status::NOT_FOUND, PageText("This PSGT is no longer in the pool (it may have completed or expired).")},
+    };
+    RootHarness h;
+    h.pool.setPool({{Entry("a", "ra", "sa"), Entry("b", "rb", "sb")}});
+    h.pool.m_entry_txid = "txid";
+    h.pool.m_entry_error = "<b>reason</b>";
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    h.adapter().select(1);
+    QObject* prompt = h.Item("resultPrompt");
+    QVERIFY(prompt);
+    int signings = 0;
+    for (const auto& result : results) {
+        h.pool.m_entry_status = result.first;
+        const int reads = h.pool.count(Method::Entries);
+        QVERIFY2(Click(h.InView("poolSignButton")), qPrintable(result.second));
+        QVERIFY2(h.PumpFor([&] { return Visible(prompt); }), qPrintable(result.second));
+        QCOMPARE(prompt->property("title").toString(), PageText("Sign PSGT"));
+        QCOMPARE(Text(prompt), result.second);
+        QCOMPARE(prompt->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+        QCOMPARE(h.pool.count(Method::SignEntry), ++signings);
+        QCOMPARE(h.LastImage(Method::SignEntry), std::string("b"));
+        // The gate is free, and the pool was read again.
+        QVERIFY(!h.gate().busy());
+        QVERIFY(h.Settle());
+        QCOMPARE(h.pool.count(Method::Entries), reads + 1);
+        QVERIFY(QMetaObject::invokeMethod(prompt, "close"));
+        QVERIFY(h.PumpFor([&] { return !Visible(prompt); }));
+    }
+    for (const Pool::Call& call : h.pool.log()) QVERIFY(call.thread != std::this_thread::get_id());
+}
+
+void QmlPsgtPoolTests::signBusyAndCancelled()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::signBusyAndCancelled");
+    RootHarness h;
+    h.wallet().setPassphrase("correct horse");
+    h.wallet().setLockState(true, true, false);
+    h.pool.setPool({{Entry("a", "ra", "sa"), Entry("b", "rb", "sb")}});
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    h.adapter().select(0);
+    QObject* dialog = h.Item("unlockDialog");
+    QVERIFY(dialog);
+    QSignalSpy finished(&h.adapter(), &PsgtPool::actionFinished);
+
+    // Another prompt holds the latch.
+    WalletPromptLatch& prompts = h.fe.provider().walletPromptLatch();
+    QVERIFY(prompts.tryAcquire(WalletPromptLatch::Owner::Security));
+    const bool started = h.adapter().sign();
+    prompts.release(WalletPromptLatch::Owner::Security);
+    QVERIFY(!started);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(1).toString(), BusyMessage());
+    QVERIFY(h.adapter().canSign());
+    QObject* prompt = h.Item("resultPrompt");
+    QVERIFY(h.PumpFor([&] { return Visible(prompt); }));
+    QVERIFY(QMetaObject::invokeMethod(prompt, "close"));
+    QVERIFY(h.PumpFor([&] { return !Visible(prompt); }));
+
+    // Cancelled: nothing is signed, and nothing is said.
+    QVERIFY(Click(h.InView("poolSignButton")));
+    QVERIFY2(h.PumpFor([&] { return Visible(dialog); }), "no passphrase was asked for");
+    for (const char* button : {"poolSignButton", "poolRemoveButton", "poolDetailsButton"}) QVERIFY2(!Enabled(h.InView(button)), button);
+    QVERIFY(Click(Child(dialog, "unlockCancel")));
+    QVERIFY(h.PumpFor([&] { return h.adapter().canSign() && !Visible(dialog); }));
+    QVERIFY(h.Settle());
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(h.pool.count(Method::SignEntry), 0);
+
+    // The entry that was selected when Sign was pressed is the one signed.
+    QVERIFY(Click(h.InView("poolSignButton")));
+    QVERIFY(h.PumpFor([&] { return Visible(dialog); }));
+    h.adapter().select(1);
+    QObject* field = Child(dialog, "unlockPassphrase");
+    QVERIFY(field && field->setProperty("text", QStringLiteral("correct horse")));
+    QVERIFY(Click(Child(dialog, "unlockOk")));
+    QVERIFY(h.PumpFor([&] { return finished.count() == 2; }));
+    QCOMPARE(h.pool.count(Method::SignEntry), 1);
+    QCOMPARE(h.LastImage(Method::SignEntry), std::string("a"));
+    QVERIFY(h.PumpFor([&] { return h.wallet().endCalls() == 1; }));
+}
+
+void QmlPsgtPoolTests::removeAsks()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::removeAsks");
+    RootHarness h;
+    h.wallet().setLockState(true, true, false);
+    h.pool.setPool({{Entry("a", "ra", "sa"), Entry("b", "rb", "sb")}});
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    h.adapter().select(1);
+    QSignalSpy unlock(&h.gate(), &WalletOpGate::unlockRequested);
+    QObject* prompt = h.Item("removePrompt");
+    QVERIFY(prompt);
+
+    QVERIFY(Click(h.InView("poolRemoveButton")));
+    QVERIFY(h.PumpFor([&] { return Visible(prompt); }));
+    QCOMPARE(prompt->property("title").toString(), PageText("Remove PSGT"));
+    QCOMPARE(Text(prompt), PageText("Remove this PSGT from your node's pool? Other nodes keep their copies, and a new revision "
+                                    "from the network would be accepted again."));
+    QVERIFY(!prompt->property("defaultYes").toBool());
+    QVERIFY(Click(Child(prompt, "promptNo")));
+    QVERIFY(h.PumpFor([&] { return !Visible(prompt); }));
+    QVERIFY(h.Settle());
+    QCOMPARE(h.pool.count(Method::RemoveEntry), 0);
+
+    // Yes removes the entry that was asked about.
+    QVERIFY(Click(h.InView("poolRemoveButton")));
+    QVERIFY(h.PumpFor([&] { return Visible(prompt); }));
+    h.adapter().select(0);
+    const int reads = h.pool.count(Method::Entries);
+    QVERIFY(Click(Child(prompt, "promptYes")));
+    QVERIFY(h.PumpFor([&] { return h.pool.count(Method::Entries) == reads + 1; }));
+    QCOMPARE(h.pool.count(Method::RemoveEntry), 1);
+    QCOMPARE(h.LastImage(Method::RemoveEntry), std::string("b"));
+    QCOMPARE(unlock.count(), 0);
+
+    // Only the latest question can be answered, and once.
+    QSignalSpy asked(&h.adapter(), &PsgtPool::removeConfirmationRequested);
+    QVERIFY(h.adapter().remove());
+    QVERIFY(h.adapter().remove());
+    const quint64 first = asked.at(0).at(0).toULongLong();
+    const quint64 second = asked.at(1).at(0).toULongLong();
+    h.adapter().confirmRemove(first, true);
+    QVERIFY(h.Settle());
+    QCOMPARE(h.pool.count(Method::RemoveEntry), 1);
+    h.adapter().confirmRemove(second, true);
+    h.adapter().confirmRemove(second, true);
+    QVERIFY(h.Settle());
+    QCOMPARE(h.pool.count(Method::RemoveEntry), 2);
+}
+
+void QmlPsgtPoolTests::detailsOpenTheMultisignPage()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::detailsOpenTheMultisignPage");
+    const QString psgt = QString::fromLatin1(QByteArray("PSGT").toBase64());
+    RootHarness h;
+    h.pool.setPool({{Entry("a", "ra")}});
+    QVERIFY2(h.Start(), "the root did not load");
+    QObject* prompt = h.Item("resultPrompt");
+    QVERIFY(h.OpenPool());
+    h.adapter().select(0);
+
+    // Gone by the time it is read: said so, and no page opens.
+    QVERIFY(Click(h.InView("poolDetailsButton")));
+    QVERIFY(h.PumpFor([&] { return Visible(prompt); }));
+    QCOMPARE(prompt->property("title").toString(), PageText("PSGT details"));
+    QCOMPARE(Text(prompt), PageText("This PSGT is no longer in the pool."));
+    QVERIFY(QMetaObject::invokeMethod(prompt, "close"));
+    QVERIFY(h.PumpFor([&] { return !Visible(prompt); }));
+    QVERIFY(h.Shows("PsgtPoolView.qml"));
+
+    // An action of the Multisign page that begins before the PSGT is read.
+    h.pool.m_entry_psgt = "PSGT";
+    h.pool.hold(Method::EntryPsgt, h.latch);
+    QVERIFY(Click(h.InView("poolDetailsButton")));
+    QVERIFY(h.PumpFor([&] { return h.pool.count(Method::EntryPsgt) == 2; }));
+    h.workbench().setInput(QStringLiteral("QQ=="));
+    QVERIFY(h.workbench().inspect());
+    QVERIFY(!Enabled(h.InView("poolDetailsButton")));
+    h.latch.open = true;
+    QVERIFY(h.PumpFor([&] { return Visible(prompt) && Text(prompt) == BusyMessage(); }));
+    QVERIFY(h.PumpFor([&] { return !h.workbench().busy(); }));
+    QCOMPARE(h.workbench().input(), QStringLiteral("QQ=="));
+    QVERIFY(h.Shows("PsgtPoolView.qml"));
+    // The inspection's own outcome waits behind it.
+    QVERIFY(h.PumpFor([&] {
+        if (Visible(prompt)) QMetaObject::invokeMethod(prompt, "close");
+        return !Visible(prompt) && Text(prompt) != BusyMessage();
+    }));
+
+    QVERIFY(h.PumpFor([&] { return Enabled(h.InView("poolDetailsButton")); }));
+    QVERIFY(Click(h.InView("poolDetailsButton")));
+    QVERIFY(h.Shows("MultisignView.qml"));
+    QVERIFY(h.PumpFor([&] { return !h.workbench().busy(); }));
+    QCOMPARE(Text(h.InView("psgtInput")), psgt);
+    QCOMPARE(h.LastImage(Method::EntryPsgt), std::string("a"));
+}
+
+void QmlPsgtPoolTests::lateDetails()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::lateDetails");
+    RootHarness h;
+    h.pool.setPool({{Entry("a", "ra")}});
+    h.pool.m_entry_psgt = "PSGT";
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    h.adapter().select(0);
+    QSignalSpy ready(&h.adapter(), &PsgtPool::detailsReady);
+    QSignalSpy finished(&h.adapter(), &PsgtPool::actionFinished);
+
+    // The page is left before the PSGT is read, and opened again.
+    h.pool.hold(Method::EntryPsgt, h.latch);
+    QVERIFY(Click(h.InView("poolDetailsButton")));
+    QVERIFY(h.PumpFor([&] { return h.pool.count(Method::EntryPsgt) == 1; }));
+    QVERIFY(Click(h.InView("backButton")));
+    QVERIFY(h.Shows("OverviewView.qml"));
+    QVERIFY(h.OpenPool());
+    h.latch.open = true;
+    QVERIFY(h.Settle());
+    QCOMPARE(ready.count(), 0);
+    QCOMPARE(finished.count(), 0);
+    QCOMPARE(h.workbench().input(), QString());
+    QVERIFY(h.Shows("PsgtPoolView.qml"));
+}
+
+void QmlPsgtPoolTests::backStack()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::backStack");
+    RootHarness h;
+    h.pool.setPool({{Entry("a", "ra")}});
+    h.pool.m_entry_psgt = "PSGT";
+    QVERIFY2(h.Start(), "the root did not load");
+    QObject* question = h.Item("outOfSyncPrompt");
+    QVERIFY(question);
+    QVERIFY(!h.fe.provider().clientStatus().inSync());
+    QObject* menu = h.Item("tabMenu");
+    QVERIFY(menu && QMetaObject::invokeMethod(menu, "select", Q_ARG(QVariant, QVariant(QStringLiteral("SendView.qml")))));
+    QVERIFY(h.PumpFor([&] { return Visible(question); }));
+    QVERIFY(Click(Child(question, "promptYes")));
+    QVERIFY(h.Shows("SendView.qml"));
+    QVERIFY(h.PumpFor([&] { return !Visible(question); }));
+
+    // The second item of the Send page's menu opens the pool.
+    QObject* items = h.InView("multisigMenu");
+    QVERIFY(Click(h.InView("multisigButton")));
+    QVERIFY(h.PumpFor([&] { return Visible(items); }));
+    QQuickItem* item = nullptr;
+    QVERIFY(QMetaObject::invokeMethod(items, "itemAt", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, 1)));
+    QVERIFY(item);
+    QCOMPARE(item->objectName(), QStringLiteral("psgtPoolItem"));
+    QVERIFY(QMetaObject::invokeMethod(item, "triggered"));
+    QVERIFY(h.Shows("PsgtPoolView.qml"));
+    h.adapter().select(0);
+    QVERIFY(Click(h.InView("poolDetailsButton")));
+    QVERIFY(h.Shows("MultisignView.qml"));
+
+    // Back twice, with no question on the way.
+    QVERIFY(Click(h.InView("backButton")));
+    QVERIFY(h.Shows("PsgtPoolView.qml"));
+    QCOMPARE(h.adapter().selectedRow(), 0);
+    QVERIFY(Click(h.InView("backButton")));
+    QVERIFY(h.Shows("SendView.qml"));
+    QVERIFY(h.Settle());
+    QVERIFY(!Visible(question));
+}
+
+void QmlPsgtPoolTests::pageRows()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::pageRows");
+    RootHarness h;
+    Pool::Rows rows;
+    for (int i = 0; i < 100; ++i) {
+        const std::string number = QString::number(i).toStdString();
+        rows.push_back(Entry("image" + number, "r" + number));
+    }
+    rows[0].destination = "<b>bold</b>";
+    h.pool.setPool({rows});
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    QObject* list = h.InView("poolList");
+    QVERIFY(list);
+    QCOMPARE(list->property("count").toInt(), 100);
+    // A row's parent is a visual one only, so it is asked of the list.
+    const auto row_item = [list](int row) {
+        QQuickItem* item = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, item), Q_ARG(int, row));
+        return item;
+    };
+    QVERIFY(h.PumpFor([&] { return row_item(0) != nullptr; }));
+    QObject* cell = Child(row_item(0), "destinationCell");
+    QVERIFY(cell);
+    QCOMPARE(Text(cell), QStringLiteral("<b>bold</b>"));
+    QCOMPARE(cell->property("textFormat").toInt(), static_cast<int>(Qt::PlainText));
+    const QString spoken = h.adapter().data(h.adapter().index(0, 0), PsgtPool::AccessibleTextRole).toString();
+    QVERIFY(spoken.startsWith(QStringLiteral("Awaiting your signature, <b>bold</b>, ")));
+    QVERIFY(spoken.endsWith(QStringLiteral(", image0")));
+
+    // The arrow keys' function stays inside the list.
+    const auto select = [list](int row) { return QMetaObject::invokeMethod(list, "selectRow", Q_ARG(QVariant, QVariant(row))); };
+    QVERIFY(select(-2));
+    QCOMPARE(h.adapter().selectedRow(), 0);
+    // The selected row is marked, also while the list has no focus.
+    QVERIFY(!list->property("activeFocus").toBool());
+    const auto outline = [&row_item](int row) { return QQmlProperty(row_item(row), QStringLiteral("border.width")).read().toInt(); };
+    QCOMPARE(outline(0), 1);
+    QCOMPARE(outline(1), 0);
+    QVERIFY(row_item(0)->property("color").value<QColor>() != row_item(1)->property("color").value<QColor>());
+    QVERIFY(select(150));
+    QCOMPARE(h.adapter().selectedRow(), 99);
+    const double scrolled = list->property("contentY").toDouble();
+    QVERIFY(scrolled > 0);
+
+    // A read of the same pool leaves the list where it was.
+    QVERIFY(h.Read(rows));
+    QCOMPARE(h.adapter().selectedRow(), 99);
+    qml_test::PumpFor(50ms);
+    QCOMPARE(list->property("contentY").toDouble(), scrolled);
+    // Also after two reads in a row.
+    h.pool.setPool({rows});
+    h.adapter().refresh();
+    h.adapter().refresh();
+    QVERIFY(h.Settle());
+    qml_test::PumpFor(50ms);
+    QCOMPARE(list->property("contentY").toDouble(), scrolled);
+
+    // The page opens at the selected row.
+    QVERIFY(Click(h.InView("backButton")));
+    QVERIFY(h.Shows("OverviewView.qml"));
+    QVERIFY(h.OpenPool());
+    list = h.InView("poolList");
+    QVERIFY(list);
+    QVERIFY(h.PumpFor([&] { return list->property("contentY").toDouble() > 0; }));
+
+    // A shorter pool does not leave it past the end.
+    rows.resize(1);
+    QVERIFY(h.Read(rows));
+    qml_test::PumpFor(50ms);
+    QCOMPARE(list->property("contentY").toDouble(), 0.0);
+}
+
+void QmlPsgtPoolTests::mouseAndKeys()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::mouseAndKeys");
+    RootHarness h;
+    const Pool::Rows rows{Entry("a", "ra"), Entry("b", "rb"), Entry("c", "rc")};
+    h.pool.setPool({rows});
+    QVERIFY2(h.Start(), "the root did not load");
+    QVERIFY(h.OpenPool());
+    auto* window = qobject_cast<QQuickWindow*>(h.Main());
+    QVERIFY(window);
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window, qml_test::WAIT_BOUND / 1ms));
+    QObject* list = h.InView("poolList");
+    QVERIFY(list);
+    QQuickItem* second = nullptr;
+    QVERIFY(h.PumpFor([&] {
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, second), Q_ARG(int, 1));
+        return second != nullptr && second->height() > 0;
+    }));
+
+    // A click selects the row under the mouse, and the keys go on from there.
+    const QPoint centre = second->mapToScene(QPointF(second->width() / 2, second->height() / 2)).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre);
+    QCOMPARE(h.adapter().selectedRow(), 1);
+    QTest::keyClick(window, Qt::Key_Down);
+    QCOMPARE(h.adapter().selectedRow(), 2);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTest::keyClick(window, Qt::Key_Up);
+    QCOMPARE(h.adapter().selectedRow(), 0);
+
+    // Refresh reads the pool again.
+    const int reads = h.pool.count(Method::Entries);
+    QVERIFY(Click(h.InView("poolRefreshButton")));
+    QVERIFY(h.Settle());
+    QCOMPARE(h.pool.count(Method::Entries), reads + 1);
+
+    // The banner is there only while the pool is not active.
+    QObject* banner = h.InView("poolBanner");
+    QVERIFY(banner);
+    QVERIFY(!Visible(banner));
+    PushActive(h.models, false);
+    QVERIFY(h.PumpFor([&] { return Visible(banner); }));
+    QCOMPARE(Text(banner), h.adapter().bannerText());
+}
+
+void QmlPsgtPoolTests::detachWhileSigning()
+{
+    qml_test::Watchdog watchdog("QmlPsgtPoolTests::detachWhileSigning");
+    RootHarness h;
+    h.pool.setPool({{Entry("a", "ra")}});
+    QVERIFY2(h.Start(), "the root did not load");
+    QSignalSpy finished(&h.adapter(), &PsgtPool::actionFinished);
+    QSignalSpy asked(&h.adapter(), &PsgtPool::removeConfirmationRequested);
+    h.adapter().select(0);
+    QVERIFY(h.adapter().remove());
+    h.pool.hold(Method::SignEntry, h.latch);
+    QVERIFY(h.adapter().sign());
+    QVERIFY(h.PumpFor([&] { return h.pool.count(Method::SignEntry) == 1; }));
+    h.adapter().detach();
+    h.latch.open = true;
+    QVERIFY(h.Settle());
+    QCOMPARE(finished.count(), 0);
+    QVERIFY(!h.adapter().canRemove());
+    // The question that was open finds no pool to remove from.
+    h.adapter().confirmRemove(asked.at(0).at(0).toULongLong(), true);
+    QVERIFY(h.Settle());
+    QCOMPARE(h.pool.count(Method::RemoveEntry), 0);
 }

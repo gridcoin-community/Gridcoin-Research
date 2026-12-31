@@ -35,7 +35,7 @@ ApplicationWindow {
         accepts: function (id) { return id !== PollActions.unlockId }
     }
 
-    // The send, fee, result and out-of-sync prompts. They live here, not in a
+    // The send, fee, remove, result and out-of-sync prompts. They live here, not in a
     // view, so a prompt never closes with the view that asked for it.
     WalletPrompts {
         id: walletPrompts
@@ -95,6 +95,8 @@ ApplicationWindow {
     }
 
     function showView(path) {
+        // Details asked for on the pool page open no page once it was left.
+        if (window.currentPath === "PsgtPoolView.qml") PsgtPool.dropDetails()
         window.currentPath = path
         loader.source = path
     }
@@ -184,6 +186,12 @@ ApplicationWindow {
         function onActionFinished(title, text) {
             if (window.currentPath !== "MultisignView.qml") walletPrompts.showResult(title, text)
         }
+    }
+
+    // The Multisign page has a pooled PSGT to show.
+    Connections {
+        target: PsgtPool
+        function onDetailsReady() { window.openPage("MultisignView.qml") }
     }
 
     // A URI dropped on the window takes the path a received URI takes.

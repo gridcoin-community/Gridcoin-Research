@@ -2,8 +2,9 @@
     The wallet operations' prompts: the send confirmation, the fee question,
     the send result, a rejected URI, the out-of-sync warning, an address-book
     change that failed when nobody waited for it, the result of a vote whose
-    window was closed, and the researcher wizard's notices. They live in the
-    main window, so a prompt never closes with the view that asked for it.
+    window was closed, the researcher wizard's notices, and the PSGT pool page's
+    question and results. They live in the main window, so a prompt never closes
+    with the view that asked for it.
 */
 import QtQuick
 import Gridcoin.Qml
@@ -16,6 +17,8 @@ Item {
     // none is open.
     property double sendConfirmId: 0
     property double feeId: 0
+    // The question removePrompt asks for; 0 while it is closed.
+    property double removeId: 0
     // Results that arrived while resultPrompt was open or waiting to reopen,
     // as {title, text}, in arrival order.
     property var pendingResults: []
@@ -101,6 +104,30 @@ Item {
         target: AddressBook
         function onFailedUnattended(title, message) {
             walletPrompts.showResult(title, message)
+        }
+    }
+
+    Connections {
+        target: PsgtPool
+        function onActionFinished(title, text) {
+            walletPrompts.showResult(title, text)
+        }
+        function onRemoveConfirmationRequested(id, title, text) {
+            walletPrompts.removeId = id
+            removePrompt.title = title
+            removePrompt.text = text
+            removePrompt.open()
+        }
+    }
+
+    WalletPromptDialog {
+        id: removePrompt
+        objectName: "removePrompt"
+        noText: qsTr("No")
+        onAnswered: (yes) => {
+            var id = walletPrompts.removeId
+            walletPrompts.removeId = 0
+            if (id !== 0) PsgtPool.confirmRemove(id, yes)
         }
     }
 
