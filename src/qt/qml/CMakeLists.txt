@@ -6,7 +6,9 @@
 # Gridcoin.Qml module uses: a STATIC backing library created first, with
 # AUTOMOC set before qt_add_qml_module (Qt 6.4 reads it immediately), and no
 # STATIC keyword on qt_add_qml_module (it rejects one for an existing target).
-set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# The same folder as in src/qt/quick/CMakeLists.txt, where the reason is: Qt's
+# QML tools look for a module's imports in it.
+set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml_modules)
 
 if(COMMAND qt_policy AND QT_KNOWN_POLICY_QTP0004)
     qt_policy(SET QTP0004 NEW)

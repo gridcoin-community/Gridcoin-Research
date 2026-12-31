@@ -2,7 +2,9 @@
 # library created first, with AUTOMOC set before qt_add_qml_module (Qt 6.4
 # reads it immediately), and no STATIC keyword on qt_add_qml_module (it
 # rejects one for an existing target).
-set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# Outside bin/: a program finds modules in its own folder, so before Qt 6.5 a
+# missing qrc:/qt/qml import path would show only after the installation.
+set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml_modules)
 
 qt_add_library(gridcoinqml STATIC)
 set_target_properties(gridcoinqml PROPERTIES AUTOMOC ON)

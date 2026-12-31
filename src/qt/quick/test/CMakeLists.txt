@@ -20,8 +20,9 @@ add_executable(test_gridcoin-qml
     rootwiringtests.h
 )
 
-# Outside bin/: bin/ holds the modules' on-disk qmldir files, which would
-# satisfy an import without the qrc:/qt/qml import path the module tests pin.
+# In a folder without module folders: a build folder made before the modules
+# moved to qml_modules/ still has them in bin/, where they would satisfy an
+# import without the qrc:/qt/qml import path the module tests pin.
 set_target_properties(test_gridcoin-qml PROPERTIES
     AUTOMOC ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/qmltest"
