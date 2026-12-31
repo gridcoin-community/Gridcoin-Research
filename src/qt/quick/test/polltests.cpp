@@ -133,7 +133,7 @@ struct VoteFixture
         manager.setVoteResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
         harness.pushSynced();
         gate.attach(harness.wallet_fake, runner);
-        actions.attach(harness.voting, manager);
+        actions.attach(harness.voting, manager, harness.researcher_context, runner, PollFixture::IsDisconnect);
     }
     ~VoteFixture()
     {

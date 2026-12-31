@@ -202,7 +202,8 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->polls().attach(models.voting, models.voting_manager, *m_runner, m_callbacks.is_disconnect);
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
-    m_provider->pollActions().attach(models.voting, models.voting_manager);
+    m_provider->pollActions().attach(models.voting, models.voting_manager, models.researcher_context, *m_runner,
+                                     m_callbacks.is_disconnect);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
     m_provider->security().attach(models.wallet_interface, *m_runner, m_provider->walletPromptLatch(),
                                   m_callbacks.is_disconnect);
