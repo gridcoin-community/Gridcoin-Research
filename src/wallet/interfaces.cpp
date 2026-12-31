@@ -1104,10 +1104,11 @@ public:
         CapabilityScope scope(*m_wallet, m_wallet->IpcCapability(m_connection_closed), CapabilityKind::Send);
 
         // Nothing may escape to the caller: in the single-process build that is
-        // the GUI thread, where an exception ends the application. What can
-        // throw here is the build (a key-pool refill for the change key when
-        // the wallet locks while it runs), before anything is committed; the
-        // steps after the commit catch their own.
+        // the GUI thread, where an exception ends the application. A build that
+        // fails on a wallet that no longer authorises it is reported by
+        // SendCoinsUnderScope() itself. This catch takes any other exception
+        // from the build, and one from the commit, so its status does not prove
+        // that nothing was committed.
         try {
             return SendCoinsUnderScope(recipients, coin_control, accepted_fee);
         } catch (const std::exception& e) {
@@ -1402,21 +1403,38 @@ SendCoinsResult WalletImpl::SendCoinsUnderScope(const std::vector<WalletSendReci
 
         CReserveKey keyChange(m_wallet);
         int64_t nFeeRequired = 0;
-        bool fCreated = m_wallet->CreateTransaction(vecSend, wtx, keyChange, nFeeRequired, coin_control_ptr,
-                                                    /*change_back_to_input_address=*/false,
-                                                    /*renewal_access=*/nullptr,
-                                                    subtract_fee_outputs);
+        bool fCreated = false;
+
+        // Whether the wallet can no longer authorise this build. A lock is asked
+        // about on its own: a capability scope open on this thread keeps
+        // CanUseKeys() true on a wallet that has been locked since.
+        const auto authorisation_gone = [this] { return m_wallet->IsLocked() || !m_wallet->CanUseKeys(); };
+
+        // The build alone is inside this try. An exception from the commit
+        // below must not be reported as a send that committed nothing.
+        try {
+            fCreated = m_wallet->CreateTransaction(vecSend, wtx, keyChange, nFeeRequired, coin_control_ptr,
+                                                   /*change_back_to_input_address=*/false,
+                                                   /*renewal_access=*/nullptr,
+                                                   subtract_fee_outputs);
+        } catch (const std::exception& e) {
+            if (!authorisation_gone()) throw;
+
+            LogPrintf("WARNING: %s: the wallet locked while the transaction was built: %s", __func__, e.what());
+            return {SendCoinsStatus::WalletUnlockedForStakingOnly};
+        }
 
         if (!fCreated)
         {
-            // Re-read the scope, here, where cs_wallet IS held. The early check
-            // above is not under it, and RestrictToStakingOnly takes cs_wallet,
-            // so a narrowing can land between the two: the builder then refuses
-            // correctly but this branch would report a generic creation failure
+            // Re-read the lock state after the build. The early check above ran
+            // before it and covers a staking-only wallet alone; since then the
+            // wallet can have been narrowed or locked, by the user or by the
+            // timer of an unlock. The builder then refuses correctly but
+            // this branch would report a generic creation failure
             // and send the user to look at their balance. First, because a
-            // staking-only wallet is the reason regardless of what the fee
-            // arithmetic below would say.
-            if (m_wallet->IsUnlockedForStakingOnly() && !m_wallet->CanUseKeys()) {
+            // wallet that may not use its keys is the reason regardless of what
+            // the fee arithmetic below would say.
+            if (authorisation_gone()) {
                 return {SendCoinsStatus::WalletUnlockedForStakingOnly};
             }
 

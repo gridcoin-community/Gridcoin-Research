@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -140,7 +141,9 @@ private:
 
 //! Fake interfaces::ResearcherContext: serves a canned snapshot, pool list and project list,
 //! answers every command with a default result, and counts mode switches so a
-//! test can tell how many times a wizard page was entered.
+//! test can tell how many times a wizard page was entered. For a caller that
+//! switches off the GUI thread it also logs each switch with its thread and
+//! arguments, and runs a hook inside it, which can wait or throw.
 class FakeResearcherContext : public interfaces::ResearcherContext
 {
 public:
@@ -148,6 +151,14 @@ public:
     interfaces::ResearcherSnapshot m_snapshot;
     std::vector<interfaces::PoolRow> m_pools;
     std::vector<interfaces::ResearcherProjectRow> m_projects;
+    std::vector<interfaces::WhitelistProject> m_whitelist;
+    int m_max_project_name = 0;
+    int m_max_project_url = 0;
+    //! Called in whitelistProjects() when set; a test throws from it.
+    std::function<void()> m_whitelist_hook;
+
+    //! The thread of the last whitelistProjects() call.
+    std::atomic<std::thread::id> m_whitelist_thread{};
 
     // Recorded calls. The model reads the snapshot from the pushed state and
     // takes none from here, so these stay 0. reload() runs on a worker thread
@@ -157,6 +168,36 @@ public:
     int m_try_snapshot_calls = 0;
     int m_projects_calls = 0;
     std::atomic<int> m_reload_calls{0};
+
+    //! One logged call: its name, its thread and its arguments.
+    struct Call {
+        std::string name;
+        std::thread::id thread;
+        interfaces::ResearcherMode mode{interfaces::ResearcherMode::SOLO};
+        std::string email{};
+    };
+
+    // What switchMode() answers, and its hook. A test sets the hook before the
+    // calls start.
+    std::atomic<bool> m_switch_mode_result{true};
+    std::function<void()> m_in_switch_mode;
+
+    //! The switchMode() calls so far, in the order they started.
+    std::vector<Call> calls() const
+    {
+        std::lock_guard<std::mutex> lock(m_calls_mutex);
+        return m_calls;
+    }
+
+    //! How many calls named \p name have started.
+    int callCount(const std::string& name) const
+    {
+        int count = 0;
+        for (const Call& call : calls()) {
+            if (call.name == name) ++count;
+        }
+        return count;
+    }
 
     interfaces::ResearcherSnapshot snapshot() override
     {
@@ -175,16 +216,23 @@ public:
         ++m_projects_calls;
         return m_projects;
     }
-    std::vector<interfaces::WhitelistProject> whitelistProjects() override { return {}; }
+    std::vector<interfaces::WhitelistProject> whitelistProjects() override
+    {
+        m_whitelist_thread = std::this_thread::get_id();
+        if (m_whitelist_hook) m_whitelist_hook();
+        return m_whitelist;
+    }
     std::vector<interfaces::PoolRow> activePools() override { return m_pools; }
-    int maxProjectNameLength() override { return 0; }
-    int maxProjectUrlLength() override { return 0; }
+    int maxProjectNameLength() override { return m_max_project_name; }
+    int maxProjectUrlLength() override { return m_max_project_url; }
     std::vector<interfaces::WhitelistProject> v3CapableProjects() override { return {}; }
 
-    bool switchMode(interfaces::ResearcherMode /*mode*/, const std::string& /*email*/) override
+    bool switchMode(interfaces::ResearcherMode mode, const std::string& email) override
     {
+        log({"switchMode", std::this_thread::get_id(), mode, email});
+        if (m_in_switch_mode) m_in_switch_mode();
         ++m_switch_mode_calls;
-        return true;
+        return m_switch_mode_result;
     }
 
     interfaces::BeaconAdvertiseResult advertiseBeacon() override { return {}; }
@@ -213,6 +261,16 @@ public:
     {
         return interfaces::MakeCleanupHandler([] {});
     }
+
+private:
+    void log(Call call)
+    {
+        std::lock_guard<std::mutex> lock(m_calls_mutex);
+        m_calls.push_back(std::move(call));
+    }
+
+    mutable std::mutex m_calls_mutex;
+    std::vector<Call> m_calls;
 };
 
 //! Fake interfaces::MRC: counts snapshot(), submit() and submitConfirmed() so a
