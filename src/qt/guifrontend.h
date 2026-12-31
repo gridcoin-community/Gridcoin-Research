@@ -12,6 +12,7 @@
 #include <QWidget>
 
 #include <exception>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -63,6 +64,13 @@ enum class CoreMessageDelivery {
     Queued,          //!< Not modal: delivered queued, as before.
     Blocking,        //!< Modal, front end does not queue modal messages: blocking queued connection from another thread, direct call on the GUI thread, as before.
     QueuedAndLogged, //!< Modal, queuing front end: delivered queued and written to the GUI log and stderr.
+};
+
+//! What became of the core messages a front end queued during the start.
+enum class StartupMessages {
+    Closed,  //!< None is left: the user closed each one, or none came.
+    Unread,  //!< One is on screen or waits to be shown.
+    Dropped, //!< None is left, and at least one went without the user closing it.
 };
 
 class GuiFrontEnd;
@@ -148,6 +156,12 @@ public:
     //! value for the front end's whole life.
     virtual bool queuesModalCoreMessages() const;
 
+    //! What became of the messages of a start that has not reached showMain().
+    //! GUI thread. WaitForStartupMessages() asks it. Default Closed: a front end
+    //! that does not queue modal messages holds the core until one is answered,
+    //! so none is left when the start has ended.
+    virtual StartupMessages startupMessages() const;
+
     //! Detach every model from the front end, in the order StartGridcoinQt's
     //! teardown has always used: hide the main window, then client, wallet, MRC,
     //! researcher, voting and PSGT.
@@ -215,6 +229,20 @@ struct FrontEndDetachGuard
     GuiFrontEnd& frontend;
     ~FrontEndDetachGuard();
 };
+
+//! Ends the core after the event loop, or after a start that failed, and keeps the
+//! messages of a failed start on screen until the user has closed them.
+//! Calls `shutdown` unless `multiprocess`: there the core runs in the daemon.
+//! After a failed start of the one-process build it then calls `pump`, which
+//! handles the events that wait and may sleep a little, until no message is
+//! unread or `stop_requested` returns true. `shutdown` comes first, so the wallet
+//! and the block files are safe however long a message stays open.
+//! Returns true when no message went unread: false when a stop ended the wait or
+//! a message was dropped. Always true after a start that succeeded, and in the
+//! split build, whose daemon keeps its messages in its log.
+bool WaitForStartupMessages(const GuiFrontEnd& frontend, bool start_failed, bool multiprocess,
+                            const std::function<void()>& shutdown, const std::function<void()>& pump,
+                            const std::function<bool()>& stop_requested);
 
 using GuiFrontEndFactory = std::unique_ptr<GuiFrontEnd> (*)();
 

@@ -40,6 +40,11 @@ bool GuiFrontEnd::queuesModalCoreMessages() const
     return false;
 }
 
+StartupMessages GuiFrontEnd::startupMessages() const
+{
+    return StartupMessages::Closed;
+}
+
 void GuiFrontEnd::onDetachStarting() noexcept {}
 
 void GuiFrontEnd::detachModels()
@@ -97,6 +102,24 @@ CoreMessageDelivery DeliverCoreMessage(QObject* target, GuiFrontEnd* frontend, c
     GUILogPrintf("%s: %s", caption, message);
     std::cerr << caption << ": " << message << std::endl;
     return CoreMessageDelivery::QueuedAndLogged;
+}
+
+bool WaitForStartupMessages(const GuiFrontEnd& frontend, bool start_failed, bool multiprocess,
+                            const std::function<void()>& shutdown, const std::function<void()>& pump,
+                            const std::function<bool()>& stop_requested)
+{
+    if (multiprocess) return true;
+
+    shutdown();
+    if (!start_failed) return true;
+
+    while (true) {
+        // First, so that a message posted before the start ended is counted.
+        pump();
+        const StartupMessages messages = frontend.startupMessages();
+        if (messages != StartupMessages::Unread) return messages == StartupMessages::Closed;
+        if (stop_requested()) return false;
+    }
 }
 
 FrontEndDetachGuard::~FrontEndDetachGuard()

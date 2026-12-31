@@ -13,9 +13,11 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QString>
+#include <QStringList>
 #include <QThread>
 #include <QThreadPool>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -40,7 +42,7 @@
 //! guard), the slot signatures the string-invoked core bridges in
 //! bitcoin.cpp depend on, and how DeliverCoreMessage routes a core message:
 //! blocking for a front end that does not queue, queued and logged for one
-//! that does.
+//! that does. Also how long the messages of a failed start keep the GUI.
 //!
 
 namespace {
@@ -370,6 +372,74 @@ void GUIFrontEndTests::coreStopQuitDefaultsToRequestQuit()
     fake.requestQuitForCoreStop();
 
     QCOMPARE(fake.quits, 1);
+}
+
+void GUIFrontEndTests::failedStartWaitsForItsMessages_data()
+{
+    QTest::addColumn<bool>("start_failed");
+    QTest::addColumn<bool>("multiprocess");
+    QTest::addColumn<QString>("messages"); // the answer after each pump, Unread, Closed or Dropped; the last one stays
+    QTest::addColumn<int>("stop_after");   // a stop is asked for in this pump; 0: never
+    QTest::addColumn<QString>("calls");
+    QTest::addColumn<bool>("read");
+
+    QTest::newRow("started") << false << false << QStringLiteral("U") << 0 << QStringLiteral("shutdown") << true;
+    QTest::newRow("started, split build") << false << true << QStringLiteral("U") << 0 << QStringLiteral("") << true;
+    QTest::newRow("failed, split build") << true << true << QStringLiteral("U") << 0 << QStringLiteral("") << true;
+    QTest::newRow("failed, no message") << true << false << QStringLiteral("C") << 0 << QStringLiteral("shutdown pump") << true;
+    QTest::newRow("failed, message closed") << true << false << QStringLiteral("UUC") << 0
+                                            << QStringLiteral("shutdown pump pump pump") << true;
+    QTest::newRow("failed, message dropped") << true << false << QStringLiteral("UD") << 0
+                                             << QStringLiteral("shutdown pump pump") << false;
+    QTest::newRow("failed, stop") << true << false << QStringLiteral("U") << 2 << QStringLiteral("shutdown pump pump") << false;
+    QTest::newRow("failed, closed as the stop came") << true << false << QStringLiteral("UC") << 2
+                                                     << QStringLiteral("shutdown pump pump") << true;
+}
+
+// The core is shut down first, so an open message holds up nothing but the end
+// of the process. Only a failed start of the one-process build waits.
+void GUIFrontEndTests::failedStartWaitsForItsMessages()
+{
+    QFETCH(bool, start_failed);
+    QFETCH(bool, multiprocess);
+    QFETCH(QString, messages);
+    QFETCH(int, stop_after);
+    QFETCH(QString, calls);
+    QFETCH(bool, read);
+
+    struct AnsweringFrontEnd : FakeGuiFrontEnd
+    {
+        StartupMessages answer{StartupMessages::Unread};
+        StartupMessages startupMessages() const override { return answer; }
+    } fake;
+
+    QStringList seen;
+    int pumps = 0;
+    bool result = false;
+    const auto pump = [&] {
+        // A wait that asks for no stop would go on, and `seen` grow, for ever.
+        if (pumps >= 20) throw std::runtime_error("the wait does not end");
+        seen << QStringLiteral("pump");
+        ++pumps;
+        const QChar answer = messages.at(std::min<int>(pumps, messages.size()) - 1);
+        fake.answer = answer == QLatin1Char('U') ? StartupMessages::Unread
+                    : answer == QLatin1Char('C') ? StartupMessages::Closed
+                                                 : StartupMessages::Dropped;
+    };
+    try {
+        result = WaitForStartupMessages(
+            fake, start_failed, multiprocess, [&] { seen << QStringLiteral("shutdown"); }, pump,
+            // The bound of a wait that does not end: the calls then differ.
+            [&] { return (stop_after > 0 && pumps >= stop_after) || pumps >= 10; });
+    } catch (const std::runtime_error& e) {
+        QFAIL(e.what());
+    }
+
+    QCOMPARE(seen.join(QLatin1Char(' ')), calls);
+    QCOMPARE(result, read);
+
+    // A front end that holds the core until a message is answered has none left.
+    QVERIFY(FakeGuiFrontEnd().startupMessages() == StartupMessages::Closed);
 }
 
 void GUIFrontEndTests::widgetsPathBlocksUntilSlotReturns()

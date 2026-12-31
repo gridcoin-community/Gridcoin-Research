@@ -20,6 +20,8 @@ private Q_SLOTS:
     void guardRunsEveryHookPastTwoThrows();
     void bridgeSlotSignatures();
     void coreStopQuitDefaultsToRequestQuit();
+    void failedStartWaitsForItsMessages_data();
+    void failedStartWaitsForItsMessages();
     void widgetsPathBlocksUntilSlotReturns();
     void detachClosesBeforeFirstHook();
     void queuedModalMessageNeverBlocksPostingThread();

@@ -59,7 +59,8 @@ public:
     //!
     //! \param requested      Whether a reset was requested.
     //! \param core_started   Whether the core became ready with no shutdown requested.
-    //! \param stop_requested Whether someone asked for a stop (StopWasRequested()).
+    //! \param stop_requested Whether someone asked for a stop (StopWasRequested()), or the user
+    //!                       did not close every message of a failed start.
     //!
     static ResetAction DecideReset(bool requested, bool core_started, bool stop_requested);
     //!

@@ -144,7 +144,8 @@ static void RegisterMetaTypes()
 
 int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& optionsModel,
                     interfaces::Node& gui_node, interfaces::Init* interface_init,
-                    const GuiIpcInfo& ipc_info, GuiFrontEnd& frontend, bool& core_started);
+                    const GuiIpcInfo& ipc_info, GuiFrontEnd& frontend, bool& core_started,
+                    bool& startup_messages_read);
 
 //! Early, deliberately LIMITED local settings read — run in GuiMain() BEFORE the
 //! Qt translator is installed and BEFORE the Intro data-directory dialog.
@@ -1597,18 +1598,20 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
 
     /** Start Qt as normal before it was moved into this function **/
     bool core_started = false;
+    bool startup_messages_read = true;
     const int gui_exit_code =
         StartGridcoinQt(argc, argv, app, *optionsModel, *gui_node, interface_init, ipc_info, *frontend,
-                        core_started);
+                        core_started, startup_messages_read);
 
     // We received a request to remove blockchain data so client user can start to sync from 0
+    // A message the user did not close counts as a stop: the data goes only after its reason was read.
     const UpgradeQt::ResetAction reset_action =
-        UpgradeQt::DecideReset(fResetBlockchainRequest, core_started, StopWasRequested());
+        UpgradeQt::DecideReset(fResetBlockchainRequest, core_started, StopWasRequested() || !startup_messages_read);
 
     if (reset_action == UpgradeQt::ResetAction::Keep)
     {
         GUILogPrintf("A reset of the blockchain data was requested during the start, and the wallet was asked to "
-                     "stop. The data is kept; the next start checks it again.");
+                     "stop or a message was not closed. The data is kept; the next start checks it again.");
     }
 
     else if (reset_action != UpgradeQt::ResetAction::None)
@@ -1637,7 +1640,8 @@ int GuiMain(int argc, char* argv[], GuiFrontEndFactory make_frontend)
 
 int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& optionsModel,
                     interfaces::Node& gui_node, interfaces::Init* interface_init,
-                    const GuiIpcInfo& ipc_info, GuiFrontEnd& frontend, bool& core_started)
+                    const GuiIpcInfo& ipc_info, GuiFrontEnd& frontend, bool& core_started,
+                    bool& startup_messages_read)
 {
     // Set global boolean to indicate intended presence of GUI to core.
     fQtActive = true;
@@ -2069,11 +2073,20 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
             // when GuiMain() unwinds after this returns (node_connection now lives
             // in GuiMain(), so it and the interfaces built from it outlive this
             // call).
-            if (!multiprocess)
-            {
-                GUILogPrintf("Main calling Shutdown...");
-                Shutdown(nullptr);
-            }
+            // A front end that queues the core's messages has shown those of a
+            // failed start only in passing, so they stay until the user has read
+            // them.
+            startup_messages_read = WaitForStartupMessages(
+                frontend, !core_started, multiprocess,
+                [] {
+                    GUILogPrintf("Main calling Shutdown...");
+                    Shutdown(nullptr);
+                },
+                [&app] {
+                    app.processEvents();
+                    UninterruptibleSleep(std::chrono::milliseconds{100});
+                },
+                StopWasRequested);
         }
 
     }
