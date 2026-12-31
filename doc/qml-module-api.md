@@ -482,7 +482,7 @@ refused as busy; the lock is not. While only the form is open, just a second bac
 `PsgtPool` (singleton): the network's pool of PSGTs, as a list model, and the notice that one of them wants this wallet's
 signature. The pooled entries come first, then up to 20 of this wallet's that have left the pool, newest first. It has the
 rules and texts of the Widgets table `PSGTPoolTableModel`, and follows the pool for the whole session, whether anything
-shows it or not. No view shows the list yet. Lane: serial.
+shows it or not. It also has the pool page's selected row and actions, which go on when the page is left. Lane: serial.
 
 | Name | Kind | Meaning |
 |---|---|---|
@@ -490,13 +490,26 @@ shows it or not. No view shows the list yet. Lane: serial.
 | `bannerText` | property, string | Why the pool is not active; empty while it is. |
 | `statusText` | role, string | Who has yet to sign or, for an entry that has left, how it ended. |
 | `destination`, `amountText`, `address` | roles, string | Where the largest payment goes, how much in the display unit, and the multisig address. The destination comes from the network: show it as plain text. |
-| `signaturesText`, `ageText` | roles, string | The signatures present, needed and possible; the time since the entry arrived, as of the last read. |
+| `signaturesText`, `ageText` | roles, string | The signatures present, needed and possible; the time since the entry arrived, as of when the text was last asked for: at a read of the pool, or when the row comes into view. |
 | `pooled` | role, bool | False for an entry that has left the pool. |
+| `accessibleText` | role, string | The six texts of the row in one, for a screen reader. |
+| `selectedRow` | property, int | The selected row, or -1. After a read it is the row of the same multisig address. |
+| `select(row)` | invokable | Selects a row; a row that is not there selects none. |
+| `canSign`, `canRemove`, `canShowDetails` | properties, bool | Whether the action can start: the pool is active, the selected entry is still pooled and no signing runs. Signing also needs an entry that waits for this wallet, the details a `PsgtWorkbench` that is not busy. |
+| `refresh()` | invokable | Reads the pool again. |
+| `sign()` | invokable | Signs the selected entry through the gate, and sends it on or broadcasts it. Ends with `actionFinished`, but silently when the passphrase prompt is cancelled. False when it cannot start. |
+| `remove()` | invokable | Asks whether to remove the selected entry from this node's pool. False when it cannot start. |
+| `confirmRemove(id, yes)` | invokable | Answers that question; an id that is not the latest one's does nothing. |
+| `details()` | invokable | Loads the selected entry's PSGT in `PsgtWorkbench`. Ends with `detailsReady` or, when the entry is gone or the workbench has become busy, with `actionFinished`. False when it cannot start. |
+| `dropDetails()` | invokable | Forgets a `details()` that has not been answered. `MainWindow.qml` calls it when the pool page is left. |
+| `removeConfirmationRequested(id, title, text)` | signal | The question of `remove()`. `WalletPrompts.qml` asks it, with No as the answer Return gives. |
+| `actionFinished(title, text)` | signal | An action has something to tell. The text is plain and can hold the node's words. `WalletPrompts.qml` shows it. |
+| `detailsReady()` | signal | The workbench has taken the PSGT. `MainWindow.qml` opens the Multisign page over the pool page. |
 | `signatureRequested(title, text)` | signal | An entry waits for this wallet's signature. Emitted once per spend, not for each co-signer's signature on it. The root shows it through `showNotice` (section 7). |
 
 One read of the pool runs at a time. It takes every change reported since the one before, asks for each new revision whether
 this wallet has to sign it, and then reads the entries once. A removal names only a revision, so an entry that was added and
-removed between two reads never reaches the list of finished ones. In rare cases the notice comes twice for one spend.
+removed between two reads usually does not reach the list of finished ones. In rare cases the notice comes twice for one spend.
 
 ### `Shell` (singleton)
 
@@ -822,6 +835,8 @@ closing calls `acknowledge(id)`.
 `PsgtWorkbench.sign()` uses the gate too. It decodes the PSGT on the serial lane before it asks, so that a PSGT the node
 refuses opens no prompt. When the gate cannot begin, or the prompt is cancelled, the action ends with that in its status
 line. `MainWindow.qml` shows `actionFinished` in the result prompt only while the Multisign page is not on show.
+`PsgtPool.sign()` uses the gate for the entry that was selected when it was called. It decodes nothing first, a cancelled
+prompt ends it without a word, and a gate that cannot begin is told through `actionFinished`.
 
 `AddressBook`'s requests take the shape too. Each returns its id at once, and `finished` never comes inside the request,
 also when the GUI thread alone decides the outcome: QML then has the id to match it with. One change runs at a time.
@@ -977,7 +992,7 @@ Notices. The root's `showNotice(kind, title, text)` shows a notice outside the w
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
   the unlock dialog (`UnlockDialog.qml`), the voting page and its details, vote and create windows
   (`PollView.qml`, `PollDetailsWindow.qml`, `PollVoteWindow.qml` and
-  `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new `MultisignView.qml`,
+  `PollCreationWindow.qml`), the researcher wizard (`OnboardingWindow.qml`) and the new `MultisignView.qml`, `PsgtPoolView.qml`,
   `WizardModeDetailPage.qml`, `WizardProjectsPage.qml`, `WizardProjectTable.qml`, `AddressMenu.qml`, `AddressPicker.qml`,
   `BuildMismatchBanner.qml`, `VersionInfoWindow.qml`, `WalletPromptDialog.qml`,
   `WalletPrompts.qml` and the wallet security screens (`PassphraseWindow.qml`,
