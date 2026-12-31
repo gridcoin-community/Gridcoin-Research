@@ -25,6 +25,7 @@ class QObject;
 
 namespace interfaces {
 class PSGTPoolContext;
+class ResearcherContext;
 class VotingManager;
 class Wallet;
 } // namespace interfaces
@@ -44,6 +45,10 @@ struct ModelBundle
     //! models are. The QML module makes its own voting calls on it, on its call
     //! runner.
     interfaces::VotingManager& voting_manager;
+    //! The researcher interface ResearcherModel reads, owned as the voting
+    //! interface is. The QML module reads the listed projects on it for a new
+    //! poll, on its call runner.
+    interfaces::ResearcherContext& researcher_context;
     interfaces::PSGTPoolContext* psgt;
     //! The wallet interface WalletModel reads. Shared, so that a passphrase
     //! check or a wallet backup still running on the modal GuiIpcWorker when the

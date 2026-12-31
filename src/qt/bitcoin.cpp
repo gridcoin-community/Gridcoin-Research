@@ -1909,7 +1909,7 @@ int StartGridcoinQt(int argc, char *argv[], QApplication& app, OptionsModel& opt
                 // setWalletModel() builds the page's table model (attachModels
                 // keeps that order).
                 const ModelBundle models{clientModel, walletModel, mrcModel, researcherModel, votingModel,
-                                         *voting_manager, psgt_pool_context.get(), wallet};
+                                         *voting_manager, *researcher_context, psgt_pool_context.get(), wallet};
 
                 // Declared before frontend_detach_guard, so it runs after the
                 // detach on every path out of this block, and before Shutdown()

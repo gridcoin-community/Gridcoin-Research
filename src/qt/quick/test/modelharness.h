@@ -574,7 +574,8 @@ public:
     //! The models as QmlFrontEnd::attachModels takes them.
     ModelBundle bundle()
     {
-        return ModelBundle{client, wallet_model, mrc, researcher, voting, voting_manager, nullptr, wallet_fake};
+        return ModelBundle{client,         wallet_model,       mrc,     researcher, voting,
+                           voting_manager, researcher_context, nullptr, wallet_fake};
     }
 
     ModelHarnessIsolation isolation;
