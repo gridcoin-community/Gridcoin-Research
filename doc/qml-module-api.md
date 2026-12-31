@@ -310,8 +310,9 @@ Added by `RecentTransactions` (through `OverviewTxModel`):
   build.
 - `unregisterView` at `detachWallet`.
 
-`setViewLimit` runs on the serial lane. Under `-multiprocess` each call above is an IPC
-round trip on the GUI thread.
+`setViewLimit` runs on the serial lane. Under `-multiprocess` each call above that is made
+on the GUI thread is an IPC round trip there; `ResearcherModel`'s reload runs on a worker,
+and the pushed state is read without a call.
 
 ## 5. Request, signal, answer
 
@@ -360,7 +361,7 @@ destroyed, on every exit path. A call posted earlier (at `construct()` or during
 
 Serial closures. A serial closure captures `interfaces::` references taken at post time (`Node&` from `ClientModel::node()`, `Wallet&` from `WalletModel::wallet()`, `WalletTxSource&` from `WalletModel::txSource()`, and the `VotingManager&` that `VotingSummary` received at `attach()` from `ModelBundle::voting_manager`), never an adapter or model pointer; it also captures the result holder its `deliver` reads. It calls no model method: the models' getters read the state the core pushes, which is GUI thread only, so an adapter reads that state in its `deliver`. A pooled closure captures `interfaces::` references and the result holder its `deliver` reads (a `std::shared_ptr` to a plain value struct), never an adapter or model pointer. The `deliver` function runs on the GUI thread and may use the adapter, which the provider owns past the runner.
 
-The one call on the serial lane that stands in for a model method:
+The one serial closure that applies a model method's rule itself:
 
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 
