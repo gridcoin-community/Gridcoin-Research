@@ -1,7 +1,7 @@
 /*
     The wallet operations' prompts: the send confirmation, the fee question,
-    the send result, a rejected URI, the out-of-sync warning and an address-book
-    change that failed when nobody waited for it. They live in the main window,
+    the send result, a rejected URI, the out-of-sync warning, an address-book
+    change that failed when nobody waited for it and an export that failed. They live in the main window,
     so a prompt never closes with the view that asked for it.
 */
 import QtQuick
@@ -81,6 +81,14 @@ Item {
         target: AddressBook
         function onFailedUnattended(title, message) {
             walletPrompts.showResult(title, message)
+        }
+    }
+
+    // The history page that asked for the export may be gone.
+    Connections {
+        target: TransactionHistory
+        function onExportFailed(title, text) {
+            walletPrompts.showResult(title, text)
         }
     }
 

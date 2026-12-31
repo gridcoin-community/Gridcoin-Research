@@ -34,6 +34,12 @@ private Q_SLOTS:
     void rowToolTipOnHover();
     void filterShowsTheTop();
     void rowsThatComeLaterAreReported();
+    void historyMenuWiring();
+    void editLabelOpensTheDialog();
+    void dateRangeOnThePage();
+    void exportDialogWiring();
+    void exportFolderDialog();
+    void exportWithoutFolderDialog();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_OVERVIEWWIRINGTESTS_H

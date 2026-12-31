@@ -11,6 +11,7 @@
 
 #include <amount.h>
 #include <clientversion.h>
+#include <interfaces/wallet.h>
 #include <interfaces/wallet_tx_channel.h>
 #include <interfaces/wallet_tx_record.h>
 #include <qt/bitcoinunits.h>
@@ -19,9 +20,11 @@
 #include <qt/optionsmodel.h>
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/clipboard.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlfrontend.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/shelladapter.h>
 #include <qt/quick/transactionhistory.h>
 #include <qt/quick/walletsummary.h>
 #include <util.h>
@@ -30,7 +33,9 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QLocale>
 #include <QMetaMethod>
@@ -47,6 +52,7 @@
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThreadPool>
 #include <QTimer>
@@ -184,12 +190,12 @@ bool SerialProbe(QmlCallRunner& runner)
 
 //! Clicks the centre of an item with a real mouse press and release on its
 //! window.
-bool MouseClick(QObject* object)
+bool MouseClick(QObject* object, Qt::MouseButton button = Qt::LeftButton)
 {
     QQuickItem* item = qobject_cast<QQuickItem*>(object);
     if (!item || !item->window()) return false;
     const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
-    QTest::mouseClick(item->window(), Qt::LeftButton, Qt::NoModifier, centre.toPoint());
+    QTest::mouseClick(item->window(), button, Qt::NoModifier, centre.toPoint());
     return true;
 }
 
@@ -340,8 +346,9 @@ bool RebuildColumns(QObject* header)
 class HistoryPage
 {
 public:
-    explicit HistoryPage(qml_test::StoreTxSource& source)
-        : harness(std::make_unique<qt_test::QmlFakeWallet>(), &source),
+    explicit HistoryPage(qml_test::StoreTxSource& source,
+                         std::unique_ptr<qt_test::QmlFakeWallet> wallet = std::make_unique<qt_test::QmlFakeWallet>())
+        : harness(std::move(wallet), &source),
           fe(ROOT_URL, qml_test::CountingCallbacks(disconnects))
     {
         ready = Preamble(fe, harness) && PrepareHistoryWindow(fe, harness) &&
@@ -372,6 +379,36 @@ public:
     //! Whether the page is open and has its list.
     bool ready{false};
 };
+
+//! A wallet with an address book.
+class BookWallet : public qt_test::QmlFakeWallet
+{
+public:
+    explicit BookWallet(std::vector<interfaces::WalletAddress> entries) : m_entries(std::move(entries)) {}
+    std::vector<interfaces::WalletAddress> getAddresses() override { return m_entries; }
+
+private:
+    const std::vector<interfaces::WalletAddress> m_entries;
+};
+
+//! Triggers the item `name` under the main window, as a click on it does; false
+//! while it is off.
+bool Trigger(QmlFrontEnd& fe, const char* name, const char* signal = "clicked")
+{
+    QObject* item = MainItem(fe, name);
+    return item && item->property("enabled").toBool() && QMetaObject::invokeMethod(item, signal);
+}
+
+//! Waits until the popup `name` is open, or closed.
+bool Shown(QmlFrontEnd& fe, const char* name, bool shown = true)
+{
+    return qml_test::PumpUntil(
+        [&] {
+            QObject* popup = MainItem(fe, name);
+            return popup && popup->property(shown ? "opened" : "visible").toBool() == shown;
+        },
+        qml_test::WAIT_BOUND);
+}
 
 //! How far a list is scrolled down.
 qreal ScrolledBy(QObject* list)
@@ -1209,7 +1246,7 @@ void QmlOverviewWiringTests::historyScreenWiring()
                                   QStringLiteral("Amount")}));
 
     // A click on a row makes it the current one.
-    QVERIFY(ClickArea(ListRow(list, 2)));
+    QVERIFY(MouseClick(ListRow(list, 2)));
     QCOMPARE(history.currentRow(), 2);
 
     // Each field.
@@ -1595,7 +1632,7 @@ void QmlOverviewWiringTests::sortOnThePageShowsTheRow()
     QObject* list = page.list();
     QObject* header = MainItem(page.fe, "historyHeader");
     QVERIFY(header);
-    QVERIFY(ClickArea(ListRow(list, 2)));
+    QVERIFY(MouseClick(ListRow(list, 2)));
 
     // The third highest amount is near the end with the lowest one first.
     QVERIFY(ClickColumn(header, 4));
@@ -1672,4 +1709,295 @@ void QmlOverviewWiringTests::rowsThatComeLaterAreReported()
     QVERIFY(page.settle());
     QCOMPARE(history.currentRow(), 2);
     QCOMPARE(history.data(history.index(2, 0), TransactionHistory::AddressTextRole).toString(), QStringLiteral("addr2"));
+}
+
+void QmlOverviewWiringTests::historyMenuWiring()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 5; ++i) {
+        TransactionRecord record = qml_test::MakeRecord(i, HISTORY_T0 + i, (i + 1) * COIN);
+        if (i > 0) record.label = QStringLiteral("label%1").arg(i).toStdString();
+        if (i == 0) record.address.clear();
+        QVERIFY(source.insert({record}));
+    }
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    const Clipboard& clipboard = page.fe.provider().clipboard();
+    QObject* menu = MainItem(page.fe, "historyMenu");
+    QVERIFY(menu);
+
+    // The left button opens no menu.
+    QVERIFY(MouseClick(ListRow(page.list(), 0)));
+    QCOMPARE(page.history().currentRow(), 0);
+    QVERIFY(!Visible(menu));
+
+    // The right one makes the row current and opens it: transaction 3.
+    QVERIFY(MouseClick(ListRow(page.list(), 1), Qt::RightButton));
+    QCOMPARE(page.history().currentRow(), 1);
+    QVERIFY(Shown(page.fe, "historyMenu"));
+    const std::vector<std::pair<const char*, QString>> copies{
+        {"menuCopyAddress", QStringLiteral("addr3")},
+        {"menuCopyLabel", QStringLiteral("label3")},
+        {"menuCopyAmount", BitcoinUnits::format(BitcoinUnits::BTC, 4 * COIN).remove(QChar(0x2009))},
+        {"menuCopyTxId", QString::fromStdString(qml_test::HashOf(3).GetHex())},
+    };
+    for (const auto& [name, text] : copies) {
+        QVERIFY2(Trigger(page.fe, name, "triggered"), name);
+        QCOMPARE(clipboard.lastText(), text);
+    }
+    QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+    QVERIFY(Shown(page.fe, "historyMenu", false));
+
+    // A row with no address and no label.
+    page.history().setCurrentRow(4);
+    for (const char* name : {"menuCopyAddress", "menuCopyLabel", "menuEditLabel"}) {
+        QVERIFY2(!MainItem(page.fe, name)->property("enabled").toBool(), name);
+    }
+    QVERIFY(Trigger(page.fe, "menuCopyAmount", "triggered"));
+    QCOMPARE(clipboard.lastText(), BitcoinUnits::format(BitcoinUnits::BTC, COIN).remove(QChar(0x2009)));
+}
+
+void QmlOverviewWiringTests::editLabelOpensTheDialog()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 3; ++i) {
+        TransactionRecord record = qml_test::MakeRecord(i, HISTORY_T0 + i, COIN);
+        record.label = "old";
+        QVERIFY(source.insert({record}));
+    }
+    HistoryPage page(source, std::make_unique<BookWallet>(std::vector<interfaces::WalletAddress>{
+                                 {"addr0", "my label", true}, {"addr1", "their label", false}}));
+    QVERIFY2(page.ready, "the history page did not open");
+    QObject* dialog = MainItem(page.fe, "historyEditAddress");
+    QVERIFY(dialog);
+
+    struct Case {
+        int row;
+        const char* mode;
+        const char* address;
+        const char* label;
+    };
+    // The newest is at the top. The label is the address book's.
+    for (const Case& c : {Case{0, "NewSendingAddress", "addr2", ""}, Case{1, "EditSendingAddress", "addr1", "their label"},
+                          Case{2, "EditReceivingAddress", "addr0", "my label"}}) {
+        page.history().setCurrentRow(c.row);
+        QVERIFY2(Trigger(page.fe, "menuEditLabel", "triggered"), c.mode);
+        QVERIFY2(Shown(page.fe, "historyEditAddress"), c.mode);
+        QCOMPARE(dialog->property("dialogMode").toString(), QString::fromLatin1(c.mode));
+        QCOMPARE(Text(dialog->findChild<QObject*>(QStringLiteral("addressField"))), QString::fromLatin1(c.address));
+        QCOMPARE(Text(dialog->findChild<QObject*>(QStringLiteral("labelField"))), QString::fromLatin1(c.label));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QVERIFY(Shown(page.fe, "historyEditAddress", false));
+    }
+}
+
+void QmlOverviewWiringTests::dateRangeOnThePage()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 3; ++i) QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, COIN)}));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    TransactionHistory& history = page.history();
+
+    // The choice asks first, and changes nothing by itself.
+    const auto choose = [&] { return Trigger(page.fe, "dateChoice6", "triggered") && Shown(page.fe, "dateRangePopup"); };
+    QVERIFY(choose());
+    QCOMPARE(history.dateIndex(), 0);
+    QObject* from = MainItem(page.fe, "rangeFromField");
+    QObject* to = MainItem(page.fe, "rangeToField");
+    QVERIFY(from && to);
+    QCOMPARE(Text(from), history.rangeFrom());
+    QCOMPARE(Text(to), history.rangeTo());
+    QVERIFY(Trigger(page.fe, "rangeCancel"));
+    QVERIFY(Shown(page.fe, "dateRangePopup", false));
+    QCOMPARE(history.dateIndex(), 0);
+
+    // A range that is refused keeps the dialog open and says so.
+    QVERIFY(choose());
+    QVERIFY(from->setProperty("text", QStringLiteral("2020-01-02")));
+    QVERIFY(to->setProperty("text", QStringLiteral("2020-01-01")));
+    QVERIFY(!Visible(MainItem(page.fe, "rangeProblem")));
+    QVERIFY(Trigger(page.fe, "rangeOk"));
+    QVERIFY(Visible(MainItem(page.fe, "dateRangePopup")));
+    QVERIFY(Visible(MainItem(page.fe, "rangeProblem")));
+    QCOMPARE(history.dateIndex(), 0);
+
+    QVERIFY(to->setProperty("text", QStringLiteral("2020-01-03")));
+    QVERIFY(Trigger(page.fe, "rangeOk"));
+    QVERIFY(Shown(page.fe, "dateRangePopup", false));
+    QCOMPARE(history.dateIndex(), 6);
+    QCOMPARE(history.rangeFrom(), QStringLiteral("2020-01-02"));
+    QCOMPARE(history.rangeTo(), QStringLiteral("2020-01-03"));
+    QObject* box_text = MainItem(page.fe, "dateBoxText");
+    QCOMPARE(Text(box_text), history.rangeText());
+    // The whole of it is shown.
+    QVERIFY(qml_test::PumpUntil([&] { return box_text->property("width").toReal() >= box_text->property("implicitWidth").toReal(); },
+                                qml_test::WAIT_BOUND));
+    QVERIFY(page.settle());
+    QCOMPARE(history.rowCount(), 0);
+}
+
+void QmlOverviewWiringTests::exportDialogWiring()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 3; ++i) QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, COIN)}));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    TransactionHistory& history = page.history();
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QSignalSpy finished(&history, &TransactionHistory::exportFinished);
+    source.m_all_rows_calls = 0;
+
+    // Cancel does nothing.
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    QObject* field = MainItem(page.fe, "exportPathField");
+    QVERIFY(field);
+    QCOMPARE(Text(field), history.suggestedExportPath());
+    QVERIFY(field->setProperty("text", path));
+    QVERIFY(Trigger(page.fe, "exportCancel"));
+    QVERIFY(Shown(page.fe, "exportDialog", false));
+    QVERIFY(SerialProbe(page.fe.callRunner()));
+    QCOMPARE(source.m_all_rows_calls.load(), 0);
+    QVERIFY(!QFileInfo::exists(path));
+
+    // A bad path keeps the dialog open.
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    QVERIFY(field->setProperty("text", QStringLiteral("out.csv")));
+    QVERIFY(Trigger(page.fe, "exportOk"));
+    QVERIFY(Visible(MainItem(page.fe, "exportProblem")));
+
+    // A good one exports once.
+    QVERIFY(field->setProperty("text", path));
+    QVERIFY(Trigger(page.fe, "exportOk"));
+    QVERIFY(!Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog", false));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(source.m_all_rows_calls.load(), 1);
+    QVERIFY(QFileInfo(path).size() > 0);
+
+    // The same file again: only after a yes.
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    // The name gets its suffix, and the question names the whole file.
+    QVERIFY(field->setProperty("text", folder.filePath(QStringLiteral("out"))));
+    QObject* prompt = MainItem(page.fe, "replacePrompt");
+    QVERIFY(prompt);
+    for (const bool yes : {false, true}) {
+        QVERIFY(Trigger(page.fe, "exportOk"));
+        QVERIFY(Shown(page.fe, "replacePrompt"));
+        QVERIFY2(prompt->property("text").toString().contains(QDir::toNativeSeparators(path)), qPrintable(prompt->property("text").toString()));
+        QCOMPARE(source.m_all_rows_calls.load(), 1);
+        QVERIFY(QMetaObject::invokeMethod(prompt, "answer", Q_ARG(QVariant, QVariant(yes))));
+        QVERIFY(Shown(page.fe, "replacePrompt", false));
+    }
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 2; }, qml_test::WAIT_BOUND));
+    QCOMPARE(source.m_all_rows_calls.load(), 2);
+
+    // A failure is told also when the page is gone.
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    const QString missing = folder.filePath(QStringLiteral("missing/out.csv"));
+    QVERIFY(field->setProperty("text", missing));
+    QVERIFY(Trigger(page.fe, "exportOk"));
+    QVERIFY(OpenView(page.fe, QStringLiteral("OverviewView.qml")));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 3; }, qml_test::WAIT_BOUND));
+    QVERIFY(Shown(page.fe, "resultPrompt"));
+    QVERIFY(MainItem(page.fe, "resultPrompt")->property("text").toString().contains(QDir::toNativeSeparators(missing)));
+}
+
+void QmlOverviewWiringTests::exportFolderDialog()
+{
+    qml_test::StoreTxSource source;
+    QVERIFY(source.insert({qml_test::MakeRecord(1, HISTORY_T0, COIN)}));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    QTemporaryDir folder;
+    QVERIFY(QDir(folder.path()).mkdir(QStringLiteral("other")));
+    const QString other = folder.filePath(QStringLiteral("other"));
+    const QString typed = QDir::toNativeSeparators(folder.filePath(QStringLiteral("mine.csv")));
+    const QString moved = QDir::toNativeSeparators(other + QStringLiteral("/mine.csv"));
+
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    QObject* dialog = MainItem(page.fe, "exportDialog");
+    QObject* field = MainItem(page.fe, "exportPathField");
+    // Opens the folder dialog, which Qt draws itself on the offscreen platform,
+    // and answers it. Returns the step that failed, or nothing.
+    const auto answer = [&](const char* property, const QUrl& url, const char* method) {
+        if (!Trigger(page.fe, "exportFolderButton")) return QStringLiteral("the button is off");
+        if (!Visible(dialog->property("folderDialog").value<QObject*>())) return QStringLiteral("the folder dialog did not open");
+        if (field->property("enabled").toBool()) return QStringLiteral("the form is not blocked");
+        QObject* drawn = nullptr;
+        for (QObject* object : RootProperty(page.fe, "mainWindow")->findChildren<QObject*>()) {
+            if (object->inherits("QQuickFolderDialogImpl") && Visible(object)) drawn = object;
+        }
+        if (!drawn) return QStringLiteral("Qt drew no dialog");
+        if (property && !drawn->setProperty(property, url)) return QStringLiteral("the folder was not set");
+        if (!QMetaObject::invokeMethod(drawn, method)) return QStringLiteral("the dialog has no such answer");
+        if (!qml_test::PumpUntil([&] { return !dialog->property("folderDialog").value<QObject*>(); }, qml_test::WAIT_BOUND)) {
+            return QStringLiteral("the folder dialog was not dropped");
+        }
+        return field->property("enabled").toBool() ? QString() : QStringLiteral("the form stays blocked");
+    };
+
+    // Cancelled where it started: nothing is offered.
+    QVERIFY(field->setProperty("text", typed));
+    QCOMPARE(answer(nullptr, QUrl(), "reject"), QString());
+    QCOMPARE(Text(field), typed);
+    QVERIFY(!Visible(MainItem(page.fe, "exportUseFolder")));
+
+    // Cancelled in another folder: that one is offered.
+    QCOMPARE(answer("currentFolder", QUrl::fromLocalFile(other), "reject"), QString());
+    QCOMPARE(Text(field), typed);
+    QCOMPARE(Text(MainItem(page.fe, "exportOffered")), moved);
+    QVERIFY(Trigger(page.fe, "exportUseFolder"));
+    QCOMPARE(Text(field), moved);
+    QVERIFY(!Visible(MainItem(page.fe, "exportUseFolder")));
+
+    // Not on this computer: not offered.
+    QVERIFY(field->setProperty("text", typed));
+    QCOMPARE(answer("currentFolder", QUrl(QStringLiteral("smb://host/share")), "reject"), QString());
+    QVERIFY(!Visible(MainItem(page.fe, "exportUseFolder")));
+
+    // Chosen.
+    QCOMPARE(answer("selectedFolder", QUrl::fromLocalFile(other), "accept"), QString());
+    QCOMPARE(Text(field), moved);
+
+    // Hiding the windows at a quit closes it.
+    QVERIFY(Trigger(page.fe, "exportFolderButton"));
+    QVERIFY(dialog->property("folderDialog").value<QObject*>());
+    page.fe.provider().shell().notifyHideMain();
+    QVERIFY(!dialog->property("folderDialog").value<QObject*>());
+
+    // The page goes with both open.
+    QVERIFY(Trigger(page.fe, "exportFolderButton"));
+    QVERIFY(OpenView(page.fe, QStringLiteral("OverviewView.qml")));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!MainItem(page.fe, "exportDialog"));
+    QVERIFY(!MainItem(page.fe, "saveFolderDialog"));
+}
+
+void QmlOverviewWiringTests::exportWithoutFolderDialog()
+{
+    qml_test::StoreTxSource source;
+    QVERIFY(source.insert({qml_test::MakeRecord(1, HISTORY_T0, COIN)}));
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    // As without QtQuick.Dialogs: only the button is missing.
+    QObject* dialog = MainItem(page.fe, "exportDialog");
+    QVERIFY(dialog);
+    QVERIFY(dialog->setProperty("folderDialogFile", QStringLiteral("MissingFolderDialog.qml")));
+    QVERIFY(Trigger(page.fe, "exportButton"));
+    QVERIFY(Shown(page.fe, "exportDialog"));
+    QVERIFY(!Visible(MainItem(page.fe, "exportFolderButton")));
+    QTemporaryDir folder;
+    const QString path = folder.filePath(QStringLiteral("out.csv"));
+    QVERIFY(MainItem(page.fe, "exportPathField")->setProperty("text", path));
+    QSignalSpy finished(&page.history(), &TransactionHistory::exportFinished);
+    QVERIFY(QMetaObject::invokeMethod(MainItem(page.fe, "exportPathField"), "accepted"));
+    QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(QFileInfo(path).size() > 0);
 }

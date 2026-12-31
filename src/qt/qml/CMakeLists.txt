@@ -68,11 +68,14 @@ qt_add_qml_module(gridcoinqmlapp
         ColorizableImage.qml
         CommandLineOptionsWindow.qml
         CoreMessageWindow.qml
+        DateRangePopup.qml
         DebugConsoleWindow.qml
         DiagnosticsWindow.qml
         EditAddressDialog.qml
+        ExportDialog.qml
         FavoritesView.qml
         HelpHover.qml
+        HistoryMenu.qml
         HistoryView.qml
         InfoPopup.qml
         MainWindow.qml

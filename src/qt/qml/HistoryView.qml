@@ -31,6 +31,41 @@ Rectangle {
         }
     }
 
+    function askExportFile() {
+        exportDialog.open()
+    }
+
+    // As TransactionView: a saved address is edited, any other one can be saved
+    // as somebody else's.
+    function editLabel() {
+        const address = TransactionHistory.currentAddress
+        if (address === "") return
+        const entry = AddressBook.entry(address)
+        if (entry.found) {
+            editAddressDialog.dialogMode = entry.receiving ? "EditReceivingAddress" : "EditSendingAddress"
+        } else {
+            editAddressDialog.dialogMode = "NewSendingAddress"
+        }
+        editAddressDialog.address = address
+        editAddressDialog.label = entry.label
+        editAddressDialog.open()
+    }
+
+    HistoryMenu {
+        id: historyMenu
+        onEditLabel: main.editLabel()
+    }
+    EditAddressDialog {
+        id: editAddressDialog
+        objectName: "historyEditAddress"
+    }
+    DateRangePopup {
+        id: dateRangePopup
+    }
+    ExportDialog {
+        id: exportDialog
+    }
+
     Rectangle {
         id: header
         color: MMPTheme.headerColor
@@ -73,6 +108,18 @@ Rectangle {
             onTextChanged: TransactionHistory.searchText = text
             anchors {
                 verticalCenter: parent.verticalCenter
+                right: exportButton.left
+                rightMargin: 10
+            }
+        }
+        Button {
+            id: exportButton
+            objectName: "exportButton"
+            text: qsTr("Export...")
+            enabled: !TransactionHistory.exporting
+            onClicked: main.askExportFile()
+            anchors {
+                verticalCenter: parent.verticalCenter
                 right: parent.right
                 rightMargin: 20
             }
@@ -87,7 +134,9 @@ Rectangle {
         MouseArea {
             id: dateSelectionBox
             objectName: "dateSelectionBox"
-            width: 170
+            // The text and the two icons with their margins: a range has two
+            // dates in the locale's form.
+            width: Math.max(170, Math.ceil(dateBoxDisplayText.implicitWidth) + 52)
             height: 24
             onPressed: forceActiveFocus(Qt.MouseFocusReason)
             onClicked: dateMenu.open()
@@ -129,11 +178,12 @@ Rectangle {
                 Text {
                     id: dateBoxDisplayText
                     objectName: "dateBoxText"
-                    text: TransactionHistory.dateChoices[TransactionHistory.dateIndex]
+                    text: TransactionHistory.dateIndex === TransactionHistory.customDateIndex
+                          ? TransactionHistory.rangeText : TransactionHistory.dateChoices[TransactionHistory.dateIndex]
                     verticalAlignment: Text.AlignVCenter
                     color: MMPTheme.textColor
                     opacity: dateSelectionBox.activeFocus ? 1 : 0.7
-                    clip: true
+                    elide: Text.ElideRight
                     anchors {
                         left: calendarIcon.right
                         right: dateBoxDownChevron.left
@@ -170,7 +220,13 @@ Rectangle {
                     delegate: MenuItem {
                         objectName: "dateChoice" + index
                         text: modelData
-                        onTriggered: TransactionHistory.dateIndex = index
+                        onTriggered: {
+                            if (index === TransactionHistory.customDateIndex) {
+                                dateRangePopup.open()
+                            } else {
+                                TransactionHistory.dateIndex = index
+                            }
+                        }
                     }
                     onObjectAdded: (index, object) => dateMenu.insertItem(index, object)
                     onObjectRemoved: (index, object) => dateMenu.removeItem(object)
@@ -312,7 +368,14 @@ Rectangle {
                     width: parent ? parent.width : 0
                     height: transactionListView.rowHeight
                     hoverEnabled: true
-                    onClicked: TransactionHistory.currentRow = index
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: (mouse) => {
+                        TransactionHistory.currentRow = index
+                        if (mouse.button === Qt.RightButton) {
+                            const at = transactionRow.mapToItem(main, mouse.x, mouse.y)
+                            historyMenu.popup(at.x, at.y)
+                        }
+                    }
                     Accessible.role: Accessible.ListItem
                     Accessible.name: model.accessibleText
                     ToolTip {
