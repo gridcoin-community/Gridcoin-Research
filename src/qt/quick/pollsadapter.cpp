@@ -164,10 +164,6 @@ void PollsAdapter::onAvailableChanged()
 {
     if (!m_voting) return;
     const bool available = m_voting->available();
-    if (!available) {
-        empty(m_active);
-        empty(m_completed);
-    }
     if (available != m_available) {
         m_available = available;
         emit availableChanged();

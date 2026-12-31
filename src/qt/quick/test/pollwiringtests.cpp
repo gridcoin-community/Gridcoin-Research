@@ -825,16 +825,22 @@ void QmlPollWiringTests::pageWithoutSync()
                                             "createPollButton", "sortButton", "pollList"};
     for (const char* name : controls) QVERIFY2(qml_test::PumpUntil([&] { return on(name); }, qml_test::WAIT_BOUND), name);
     QVERIFY(empty(false));
+    const auto top = [&root] { return root.child("pollList")->property("y").toReal(); };
+    const qreal without_notice = top();
 
     root.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
     QVERIFY(root.child("pollView"));
     for (const char* name : controls) QVERIFY2(!on(name), name);
-    QVERIFY(empty(true));
-    QVERIFY(!shown("activeCount"));
-    QCOMPARE(text(), QStringLiteral("Polls and voting are available once the wallet is synced."));
+    // The polls stay, below a line that says they may be old.
+    QVERIFY(qml_test::PumpUntil([&] { return top() > without_notice; }, qml_test::WAIT_BOUND));
+    QVERIFY(!shown("noPolls"));
+    QVERIFY(shown("outOfSyncNotice"));
+    QVERIFY(shown("activeCount"));
+    QCOMPARE(root.child("pollList")->property("count").toInt(), 1);
 
     root.harness.pushSynced();
-    QVERIFY(empty(false));
+    QVERIFY(qml_test::PumpUntil([&] { return top() == without_notice; }, qml_test::WAIT_BOUND));
+    QVERIFY(!shown("outOfSyncNotice"));
     for (const char* name : controls) QVERIFY2(qml_test::PumpUntil([&] { return on(name); }, qml_test::WAIT_BOUND), name);
 
     root.child("searchBox")->setProperty("text", QStringLiteral("zzz"));
@@ -849,6 +855,10 @@ void QmlPollWiringTests::pageWithoutSync()
     // A search in a list that was never read has found nothing out.
     root.child("searchBox")->setProperty("text", QStringLiteral("One"));
     QCOMPARE(text(), press_refresh);
+
+    root.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QVERIFY(!shown("outOfSyncNotice"));
+    QCOMPARE(text(), QStringLiteral("Polls and voting are available once the wallet is synced."));
 }
 
 void QmlPollWiringTests::refreshAndSortButtons()

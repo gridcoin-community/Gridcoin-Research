@@ -209,7 +209,7 @@ on show.
 | Name | Kind | Meaning |
 |---|---|---|
 | `marker` | property, constant | As for `Shell`. |
-| `available` | property, bool | `VotingModel::available`. While false nothing is read and both lists are empty. Lane: none. |
+| `available` | property, bool | `VotingModel::available`. While false nothing is read and both lists keep what they had. Lane: none. |
 | `activePolls`, `completedPolls` | models | One row per poll, with `PollCard`'s texts and markers as roles (`PollListModel::roleNames`); `accessibleText` is the Widgets table's row summary. A read is merged by poll id, without a reset. The active polls are read at attach, when polls become available, on a new poll or vote and every 60 s; the completed ones only by `refresh()`. A read that fails is logged and keeps the rows. Lane: pooled (`VotingManager::buildPollTable`). |
 | `activeCount`, `completedCount` | properties, int | The polls the last read found, whatever the search hides; -1 while the list has not been read. |
 | `completedShown`, `searchText` | properties, bool and string | The tab on show, and the text looked for in the titles. |

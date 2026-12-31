@@ -47,8 +47,8 @@ class VotingManager;
 //! Widgets voting page, the active polls are read when polls become available,
 //! on a new poll or vote and every minute, and the completed ones only by
 //! refresh(). While VotingModel::available() is false nothing is read and the
-//! lists are empty. A read that fails is logged and keeps the lists; one that
-//! lost the connection is the runner's to report.
+//! lists keep what they had. A read that fails is logged and keeps the lists;
+//! one that lost the connection is the runner's to report.
 //!
 //! It also tells what the Widgets front end tells of polls with notices, while
 //! the user has them enabled: a new poll, and once per run each poll that is

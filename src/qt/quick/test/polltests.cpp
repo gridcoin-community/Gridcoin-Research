@@ -640,24 +640,25 @@ void QmlPollTests::unavailable()
     QCOMPARE(f.reads(), (std::vector<int>{ACTIVE}));
     QCOMPARE(f.polls.activeCount(), 1);
 
-    // The sync is lost during a read: what it found is not shown.
+    // The sync is lost during a read: the list stays as it was.
+    f.harness.voting_manager.setPolls(ACTIVE, {Poll("a", "A"), Poll("b", "B")});
     QSignalSpy inserted(f.polls.activePolls(), &QAbstractItemModel::rowsInserted);
     f.hold(f.latch);
     f.polls.tick();
     QVERIFY(f.waitForReads(2));
     f.loseSync();
     QVERIFY(!f.polls.available());
-    QCOMPARE(f.polls.activePolls()->rowCount(), 0);
+    QCOMPARE(Ids(f.polls.activePolls()), QStringList{QStringLiteral("a")});
     f.latch.open = true;
     Settle();
     QCOMPARE(inserted.count(), 0);
-    QCOMPARE(f.polls.activeCount(), -1);
+    QCOMPARE(f.polls.activeCount(), 1);
     QCOMPARE(f.readCount(), size_t{2});
 
     f.harness.pushSynced();
     Settle();
     QCOMPARE(f.readCount(), size_t{3});
-    QCOMPARE(f.polls.activeCount(), 1);
+    QCOMPARE(f.polls.activeCount(), 2);
 
     // Lost and back within one read: one more read, and the polls appear.
     f.hold(f.latch);
@@ -668,7 +669,7 @@ void QmlPollTests::unavailable()
     f.latch.open = true;
     Settle();
     QCOMPARE(f.readCount(), size_t{5});
-    QCOMPARE(f.polls.activeCount(), 1);
+    QCOMPARE(f.polls.activeCount(), 2);
 }
 
 void QmlPollTests::completedWaits()
@@ -763,9 +764,13 @@ void QmlPollTests::completedList()
     Settle();
     QVERIFY(!stale("2"));
 
+    // They stay while the wallet has no sync, and need no Refresh afterwards.
     f.loseSync();
-    QCOMPARE(f.polls.completedPolls()->rowCount(), 0);
-    QCOMPARE(f.polls.completedCount(), -1);
+    QCOMPARE(f.polls.completedPolls()->rowCount(), 2);
+    f.harness.pushSynced();
+    Settle();
+    QCOMPARE(f.polls.completedPolls()->rowCount(), 2);
+    QCOMPARE(f.polls.completedCount(), 2);
 }
 
 // The timer reads again and again while attached, and nothing does afterwards.

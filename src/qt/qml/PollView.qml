@@ -330,6 +330,23 @@ Rectangle {
         }
     }
 
+    // The polls stay when the wallet loses its sync, as in Widgets.
+    Text {
+        id: outOfSyncNotice
+        objectName: "outOfSyncNotice"
+        visible: !Polls.available && pollListView.count > 0
+        text: qsTr("These polls may be out of date: the wallet is not in sync.")
+        color: MMPTheme.lightTextColor
+        wrapMode: Text.WordWrap
+        horizontalAlignment: Text.AlignHCenter
+        anchors {
+            top: tabSelection.bottom
+            topMargin: 10
+            left: pollListView.left
+            right: pollListView.right
+        }
+    }
+
     ListView {
         id: pollListView
         objectName: "pollList"
@@ -346,7 +363,7 @@ Rectangle {
             }
         }
         anchors {
-            top: tabSelection.bottom
+            top: outOfSyncNotice.visible ? outOfSyncNotice.bottom : tabSelection.bottom
             left: parent.left
             right: parent.right
             bottom: parent.bottom
