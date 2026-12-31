@@ -81,11 +81,16 @@ public:
         RecordToolTipRole,
         /** The Status column's accessible text, with the label taken from the
             record's snapshot instead of the address book */
-        RecordSummaryRole
+        RecordSummaryRole,
+        /** The label of the record's snapshot */
+        RecordLabelRole
     };
 
     //! Translated display name for a transaction type.
     static QString typeName(TransactionRecord::Type type);
+    //! Translated text of the Type column. A generated record's names how it was
+    //! mined. Any thread.
+    static QString formatTxType(const TransactionRecord *wtx);
 
     //! Render \p role for \p rec at \p column (a ColumnIndex). The windowed
     //! consumers call it for their own served records; it reads \p rec only and
@@ -106,7 +111,6 @@ private:
     QVariant addressColor(const TransactionRecord *wtx) const;
     QString formatTxStatus(const TransactionRecord *wtx) const;
     QString formatTxDate(const TransactionRecord *wtx) const;
-    QString formatTxType(const TransactionRecord *wtx) const;
     QString formatTxToAddress(const TransactionRecord *wtx, bool tooltip, bool record_label = false) const;
     QString formatTxAmount(const TransactionRecord *wtx, bool showUnconfirmed=true) const;
     //! With \p record_label, the address takes its label from the record's

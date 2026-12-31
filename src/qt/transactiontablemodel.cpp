@@ -174,7 +174,7 @@ QString TransactionTableModel::lookupAddress(const std::string &address, bool to
     return description;
 }
 
-QString TransactionTableModel::formatTxType(const TransactionRecord *wtx) const
+QString TransactionTableModel::formatTxType(const TransactionRecord *wtx)
 {
     switch(wtx->type)
     {
@@ -638,6 +638,8 @@ QVariant TransactionTableModel::formatRole(const TransactionRecord *rec, int col
         return formatTooltip(rec, true);
     case RecordSummaryRole:
         return formatRowSummary(rec, true);
+    case RecordLabelRole:
+        return QString::fromStdString(rec->label);
     }
     return QVariant();
 }
