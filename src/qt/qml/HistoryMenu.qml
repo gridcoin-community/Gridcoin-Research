@@ -1,7 +1,7 @@
 /*
     The context menu of a row of the transaction history: TransactionView's
-    copy entries and Edit label, for the current row of TransactionHistory. The
-    page that opens it answers editLabel().
+    copy entries, Edit label and Show transaction details, for the current row of
+    TransactionHistory. The page that opens it answers editLabel().
 */
 import QtQuick
 import QtQuick.Controls
@@ -59,5 +59,10 @@ Menu {
         text: qsTranslate("TransactionView", "Edit label")
         enabled: TransactionHistory.currentAddress !== ""
         onTriggered: historyMenu.editLabel()
+    }
+    MenuItem {
+        objectName: "menuShowDetails"
+        text: qsTranslate("TransactionView", "Show transaction details")
+        onTriggered: TransactionHistory.requestDetails()
     }
 }

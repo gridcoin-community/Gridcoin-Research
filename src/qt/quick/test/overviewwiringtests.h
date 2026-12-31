@@ -40,6 +40,7 @@ private Q_SLOTS:
     void exportDialogWiring();
     void exportFolderDialog();
     void exportWithoutFolderDialog();
+    void detailsWindow();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_OVERVIEWWIRINGTESTS_H

@@ -106,6 +106,7 @@ qt_add_qml_module(gridcoinqmlapp
         TabMenu.qml
         TableFooter.qml
         TableHeader.qml
+        TransactionDetailsWindow.qml
         UnlockDialog.qml
         VersionInfoWindow.qml
         WalletPromptDialog.qml

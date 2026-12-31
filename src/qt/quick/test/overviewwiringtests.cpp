@@ -36,6 +36,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QList>
 #include <QLocale>
 #include <QMetaMethod>
@@ -2000,4 +2001,108 @@ void QmlOverviewWiringTests::exportWithoutFolderDialog()
     QVERIFY(QMetaObject::invokeMethod(MainItem(page.fe, "exportPathField"), "accepted"));
     QVERIFY(qml_test::PumpUntil([&] { return finished.count() == 1; }, qml_test::WAIT_BOUND));
     QVERIFY(QFileInfo(path).size() > 0);
+}
+
+void QmlOverviewWiringTests::detailsWindow()
+{
+    qml_test::StoreTxSource source;
+    for (int i = 0; i < 3; ++i) QVERIFY(source.insert({qml_test::MakeRecord(i, HISTORY_T0 + i, COIN)}));
+    source.detail = [](const uint256& hash, int) {
+        GRC::WalletTxDetail found;
+        found.found = true;
+        found.txid = hash.GetHex();
+        found.map_comment = "a <b>bold</b> & plain note";
+        return found;
+    };
+    HistoryPage page(source);
+    QVERIFY2(page.ready, "the history page did not open");
+    const auto windows = [] {
+        std::vector<QQuickWindow*> shown;
+        for (QWindow* window : QGuiApplication::topLevelWindows()) {
+            if (window->objectName() == QLatin1String("transactionDetailsWindow")) shown.push_back(qobject_cast<QQuickWindow*>(window));
+        }
+        return shown;
+    };
+    // The one window's text as the user reads it; empty without one.
+    const auto text = [&windows] {
+        QString plain;
+        if (windows().size() != 1) return plain;
+        QObject* area = windows().front()->findChild<QObject*>(QStringLiteral("transactionDetailsText"));
+        if (!area) return plain;
+        QMetaObject::invokeMethod(area, "getText", Q_RETURN_ARG(QString, plain), Q_ARG(int, 0),
+                                  Q_ARG(int, area->property("length").toInt()));
+        return plain;
+    };
+    const auto shows = [&](int n) {
+        return qml_test::PumpUntil([&] { return text().contains(QString::fromStdString(qml_test::HashOf(n).GetHex())); },
+                                   qml_test::WAIT_BOUND);
+    };
+    const auto closed = [&windows] { return qml_test::PumpUntil([&windows] { return windows().empty(); }, qml_test::WAIT_BOUND); };
+
+    // A click shows none; a double click shows the row's: transaction 1.
+    auto* row = qobject_cast<QQuickItem*>(ListRow(page.list(), 1));
+    QVERIFY(row);
+    QVERIFY(MouseClick(row));
+    QVERIFY(page.settle());
+    QVERIFY(!qml_test::PumpUntil([&] { return !source.detailCalls().empty() || !windows().empty(); }, 100ms));
+    QTest::mouseDClick(row->window(), Qt::LeftButton, Qt::NoModifier,
+                       row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+    QVERIFY(shows(1));
+    QCOMPARE(page.history().currentRow(), 1);
+    QVERIFY(text().contains(QStringLiteral("a <b>bold</b> & plain note")));
+    QQuickWindow* window = windows().front();
+    QVERIFY(window->isVisible());
+    QCOMPARE(window->title(), QStringLiteral("Transaction details"));
+    QObject* area = window->findChild<QObject*>(QStringLiteral("transactionDetailsText"));
+    QVERIFY(area->property("readOnly").toBool());
+    QVERIFY(area->property("selectByMouse").toBool());
+    QVERIFY(area->property("selectByKeyboard").toBool());
+    QVERIFY(window->activeFocusItem() == area);
+    QCOMPARE(window->modality(), Qt::NonModal);
+    QVERIFY(MouseClick(window->findChild<QObject*>(QStringLiteral("transactionDetailsClose"))));
+    QVERIFY(closed());
+
+    // The menu's entry, and the window's own close.
+    page.history().setCurrentRow(0);
+    QVERIFY(Trigger(page.fe, "menuShowDetails", "triggered"));
+    QVERIFY(shows(2));
+    QTest::keyClick(windows().front(), Qt::Key_Return);
+    QVERIFY(closed());
+
+    // Escape closes it from the text and from the button.
+    for (const char* name : {"transactionDetailsText", "transactionDetailsClose"}) {
+        QVERIFY(Trigger(page.fe, "menuShowDetails", "triggered"));
+        QVERIFY(shows(2));
+        auto* item = windows().front()->findChild<QQuickItem*>(QString::fromLatin1(name));
+        QVERIFY2(item, name);
+        item->forceActiveFocus();
+        QVERIFY2(item->hasActiveFocus(), name);
+        QTest::keyClick(windows().front(), Qt::Key_Escape);
+        QVERIFY2(closed(), name);
+    }
+
+    // A transaction the wallet no longer has.
+    source.detail = {};
+    QVERIFY(Trigger(page.fe, "menuShowDetails", "triggered"));
+    const auto unavailable = [&] {
+        return qml_test::PumpUntil([&] { return text() == QLatin1String("Transaction details unavailable."); }, qml_test::WAIT_BOUND);
+    };
+    QVERIFY(unavailable());
+
+    // It stays when the page is gone, and a second one opens beside it.
+    QVERIFY(OpenView(page.fe, QStringLiteral("OverviewView.qml")));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!MainItem(page.fe, "menuShowDetails"));
+    QVERIFY(unavailable());
+    QVERIFY(OpenView(page.fe, QStringLiteral("HistoryView.qml")));
+    page.history().setCurrentRow(1);
+    QVERIFY(Trigger(page.fe, "menuShowDetails", "triggered"));
+    QVERIFY(qml_test::PumpUntil([&] { return windows().size() == 2; }, qml_test::WAIT_BOUND));
+    for (QQuickWindow* open : windows()) open->close();
+    QVERIFY(closed());
+
+    // None opens once a quit was asked for.
+    page.fe.provider().shell().setQuitRequested();
+    page.history().requestDetails();
+    QVERIFY(!qml_test::PumpUntil([&] { return !windows().empty(); }, 100ms));
 }

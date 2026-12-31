@@ -51,6 +51,15 @@ Rectangle {
         editAddressDialog.open()
     }
 
+    // Each answer opens a window of its own, which the main window owns: it stays
+    // when the user goes to another page.
+    Connections {
+        target: TransactionHistory
+        function onDetailsReady(html) {
+            if (Shell.quitRequested || !window.visible) return
+            window.openWindow("TransactionDetailsWindow.qml", { html: html })
+        }
+    }
     HistoryMenu {
         id: historyMenu
         onEditLabel: main.editLabel()
@@ -375,6 +384,11 @@ Rectangle {
                             const at = transactionRow.mapToItem(main, mouse.x, mouse.y)
                             historyMenu.popup(at.x, at.y)
                         }
+                    }
+                    onDoubleClicked: (mouse) => {
+                        if (mouse.button !== Qt.LeftButton) return
+                        TransactionHistory.currentRow = index
+                        TransactionHistory.requestDetails()
                     }
                     Accessible.role: Accessible.ListItem
                     Accessible.name: model.accessibleText
