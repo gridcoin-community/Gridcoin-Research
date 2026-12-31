@@ -156,6 +156,7 @@ this table mirrors it.
 | `feature_no_mainnet_seeds_on_regtest.py` | regtest takes neither the DNS seed hostnames nor `pnSeed` |
 | `feature_no_update_check_on_regtest.py` | regtest does not arm the GitHub release check |
 | `feature_no_network_diagnose_on_regtest.py` | `walletdiagnose`'s clock (NTP) and TCP port checks report NA on regtest instead of reaching outside hosts, with no peers so that both would otherwise go to the network |
+| `feature_walletdiagnose_researcher_mode.py` | `walletdiagnose` runs the researcher checks (CPID valid, BOINC path, RAC, CPID active, ETTS) for a `-forcecpid` node instead of reporting them NA, and still reports them NA for an investor node; the BOINC path check fails once `client_state.xml` is gone |
 
 ### Extended suite (opt-in via `--extended`; not run on push/PR — `cmake_functional_extended.yml` runs it weekly and on manual dispatch)
 

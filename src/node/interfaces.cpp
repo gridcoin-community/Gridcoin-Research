@@ -219,7 +219,7 @@ public:
         return info;
     }
 
-    std::vector<DiagnosticResult> runDiagnostics() override
+    std::vector<DiagnosticResult> runDiagnostics() override EXCLUSIVE_LOCKS_REQUIRED(!DiagnoseLib::Diagnose::cs_diagnose_run)
     {
         // The GUI-facing test-id and status mirrors must match the core enums.
         static_assert(static_cast<int>(DiagnosticTest::CheckConnectionCount) == DiagnoseLib::Diagnose::CheckConnectionCount
@@ -241,9 +241,12 @@ public:
                       && static_cast<int>(DiagnosticStatus::NONE) == DiagnoseLib::Diagnose::NONE,
                       "interfaces::DiagnosticStatus must mirror DiagnoseLib::Diagnose::diagnoseResults");
 
-        // Resolve the researcher mode the tests branch on (reads core researcher
-        // state, not the GUI model).
-        DiagnoseLib::Diagnose::setResearcherModel();
+        // One diagnostic run at a time, this one or walletdiagnose's. results is
+        // declared before the lock and tests after it, so the tests are destroyed
+        // while the lock is still held and only the copied results outlive it.
+        AssertLockNotHeld(DiagnoseLib::Diagnose::cs_diagnose_run);
+        std::vector<DiagnosticResult> results;
+        LOCK(DiagnoseLib::Diagnose::cs_diagnose_run);
 
         // Construct all tests up front so they are all registered before any
         // runs: two tests (VerifyClock, VerifyTCPPort) read CheckConnectionCount's
@@ -263,12 +266,32 @@ public:
         tests.push_back(std::make_unique<DiagnoseLib::CheckDifficulty>());
         tests.push_back(std::make_unique<DiagnoseLib::CheckETTS>());
 
-        std::vector<DiagnosticResult> results;
+        // The same two phases as walletdiagnose, in enum order within each: first
+        // the checks that read no chain or researcher state, then the researcher
+        // mode and the checks that do. Unlike walletdiagnose this takes no cs_main
+        // around the second phase: the Diagnostics dialog calls it on the GUI
+        // thread, and the GUI rule in doc/developer-notes.md forbids adding a
+        // cs_main hold there. Its checks still take the short cs_main locks they
+        // took before (CheckDifficulty takes one on every run).
+        for (auto& test : tests) {
+            if (!DiagnoseLib::Diagnose::RunsUnderCsMain(test->getTestName())) {
+                test->runCheck();
+            }
+        }
+
+        // Resolve the researcher mode the tests branch on (reads core researcher
+        // state, not the GUI model).
+        DiagnoseLib::Diagnose::setResearcherModel();
+
+        for (auto& test : tests) {
+            if (DiagnoseLib::Diagnose::RunsUnderCsMain(test->getTestName())) {
+                test->runCheck();
+            }
+        }
+
         results.reserve(tests.size());
 
         for (auto& test : tests) {
-            test->runCheck();
-
             DiagnosticResult result;
             result.test_id = static_cast<int>(test->getTestName());
             result.status = static_cast<int>(test->getResults());
