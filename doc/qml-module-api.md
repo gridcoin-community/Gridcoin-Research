@@ -28,9 +28,9 @@ names later changes will add.
   `QtQml`, among them the root `WindowManager.qml` that `gridcoinresearch-qml` loads, the theme
   and the clock, so the executable and `test_gridcoin-qml` (which loads them) need
   `qml6-module-qtqml-models`. Three carried files import `Qt5Compat.GraphicalEffects`
-  (section 8), whose types do not load without Qt Shader Tools. The backup's folder button
-  needs `qml6-module-qtquick-dialogs` and `qml6-module-qt-labs-folderlistmodel`; without them
-  only that button is missing.
+  (section 8), whose types do not load without Qt Shader Tools. The folder buttons of the backup and
+  of the history's export need `qml6-module-qtquick-dialogs` and `qml6-module-qt-labs-folderlistmodel`; without them
+  only those buttons are missing.
 - `install_dependencies.sh` with `ENABLE_QML=true` installs the Qt5Compat GraphicalEffects
   module and the folder button's two modules only on Debian, Ubuntu and Linux Mint. On every
   other system a QML build installs them, with Qt Shader Tools, by hand.
@@ -137,8 +137,8 @@ reads the label each record carries. Its other calls on the transaction source r
 thread (section 4).
 
 `TransactionHistory` (singleton): the history page's transaction list, a list model over
-`DetailedTxModel` (the `VIEW_DETAILED` cursor), with the page's filters, sort and current row.
-They live here and not in the page, so they are the same after a visit to another tab; a new
+`DetailedTxModel` (the `VIEW_DETAILED` cursor), with the page's filters, sort, current row and
+export. They live here and not in the page, so they are the same after a visit to another tab; a new
 attach starts from the defaults.
 
 | Name | Kind | Meaning |
@@ -157,15 +157,28 @@ attach starts from the defaults.
 | `accessibleText` | role, string | Date, type, address, amount and state in one sentence, for screen readers. |
 | `dateChoices`, `typeChoices` | properties, constant string lists | The date presets and the types, in the Widgets page's order and words. |
 | `dateIndex`, `typeIndex` | properties, int, writable | The choice in the list of the same name; 0 is all. An index out of range is ignored. |
+| `customDateIndex` | property, constant int | The date choice "Range...". Writing it to `dateIndex` shows the range set last. |
+| `rangeFrom`, `rangeTo`, `rangeText` | properties, string | The range set last, at first the day of the attach and the seven before it: its days as `yyyy-MM-dd`, and both in the locale's short form. |
+| `setDateRange(from, to)` | invokable, bool | Shows these days, both included, and makes `customDateIndex` the choice. False, with nothing changed, when one is no day or the last is before the first. Lane: serial (`setViewFilter`). |
 | `searchText` | property, string, writable | Part of an address or a label. |
 | `minAmountText` | property, string, writable | The smallest amount, read in the display unit when it is written, and rounded up when it has more decimals than the unit; a text that is no amount is 0. |
 | `sortIndex`, `sortAscending` | properties | The sort column (0 status, 1 date, 2 type, 3 address, 4 amount) and its direction. |
 | `currentRow` | property, int, writable | The selected row, -1 for none. It follows its transaction when other rows come and go; when its own row is removed or moved (a new status under the status sort, a new label under the address sort) it is -1. After a filter change it is -1, unless a loaded row was chosen or a transaction asked for meanwhile; after a sort it is the transaction that was selected, or else the first visible one, at its new row, or -1 when that is not found or was not loaded yet. |
+| `currentAddress`, `currentLabel`, `currentAmount`, `currentTxId` | properties, string | The current row's transaction, also after its row was scrolled out of the rows held; empty without one, and until its row was read. The label is the record's, the amount is in the display unit without brackets. |
+| `exportCsv(path, replace)` | invokable, `ExportAnswer` | Writes every transaction the filters show, in the list's order, to a CSV file with the Widgets export's columns and texts. The filters and the sort are those set at the call. A name without a suffix gets ".csv". Without `replace` it fails when a file is there by the time of the write. Lanes: serial for the read (`getAllRows`), then pooled for the file. |
+| `ExportAnswer` | enum | `ExportStarted`, `ExportExists` (the file is there and `replace` was false), `ExportBadPath` (not a full path of a file) or `ExportUnavailable` (unattached, another export runs, or the runner is closed). |
+| `exporting` | property, bool | An export has started and has not ended. |
+| `exportFolderOnly` | property, bool | A typed path could lead into the sandbox the application runs in (Flatpak): offer the folder dialog alone. |
+| `exportTarget(path)` | invokable, string | The file `exportCsv(path)` writes, or an empty string when that is not a full path of a file. It looks at the disk. Lane: none. |
+| `suggestedExportPath()`, `exportPathIn(folder, path)`, `exportFolder(path)` | invokables | A path in the user's documents folder, or the bare file name with `exportFolderOnly`; the file name of `path` in a folder dialog's folder, or an empty string when that is no folder on this computer; where that dialog starts. Lane: none. |
+| `exportFinished(written)` | signal | The export has ended. It does not come after a detach or a lost connection. |
+| `exportFailed(title, text)` | signal | The file was not written; an older file is as it was. It comes before `exportFinished`. Plain text. `WalletPrompts.qml` shows it. |
 | `setSort(index, ascending)` | invokable | Lane: serial (`setViewSort`, then `rowForKey`). |
 | `focusTransaction(txid)` | invokable | Makes the first row of a transaction current. A text that is no transaction id is ignored, and an id the filter hides changes nothing. Lane: serial (`rowForKey`). |
 | `reportVisibleRows(first, last)` | invokable | The rows on screen. The rows near them are read from the wallet when they are not loaded. |
 | `showRow(row)` | signal | The transaction of a sort, of `focusTransaction` or of a row chosen during a view change is at this row: scroll to it. |
-| `dateIndexChanged`, `typeIndexChanged`, `searchTextChanged`, `minAmountTextChanged`, `sortChanged`, `currentRowChanged` | signals | The matching property changed. |
+| `dateIndexChanged`, `typeIndexChanged`, `searchTextChanged`, `minAmountTextChanged`, `sortChanged`, `currentRowChanged`, `rangeChanged`, `exportingChanged`, `exportFolderOnlyChanged` | signals | The matching property changed; `rangeChanged` is for all three of the range. |
+| `currentTextsChanged` | signal | One of the current row's four texts changed. |
 
 Its roles are these twelve only, and none makes an address-book call.
 
@@ -339,6 +352,7 @@ every other request, but for the passphrase check, which is `WalletOps`', and a 
 | `requestEdit(address, newLabel, newAddress)` | invokable | Changes the entry `address`: its label, and for a sending entry also its address. The new entry is written before the old one is deleted. |
 | `requestDelete(address)` | invokable | Deletes a sending entry. It is unattended from its start. |
 | `requestUnbooked()` | invokable | Reads the wallet's own addresses that hold a balance and are not in the book; answered by `unbookedReady`. It neither takes nor looks at `busy`. |
+| `entry(address)` | invokable, map | The address's entry, whatever the lists are searched for: `found`, `receiving` and `label`. Lane: none. |
 | `abandon(id)` | invokable | Nobody waits for the change `id` any more. A new address whose first draw has not ended yet then asks for no passphrase, and a failure is told through `failedUnattended`. A change already sent goes on. |
 | `finished(id, outcome, message, address)` | signal | The change `id` ended. The message is plain text, empty for `Done`, `Unchanged` and `Cancelled`; the address is the entry's when the outcome is `Done`. |
 | `unbookedReady(id, addresses)` | signal | The answer to `requestUnbooked`, sorted. |
@@ -646,7 +660,8 @@ running there, logs its name, and does not wait for it either; nor does `WalletB
 wait for a backup's copy, which it cancels: a copy of the wallet that the core has begun is
 finished first, and nothing is written after it. `AddressBook`'s detach, called there too, makes a confirmed
 change that the drained lane never started: at most three wallet calls on the GUI thread, with no prompt. A new receiving
-address is not made there. In the split build a call still blocked there ends when
+address is not made there. An export whose file is being written is finished by the wait for the global pool at quit, without
+a message; one whose write has not begun is dropped, no file is written, and an older one is as it was. In the split build a call still blocked there ends when
 the connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
 `Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
 trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
@@ -707,6 +722,8 @@ a core lock, so it is on neither the serial lane, where the status reads of that
 it, nor the modal worker.
 `AboutInfo.checkForUpdate()` runs `checkForLatestUpdate`, `Diagnostics.run()` runs
 `runDiagnostics`, and `ClientStatus` reads the scraper snapshot, on the pooled lane.
+`TransactionHistory.exportCsv()` reads the rows on the serial lane, behind the filter and the sort set by then,
+and writes the file on the pooled lane, so that a slow disk holds up no wallet call.
 The RPC console's commands will run in the order they were
 typed, on an ordered lane, as the Widgets console runs them: a `walletpassphrase` must
 finish before the command typed after it starts. The pooled lane keeps no order, so the
@@ -739,9 +756,9 @@ The calls on the serial lane that stand in for a model method, or are one:
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
 - `Wallet::getNewReceiveAddress`, `isMine`, `getAddressLabel`, `setAddressBook` and `delAddressBook`, called by `AddressBook` in place of the `AddressTableModel` methods that add, edit and remove an entry, which make the same calls on the GUI thread. The address is validated on the GUI thread before the call is posted.
-- `WalletTxSource::setViewSort`, `setViewFilter` and `rowForKey`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter` and `rowForKey`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
+- `WalletTxSource::setViewSort`, `setViewFilter`, `rowForKey` and `getAllRows`, called by `TransactionHistory` in place of `DetailedTxModel::sort`, `setFilter`, `rowForKey` and `getAllRows`, and `setViewLimit`, called by `RecentTransactions` in place of `OverviewTxModel::setLimit`. Those methods make the same calls on the GUI thread.
 
-Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. `TransactionHistory` has at most one view change and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
+Coalescing. Each adapter has at most one read of a kind in flight; a trigger that arrives meanwhile is remembered, and the read's delivery posts it again once. This holds for the scraper snapshot on the pooled lane, for the status, poll-title and limit reads on the serial lane, for `AboutInfo.refreshUpdateCheck()`'s node read, and for the `Settings` seed, which runs on the serial lane (a `reload()` or settings notification while one is in flight posts one more). `AddressBook.requestUnbooked()` is the exception: each call posts its own read. `TransactionHistory` has at most one view change, but for those an export sends ahead of itself, and one lookup in flight: filter and sort changes made meanwhile go out together in one call when the first is delivered, or at once when an export is asked for, and a lookup that a view change overtook is asked again after it. A lookup's answer is used only if the row still holds the wanted transaction once the queued events are applied; after three answers that do not, or one that finds no row, a sort ends with no current row and a `focusTransaction` leaves the current row as it is. A read's in-flight state is cleared only by its delivery, or by a new attach, whose earlier reads never deliver, or, for the traffic sampler, by `clearTraffic()` or a change of the range; the `Settings` seed's and `TransactionHistory`'s are also cleared by a detach.
 
 Some reads do not coalesce. `AboutInfo.checkForUpdate()` returns 0 while a check is running. `Network`'s traffic sampler drops a tick that arrives while its read is in flight, and `clearTraffic()` and a change of the range also clear its in-flight state, because the earlier reads never become a sample. `Diagnostics.run()` returns 0 while a run is in flight.
 
@@ -828,7 +845,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `LoadQmlFonts` registers the bundled fonts. `MMPTheme` takes its font family from it.
 - The root and its shell (`WindowManager.qml`, `SplashScreen.qml`, `MainWindow.qml` and
   `TabMenu.qml`), the overview (`OverviewView.qml` and `RecentTransactionItem.qml`), the
-  history page (`HistoryView.qml`) and the table header it uses (`TableHeader.qml`), the
+  history page (`HistoryView.qml`) with its new `HistoryMenu.qml`, `DateRangePopup.qml` and `ExportDialog.qml`,
+  the table header it uses (`TableHeader.qml`), the
   status footer (`StatusFooter.qml`), the About window (`AboutWindow.qml`), the settings
   screen (`SettingsView.qml`), the send page (`SendView.qml`), the receive and favourites pages
   (`ReceiveView.qml` and `FavoritesView.qml`) with their address dialog (`EditAddressDialog.qml`),
@@ -880,8 +898,8 @@ The root, `WindowManager.qml`, shows each core message in a window of its own, a
   `MMPControls/GroupBox.qml` draw their shadows with `DropShadow`. Under Qt Quick's software
   adaptation the tinted icons and the shadows draw nothing.
 - The folder dialog: only `SaveFolderDialog.qml` imports `QtQuick.Dialogs`, and `BackupWindow.qml`
-  loads it when the form opens, so the program starts and saves without it. Where the platform
-  has no folder dialog of its own, Qt draws one: Qt 6.4 inside the form, 6.9 in a window of its
+  and `ExportDialog.qml` load it when they open, so the program starts and saves without it. Where the platform
+  has no folder dialog of its own, Qt draws one: Qt 6.4 inside the form's window (for the export the main window), 6.9 in a window of its
   own. That one is not modal, so the form is disabled while it is open. Its Open returns the folder
   selected in its list, never the one that is open, so after a Cancel in another folder the form
   offers the open one, if it is a folder on this computer.
