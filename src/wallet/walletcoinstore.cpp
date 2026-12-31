@@ -106,7 +106,7 @@ void WalletCoinStore::workerLoop()
         // Drop cs_intake for the O(N) maintenance (which takes cs_store); the
         // two leaves are never held together.
         {
-            REVERSE_LOCK(lock);
+            REVERSE_LOCK(lock, cs_intake);
             applyIntake(std::move(item));
         }
     }

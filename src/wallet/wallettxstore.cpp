@@ -286,7 +286,7 @@ void WalletTxStore::workerLoop()
         // two leaves cannot invert. The lock re-acquires at the end of this scope
         // before the loop re-evaluates its wait condition.
         {
-            REVERSE_LOCK(lock);
+            REVERSE_LOCK(lock, cs_intake);
             // Contain a failure to the one item that caused it. This body is the
             // raw std::thread entry, so an escaping exception is std::terminate --
             // the whole node killed by, say, a bad_alloc while projecting one

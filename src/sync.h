@@ -7,7 +7,9 @@
 #define BITCOIN_SYNC_H
 
 #include "threadsafety.h"
+#include <util/check.h>
 
+#include <cassert>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -36,12 +38,6 @@ LOCK2(mutex1, mutex2);
 
 TRY_LOCK(mutex, name);
     std::unique_lock<std::recursive_mutex> name(mutex, std::try_to_lock_t);
-
-ENTER_CRITICAL_SECTION(mutex); // no RAII
-    mutex.lock();
-
-LEAVE_CRITICAL_SECTION(mutex); // no RAII
-    mutex.unlock();
 */
 
 ///////////////////////////////
@@ -51,7 +47,8 @@ LEAVE_CRITICAL_SECTION(mutex); // no RAII
 ///////////////////////////////
 
 #ifdef DEBUG_LOCKORDER
-void EnterCritical(const char* pszName, const char* pszFile, int nLine, void* cs, bool fTry = false, bool fOrderExempt = false);
+template <typename MutexType>
+void EnterCritical(const char* pszName, const char* pszFile, int nLine, MutexType* cs, bool fTry = false, bool fOrderExempt = false);
 void LeaveCritical();
 void CheckLastCritical(void* cs, std::string& lockname, const char* guardname, const char* file, int line);
 std::string LocksHeld();
@@ -60,16 +57,33 @@ void AssertLockHeldInternal(const char* pszName, const char* pszFile, int nLine,
 template <typename MutexType>
 void AssertLockNotHeldInternal(const char* pszName, const char* pszFile, int nLine, MutexType* cs) EXCLUSIVE_LOCKS_REQUIRED(!(*cs));
 void DeleteLock(void* cs);
+//! Called by a mutex's constructor. A mutex being built at cs cannot be held,
+//! so every lock-stack entry at cs belongs to a guard that never ran its
+//! destructor, and every lock-order pair at cs to a dead mutex whose own
+//! destructor never ran (as after an abort Boost catches). Erases them all,
+//! the entries from every thread's lock stack.
+void ForgetLockAddress(void* cs);
 bool LockStackEmpty();
 
 /**
- * Lock-order debugging flags (state lives in sync.cpp). When the abort flag
- * (SetLockOrderDebugAbort) is set, potential_deadlock_detected() calls abort()
- * instead of just logging and throwing a std::logic_error; when the
- * throw-exception flag (SetLockOrderDebugThrowException) is set, it throws that
- * logic_error. Both initialize to false; the DEBUG_LOCKORDER unit test toggles
- * them (throw on, abort off) to exercise the detector without aborting the
- * process. Exposed as functions, not externs, so this header stays stateless.
+ * Lock-order debugging flags (state lives in sync.cpp): the abort flag
+ * (SetLockOrderDebugAbort) and the throw-exception flag
+ * (SetLockOrderDebugThrowException). Both initialize to false.
+ *
+ * - A lock-order inversion (potential_deadlock_detected()) is logged; then the
+ *   process aborts if the abort flag is set, else a std::logic_error is thrown
+ *   if the throw flag is set, else the program goes on.
+ * - A double lock, a thread locking a non-recursive mutex it already holds
+ *   (double_lock_detected()), is logged; then the process aborts unless the
+ *   throw flag is set and the abort flag is not, in which case a
+ *   std::logic_error is thrown. It never goes on: a blocking lock would
+ *   deadlock, and a try-lock of a std::mutex the thread holds is undefined
+ *   behaviour.
+ *
+ * sync_tests and DoS_tests set throw on and abort off to exercise the checks
+ * without aborting the process; the cases of the disabled sync_abort_tests
+ * suite abort. Exposed as functions, not externs, so this header stays
+ * stateless.
  */
 bool GetLockOrderDebugAbort();
 void SetLockOrderDebugAbort(bool enable);
@@ -89,7 +103,8 @@ void ResetLockOrderTracking();
 //! a path never takes cs_main on the GUI thread.
 uint64_t GuiThreadCsMainReports();
 #else
-inline void EnterCritical(const char* pszName, const char* pszFile, int nLine, void* cs, bool fTry = false, bool fOrderExempt = false) {}
+template <typename MutexType>
+inline void EnterCritical(const char* pszName, const char* pszFile, int nLine, MutexType* cs, bool fTry = false, bool fOrderExempt = false) {}
 inline void LeaveCritical() {}
 inline void CheckLastCritical(void* cs, std::string& lockname, const char* guardname, const char* file, int line) {}
 template <typename MutexType>
@@ -97,6 +112,7 @@ inline void AssertLockHeldInternal(const char* pszName, const char* pszFile, int
 template <typename MutexType>
 void AssertLockNotHeldInternal(const char* pszName, const char* pszFile, int nLine, MutexType* cs) EXCLUSIVE_LOCKS_REQUIRED(!(*cs)) {}
 inline void DeleteLock(void* cs) {}
+inline void ForgetLockAddress(void* cs) {}
 inline bool LockStackEmpty() { return true; }
 #endif
 
@@ -126,6 +142,19 @@ template <typename PARENT>
 class LOCKABLE AnnotatedMixin : public PARENT
 {
 public:
+#ifdef DEBUG_LOCKORDER
+    //! Drops what a dead mutex left at this address. The call is skipped
+    //! during constant evaluation, so the constructor stays constexpr: built
+    //! with libstdc++, cs_main is constant-initialised and makes no call.
+    //! With libc++, std::recursive_mutex's constructor is not constexpr, so
+    //! a namespace-scope RecursiveMutex is dynamically initialised and makes
+    //! the call.
+    constexpr AnnotatedMixin()
+    {
+        if (!__builtin_is_constant_evaluated()) ForgetLockAddress((void*)this);
+    }
+#endif
+
     ~AnnotatedMixin() {
         DeleteLock((void*)this);
     }
@@ -182,7 +211,7 @@ class SCOPED_LOCKABLE UniqueLock : public Base
 private:
     void Enter(const char* pszName, const char* pszFile, int nLine)
     {
-        EnterCritical(pszName, pszFile, nLine, (void*)(Base::mutex()));
+        EnterCritical(pszName, pszFile, nLine, Base::mutex());
 #ifdef DEBUG_LOCKCONTENTION
         if (!Base::try_lock()) {
             PrintLockContention(pszName, pszFile, nLine);
@@ -195,7 +224,7 @@ private:
 
     bool TryEnter(const char* pszName, const char* pszFile, int nLine, bool fOrderExempt)
     {
-        EnterCritical(pszName, pszFile, nLine, (void*)(Base::mutex()), true, fOrderExempt);
+        EnterCritical(pszName, pszFile, nLine, Base::mutex(), true, fOrderExempt);
         if (Base::try_lock()) {
             return true;
         }
@@ -242,18 +271,21 @@ public:
     /**
      * An RAII-style reverse lock. Unlocks on construction and locks on destruction.
      */
-    class reverse_lock {
+    class SCOPED_LOCKABLE reverse_lock {
     public:
-        explicit reverse_lock(UniqueLock& _lock, const char* _guardname, const char* _file, int _line) : lock(_lock), file(_file), line(_line) {
+        explicit reverse_lock(UniqueLock& _lock, const Mutex& mutex, const char* _guardname, const char* _file, int _line) UNLOCK_FUNCTION(mutex) : lock(_lock), file(_file), line(_line) {
+            // Ensure that mutex passed back for thread-safety analysis is indeed the original
+            Assume(std::addressof(mutex) == lock.mutex());
+
             CheckLastCritical((void*)lock.mutex(), lockname, _guardname, _file, _line);
             lock.unlock();
             LeaveCritical();
             lock.swap(templock);
         }
 
-        ~reverse_lock() {
+        ~reverse_lock() UNLOCK_FUNCTION() {
             templock.swap(lock);
-            EnterCritical(lockname.c_str(), file.c_str(), line, (void*)lock.mutex());
+            EnterCritical(lockname.c_str(), file.c_str(), line, lock.mutex());
             lock.lock();
         }
 
@@ -273,7 +305,12 @@ public:
 #define PASTE(x, y) x ## y
 #define PASTE2(x, y) PASTE(x, y)
 
-#define REVERSE_LOCK(g) typename std::decay<decltype(g)>::type::reverse_lock PASTE2(revlock, __COUNTER__)(g, #g, __FILE__, __LINE__)
+// clang's thread-safety analyzer is unable to deal with aliases of mutexes, so
+// it is not possible to use the lock's copy of the mutex for that purpose.
+// Instead, the original mutex needs to be passed back to the reverse_lock for
+// the sake of thread-safety analysis; at run time it is only compared with the
+// lock's own mutex, in an Assume (a Debug build aborts on a mismatch).
+#define REVERSE_LOCK(g, cs) typename std::decay<decltype(g)>::type::reverse_lock PASTE2(revlock, __COUNTER__)(g, cs, #cs, __FILE__, __LINE__)
 
 template<typename MutexArg>
 using DebugLock = UniqueLock<typename std::remove_reference<typename std::remove_pointer<MutexArg>::type>::type>;
@@ -306,18 +343,6 @@ using DebugLock = UniqueLock<typename std::remove_reference<typename std::remove
 //! scanning loops. Say why at the site.
 #define TRY_LOCK_ORDER_EXEMPT(cs, name) DebugLock<decltype(cs)> name(cs, #cs, __FILE__, __LINE__, true, true)
 #define WAIT_LOCK(cs, name) DebugLock<decltype(cs)> name(cs, #cs, __FILE__, __LINE__)
-
-#define ENTER_CRITICAL_SECTION(cs)                            \
-    {                                                         \
-        EnterCritical(#cs, __FILE__, __LINE__, (void*)(&cs)); \
-        (cs).lock();                                          \
-    }
-
-#define LEAVE_CRITICAL_SECTION(cs) \
-    {                              \
-        (cs).unlock();             \
-        LeaveCritical();           \
-    }
 
 //! Run code while locking a mutex.
 //!

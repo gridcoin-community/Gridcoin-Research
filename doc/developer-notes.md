@@ -334,11 +334,11 @@ testnet so that your nodes can be identified.
 
 Gridcoin is a multi-threaded application, and deadlocks or other
 multi-threading bugs can be very difficult to track down. `DEBUG_LOCKORDER`
-inserts run-time checks to keep track of which locks are held and adds
-warnings to the `debug.log` file if inconsistencies are detected. A `Debug`
-build defines it, along with `ABORT_ON_FAILED_ASSUME`, as Bitcoin Core's
-Debug builds do; `-DENABLE_DEBUG_LOCKORDER=ON` adds it to any other build
-type.
+inserts run-time checks to keep track of which locks are held, adds
+warnings to the `debug.log` file if inconsistencies are detected, and aborts
+when a thread locks a non-recursive mutex it already holds. A `Debug` build
+defines it, along with `ABORT_ON_FAILED_ASSUME`, as Bitcoin Core's Debug
+builds do; `-DENABLE_DEBUG_LOCKORDER=ON` adds it to any other build type.
 
 ### Assertions and Checks
 
@@ -739,6 +739,21 @@ Key elements:
   so the re-acquisition is harmless. This is common with `CCriticalSection`
   (recursive mutex) when a function that takes `LOCK(cs_main)` is called from code
   that already holds `cs_main`.
+
+A thread that locks a non-recursive mutex (`Mutex`) it already holds, a double
+lock, gets its own report: the banner `DOUBLE LOCK DETECTED`, then `Lock order:`
+and the thread's lock stack, with ` (*)` before each entry of that mutex. A
+recursive mutex (`RecursiveMutex`, `CCriticalSection`) may be locked again by
+the thread that holds it and is not reported. A double lock never goes on: a
+blocking lock would deadlock, and a try-lock of a `std::mutex` the thread holds
+is undefined behaviour. The checker has two flags, the throw flag
+(`SetLockOrderDebugThrowException`) and the abort flag
+(`SetLockOrderDebugAbort`). On a double lock it aborts unless the throw flag is
+set and the abort flag is not (as sync_tests' ThrowOnReport sets them); neither
+the ASan step's lock-order check nor the functional log scan looks for this
+banner, so in CI it fails through the abort, not through a log check. Before it
+aborts it prints `Assertion failed: detected double lock for <entry>, details
+in debug log.` on stderr.
 
 ### Known DEBUG_LOCKORDER reports that are not deadlocks
 
