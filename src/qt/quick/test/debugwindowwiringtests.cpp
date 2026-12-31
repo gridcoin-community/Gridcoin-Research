@@ -846,7 +846,7 @@ void QmlDebugWindowWiringTests::canvasGetsSamples()
         const QPointF at = graph->mapToScene(QPointF(x, bottom - (bottom - 10) * rate / 30));
         return picture.pixelColor((at * scale).toPoint());
     };
-    const auto near = [](const QColor& a, const QColor& b) {
+    const auto is_near = [](const QColor& a, const QColor& b) {
         return qAbs(a.red() - b.red()) < 10 && qAbs(a.green() - b.green()) < 10 && qAbs(a.blue() - b.blue()) < 10;
     };
     const QColor plain = canvas->property("graphColor").value<QColor>();
@@ -857,18 +857,18 @@ void QmlDebugWindowWiringTests::canvasGetsSamples()
     const auto line_at = [&](double rate, const QColor& color) {
         const double step = 30 / (bottom - 10);
         for (int i = -2; i <= 2; ++i) {
-            if (near(pixel(beside_curves, rate + i * step), color)) return true;
+            if (is_near(pixel(beside_curves, rate + i * step), color)) return true;
         }
         return false;
     };
     picture = debug.window()->grabWindow();
     QVERIFY(!picture.isNull());
-    QVERIFY(near(pixel(in_curves, 22.5), plain) && near(pixel(in_curves, 7.5), plain) && !line_at(10, axis));
+    QVERIFY(is_near(pixel(in_curves, 22.5), plain) && is_near(pixel(in_curves, 7.5), plain) && !line_at(10, axis));
     // Another theme repaints it without a new sample.
     const QColor other(200, 40, 160);
     QVERIFY(canvas->setProperty("graphColor", other));
     picture = debug.window()->grabWindow();
-    QVERIFY2(near(pixel(in_curves, 22.5), other), "the graph kept the old theme's color");
+    QVERIFY2(is_near(pixel(in_curves, 22.5), other), "the graph kept the old theme's color");
     QVERIFY(canvas->setProperty("graphColor", plain));
     for (int i = 0; i <= 100; ++i) QVERIFY(tick(30 * 1024, 15 * 1024));
     QCOMPARE(ListProperty(canvas, "samplesOut").size(), qsizetype(100));
@@ -877,7 +877,7 @@ void QmlDebugWindowWiringTests::canvasGetsSamples()
     QVERIFY2(received.green() > received.red() + 60 && received.green() > received.blue() + 60, qPrintable(received.name()));
     const QColor both = pixel(in_curves, 7.5);
     QVERIFY2(both.red() > both.green() + 30 && both.red() > both.blue() + 60, qPrintable(both.name()));
-    QVERIFY(near(pixel(beside_curves, 22.5), plain));
+    QVERIFY(is_near(pixel(beside_curves, 22.5), plain));
     QVERIFY(line_at(10, axis) && line_at(20, axis));
     QVERIFY2(line_at(0, axis), "the graph has no line along its bottom");
     // The finer grid is darker.
