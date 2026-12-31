@@ -1153,7 +1153,7 @@ Rectangle{
                     // once the model is set.
                     currentIndex: count > 0 ? indexOfValue(Settings.displayUnit) : -1
                     onActivated: Settings.displayUnit = currentValue
-                    KeyNavigation.tab: addressesInTransactionsCheckbox
+                    KeyNavigation.tab: limitTransactionsCheckbox
                 }
                 Rectangle {
                     color: MMPTheme.separatorColor
@@ -1161,16 +1161,29 @@ Rectangle{
                     Layout.fillWidth: true
                     Layout.columnSpan: 2
                 }
-                //                CheckBox {
-                //                    id: displayTransactionsAfter
-                //                    text: qsTr("Only display transactions from after date:")
-                //                }
-                //TODO Adapt DatePicker to select a single date instead of a range
-                //                Button {
-                //                    id: showDateSelectorButton
-                //                    text: qsTr("Select Date")
-                //                    icon.source: MMPTheme.themeSelect("qrc:/icons/generic/ic_date_light.svg","qrc:/icons/generic/ic_date_dark.svg")
-                //                }
+                RowLayout {
+                    spacing: 10
+                    Layout.columnSpan: 2
+                    CheckBox {
+                        id: limitTransactionsCheckbox
+                        objectName: "limitTransactionsCheckbox"
+                        text: qsTranslate("OptionsDialog", "Only display transactions on or after ").trim()
+                        checked: Settings.limitTransactions
+                        onToggled: Settings.limitTransactions = checked
+                        KeyNavigation.tab: limitDateField
+                    }
+                    TextField {
+                        id: limitDateField
+                        objectName: "limitDateField"
+                        inputMethodHints: Qt.ImhDate
+                        placeholderText: qsTr("YYYY-MM-DD")
+                        visible: Settings.limitTransactions
+                        Layout.preferredWidth: 110
+                        text: Settings.limitTransactionsDate
+                        onTextEdited: Settings.limitTransactionsDate = text
+                        KeyNavigation.tab: addressesInTransactionsCheckbox
+                    }
+                }
                 CheckBox {
                     id: addressesInTransactionsCheckbox
                     text: qsTr("Display addresses in transactions list")

@@ -22,6 +22,7 @@
 #include <qt/test/modelfakes.h>
 
 #include <QCoreApplication>
+#include <QDate>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QEvent>
@@ -1012,6 +1013,9 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
                 {display, in_display, "unitCombobox", Kind::List, "displayUnit", int{BitcoinUnits::mBTC},
                  int{BitcoinUnits::uBTC}},
                 {display, in_display, "addressesInTransactionsCheckbox", Kind::Box, "displayAddresses", true, false},
+                {display, in_display, "limitTransactionsCheckbox", Kind::Box, "limitTransactions", false, true},
+                {display, in_display, "limitDateField", Kind::Field, "limitTransactionsDate", QStringLiteral("2026-01-02"),
+                 QStringLiteral("2026-03-04")},
                 {display, in_display, "coinControlCheckbox", Kind::Box, "coinControlFeatures", true, false},
             };
             for (const auto& [row, value] : std::vector<std::pair<int, QVariant>>{
@@ -1021,7 +1025,7 @@ void QmlSettingsWiringTests::screenSaveAppliesDiscardReverts()
                      {OptionsModel::DisablePollNotifications, true}, {OptionsModel::Language, language1},
                      {OptionsModel::WalletStylesheet, QStringLiteral("light")},
                      {OptionsModel::DisplayUnit, int{BitcoinUnits::mBTC}}, {OptionsModel::DisplayAddresses, true},
-                     {OptionsModel::CoinControlFeatures, true}}) {
+                     {OptionsModel::LimitTxnDate, QDate(2026, 1, 2)}, {OptionsModel::CoinControlFeatures, true}}) {
                 QVERIFY(harness.options.setData(harness.options.index(row), value, Qt::EditRole));
             }
 
@@ -1230,6 +1234,8 @@ void QmlSettingsWiringTests::eachBoxShowsItsOwnSetting()
          "Disable poll notifications", option(OptionsModel::DisablePollNotifications)},
         {display, in_display, "addressesInTransactionsCheckbox", "displayAddresses",
          "Display addresses in transactions list", option(OptionsModel::DisplayAddresses)},
+        {display, in_display, "limitTransactionsCheckbox", "limitTransactions",
+         "Only display transactions on or after", option(OptionsModel::LimitTxnDisplay)},
         {display, in_display, "coinControlCheckbox", "coinControlFeatures",
          "Display advanced coin control features", option(OptionsModel::CoinControlFeatures)},
     };
@@ -1392,4 +1398,36 @@ void QmlSettingsWiringTests::pollHoursField()
     QVERIFY(field->property("visible").toBool());
     QVERIFY(Toggle(disable));
     QVERIFY(!field->property("visible").toBool());
+}
+
+void QmlSettingsWiringTests::limitDateField()
+{
+    NoQuitOnLastWindow no_quit;
+    qml_test::ModelHarness harness;
+    qml_test::ScopeExit reap(ReapPool);
+    std::atomic<int> disconnects{0};
+    qml_test::CountingQuitFrontEnd fe(ROOT_URL, qml_test::CountingCallbacks(disconnects));
+    qml_test::ScopeExit detach([&fe] { fe.detachModels(); });
+    QVERIFY2(Preamble(fe, harness), "the root did not load");
+    SettingsAdapter& settings = fe.provider().settings();
+    QObject* view = OpenSettings(fe);
+    QVERIFY2(view, "the settings screen did not open");
+    QVERIFY(SelectTab(view, "displaySettingsTabButton"));
+    QObject* box = Find(view, "limitTransactionsCheckbox");
+    QObject* field = Find(view, "limitDateField");
+    QObject* save = Find(view, "settingsSaveButton");
+    QVERIFY(box);
+    QVERIFY(field);
+    QVERIFY(save);
+
+    // The day shows only with the limit.
+    QVERIFY(!field->property("visible").toBool());
+    QVERIFY(Toggle(box));
+    QVERIFY(field->property("visible").toBool());
+    QVERIFY(Type(field, QStringLiteral("2026-03-04")));
+    const int before = settings.seedGeneration();
+    QVERIFY(Press(save));
+    QVERIFY2(SeedAfter(settings, before), "Save posted no seed");
+    QVERIFY(harness.options.getLimitTxnDisplay());
+    QCOMPARE(harness.options.getLimitTxnDate(), QDate(2026, 3, 4));
 }

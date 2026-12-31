@@ -20,6 +20,7 @@ private Q_SLOTS:
     void eachBoxShowsItsOwnSetting();
     void themeSurvivesProviderRestart();
     void pollHoursField();
+    void limitDateField();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_SETTINGSWIRINGTESTS_H
