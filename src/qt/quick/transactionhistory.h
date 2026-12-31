@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QT_QUICK_TRANSACTIONHISTORY_H
 #define BITCOIN_QT_QUICK_TRANSACTIONHISTORY_H
 
+#include <interfaces/wallet_tx_channel.h>
 #include <interfaces/wallet_tx_filter.h>
 #include <interfaces/wallet_tx_record.h>
 #include <uint256.h>
@@ -49,7 +50,7 @@ class WalletModel;
 //! `loaded` is false and the other roles give an empty value of their type.
 //!
 //! A change of the filter or of the sort, the search for a transaction's row, and
-//! the read of an export's rows run on the call runner's serial lane; the export's
+//! the reads of an export's rows and of a transaction's details run on the call runner's serial lane; the export's
 //! file is written on the pooled lane. The DetailedTxModel calls the
 //! transaction source on the GUI thread: its constructor registers the view and
 //! reads the first rows; a Reset reads rows again, and so does a change of the
@@ -165,6 +166,12 @@ public:
     //! Where a folder dialog starts for `path`.
     Q_INVOKABLE QUrl exportFolder(const QString& path) const;
 
+    //! Reads the details of the current row's transaction from the wallet, also
+    //! after that row moved or its transaction left the wallet, and ends with
+    //! detailsReady(), unless a newer request, detach() or a lost connection comes
+    //! first. A filter that hides the row leaves none current.
+    Q_INVOKABLE void requestDetails();
+
     //! The time range of the date choice `date_index`, but for
     //! customDateIndex(), on the day `today`, in seconds since the epoch.
     static std::pair<int64_t, int64_t> dateBounds(int date_index, const QDate& today);
@@ -230,6 +237,10 @@ signals:
     //! Comes before exportFinished() when the file was not written. Plain text:
     //! it holds the path.
     void exportFailed(const QString& title, const QString& text);
+    //! The details the last requestDetails() asked for, as the Widgets page's HTML:
+    //! every text of the wallet's is escaped in it. A text that says so when the
+    //! wallet has none, or when no row was chosen.
+    void detailsReady(const QString& html);
     //! The list should bring `row` into view.
     void showRow(int row);
 
@@ -280,6 +291,7 @@ private:
     void postWrite(const QString& path, std::shared_ptr<std::vector<TransactionRecord>> records, int unit, bool replace);
     void deliverWrite(const QString& path, bool written);
     void setExporting(bool exporting);
+    void deliverDetails(const GRC::WalletTxDetail& detail);
 
     int m_marker;
     WalletModel* m_wallet{nullptr};
@@ -323,6 +335,8 @@ private:
     int m_changes_in_flight{0};
     bool m_filter_dirty{false};
     bool m_sort_dirty{false};
+    //! Moved by every requestDetails(); an earlier one's delivery does nothing.
+    uint64_t m_details_request{0};
     bool m_exporting{false};
     bool m_folder_only{false};
 };

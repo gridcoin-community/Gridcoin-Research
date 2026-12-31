@@ -53,8 +53,8 @@ inline TransactionRecord MakeRecord(int n, int64_t time, int64_t amount)
 
 //! A WalletTxSource over the core's store without a wallet, so a test gets the
 //! store's own cursors, positions and events. It forwards every call but
-//! two: prime() needs a wallet and is only counted, and getRowDetail() gives an
-//! empty detail. It records each sort, filter, key and row call with its thread.
+//! two: prime() needs a wallet and is only counted, and getRowDetail() gives what
+//! the hook `detail` returns, or an empty detail without it. It records each sort, filter, key, row and detail call with its thread.
 class StoreTxSource : public interfaces::WalletTxSource
 {
 public:
@@ -88,6 +88,7 @@ public:
     std::function<void()> after_setViewSort;
     std::function<void()> before_rowForKey;
     std::function<void()> after_rowForKey;
+    std::function<GRC::WalletTxDetail(const uint256&, int)> detail;
 
     std::atomic<int> m_primes{0};
     std::atomic<int> m_unregistered_detailed{0};
@@ -124,6 +125,7 @@ public:
     std::vector<SortCall> sortCalls() const { return copy(m_sort_calls); }
     std::vector<KeyCall> keyCalls() const { return copy(m_key_calls); }
     std::vector<RowsCall> rowsCalls() const { return copy(m_rows_calls); }
+    std::vector<KeyCall> detailCalls() const { return copy(m_detail_calls); }
     void clearCalls()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -131,6 +133,7 @@ public:
         m_sort_calls.clear();
         m_key_calls.clear();
         m_rows_calls.clear();
+        m_detail_calls.clear();
         m_all_rows_calls = 0;
     }
 
@@ -176,7 +179,11 @@ public:
         if (after_rowForKey) after_rowForKey();
         return row;
     }
-    GRC::WalletTxDetail getRowDetail(const uint256&, int) override { return {}; }
+    GRC::WalletTxDetail getRowDetail(const uint256& hash, int idx) override
+    {
+        record(m_detail_calls, {hash, idx, std::this_thread::get_id()});
+        return detail ? detail(hash, idx) : GRC::WalletTxDetail{};
+    }
     void prime(bool, int64_t) override { ++m_primes; }
     std::vector<GRC::WalletEvent> drainEvents(std::size_t max_batch) override { return m_store->drainEvents(max_batch); }
     void noteAddressBookChanged(const std::string& address, const std::string& label) override
@@ -212,6 +219,7 @@ private:
     std::vector<SortCall> m_sort_calls;
     std::vector<KeyCall> m_key_calls;
     std::vector<RowsCall> m_rows_calls;
+    std::vector<KeyCall> m_detail_calls;
     const std::unique_ptr<grc_test::WalletlessTxStore> m_store{grc_test::MakeWalletlessTxStore()};
 };
 

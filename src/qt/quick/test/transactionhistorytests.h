@@ -78,6 +78,9 @@ private Q_SLOTS:
     void writeWaitsOnThePool();
     void startedWriteIsFinished();
     void quitDropsQueuedExport();
+    void detailsOfTheCurrentRow();
+    void detailsOfARowNotReadYet();
+    void newestDetailsRequestWins();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_TRANSACTIONHISTORYTESTS_H

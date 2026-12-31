@@ -15,6 +15,7 @@
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/transactionicons.h>
+#include <qt/transactiondesc.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 #include <util/strencodings.h>
@@ -583,6 +584,33 @@ void TransactionHistory::deliverWrite(const QString& path, bool written)
                               .arg(path));
     }
     emit exportFinished(written);
+}
+
+void TransactionHistory::requestDetails()
+{
+    if (!m_wallet) return;
+    const uint64_t request = ++m_details_request;
+    if (!m_current_key && m_current_row >= 0) {
+        // A row the list has not read yet.
+        m_source->ensureRowCached(m_current_row);
+        rememberCurrent();
+    }
+    if (!m_current_key) {
+        deliverDetails({});
+        return;
+    }
+    interfaces::WalletTxSource& source = m_wallet->txSource();
+    auto detail = std::make_shared<GRC::WalletTxDetail>();
+    (void)m_runner->postSerial([&source, key = *m_current_key, detail] { *detail = source.getRowDetail(key.hash, key.idx); },
+                               [this, epoch = m_epoch, request, detail] {
+                                   if (epoch == m_epoch && request == m_details_request) deliverDetails(*detail);
+                               });
+}
+
+void TransactionHistory::deliverDetails(const GRC::WalletTxDetail& detail)
+{
+    const QString html = TransactionDesc::toHTML(detail);
+    emit detailsReady(html.isEmpty() ? QCoreApplication::translate("TransactionDescDialog", "Transaction details unavailable.") : html);
 }
 
 QString TransactionHistory::exportTarget(const QString& path) const

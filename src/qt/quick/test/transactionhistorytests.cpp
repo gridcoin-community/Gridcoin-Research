@@ -19,6 +19,7 @@
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/transactionhistory.h>
 #include <qt/test/modelfakes.h>
+#include <qt/transactiondesc.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/walletmodel.h>
 
@@ -2530,4 +2531,113 @@ void QmlTransactionHistoryTests::quitDropsQueuedExport()
     QCOMPARE(bench.source.m_all_rows_calls.load(), 0);
     QCOMPARE(Bytes(path), old);
     QCOMPARE(Files(folder.path()), QStringList{QStringLiteral("out.csv")});
+}
+
+void QmlTransactionHistoryTests::detailsOfTheCurrentRow()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    const auto detail = [](const uint256& hash, int) {
+        GRC::WalletTxDetail found;
+        found.found = true;
+        found.txid = hash.GetHex();
+        return found;
+    };
+    bench.source.detail = detail;
+    QSignalSpy ready(&bench.history, &TransactionHistory::detailsReady);
+    bench.history.requestDetails();
+    QCOMPARE(ready.count(), 0); // not attached
+    bench.attach();
+    const auto answer = [&] {
+        ready.clear();
+        bench.history.requestDetails();
+        if (!qml_test::PumpUntil([&] { return ready.count() == 1; }, qml_test::WAIT_BOUND)) return QStringLiteral("no answer");
+        return ready.at(0).at(0).toString();
+    };
+
+    // No row is current: the wallet is not asked.
+    QCOMPARE(answer(), QStringLiteral("Transaction details unavailable."));
+    QVERIFY(bench.source.detailCalls().empty());
+
+    // The newest is at the top: transaction 1 is in the middle.
+    bench.history.setCurrentRow(1);
+    QCOMPARE(answer(), TransactionDesc::toHTML(detail(HashOf(1), 0)));
+    const auto calls = bench.source.detailCalls();
+    QCOMPARE(calls.size(), std::size_t{1});
+    QVERIFY(calls.front().hash == HashOf(1));
+    QCOMPARE(calls.front().idx, 0);
+    QVERIFY(calls.front().thread != std::this_thread::get_id());
+
+    // The row leaves the list: the transaction stays the one asked for.
+    QVERIFY(bench.source.remove(HashOf(1)));
+    bench.drain();
+    QCOMPARE(bench.history.currentRow(), -1);
+    QVERIFY(answer().contains(QString::fromStdString(HashOf(1).GetHex())));
+
+    // The wallet has it no more.
+    bench.source.detail = {};
+    QCOMPARE(answer(), QStringLiteral("Transaction details unavailable."));
+
+    // A filter that hides the row leaves none current.
+    bench.source.detail = detail;
+    bench.history.setCurrentRow(1);
+    QVERIFY(answer().contains(QString::fromStdString(HashOf(0).GetHex())));
+    const std::size_t asked = bench.source.detailCalls().size();
+    bench.history.setSearchText(QStringLiteral("addr2"));
+    QVERIFY(bench.settle());
+    QCOMPARE(bench.history.currentRow(), -1);
+    QCOMPARE(answer(), QStringLiteral("Transaction details unavailable."));
+    QCOMPARE(bench.source.detailCalls().size(), asked);
+}
+
+void QmlTransactionHistoryTests::detailsOfARowNotReadYet()
+{
+    Bench bench;
+    QVERIFY(bench.fill(300));
+    bench.attach();
+    // Only the first 200 rows were read. The newest is at the top.
+    QVERIFY(!bench.loaded(250));
+    bench.history.setCurrentRow(250);
+    QSignalSpy ready(&bench.history, &TransactionHistory::detailsReady);
+    bench.history.requestDetails();
+    QVERIFY(qml_test::PumpUntil([&] { return ready.count() == 1; }, qml_test::WAIT_BOUND));
+    const auto calls = bench.source.detailCalls();
+    QCOMPARE(calls.size(), std::size_t{1});
+    QVERIFY(calls.front().hash == HashOf(300 - 1 - 250));
+}
+
+void QmlTransactionHistoryTests::newestDetailsRequestWins()
+{
+    Bench bench;
+    QVERIFY(bench.fill(3));
+    qt_test::FakeLatch latch;
+    qml_test::ScopeExit open([&latch] { latch.open = true; });
+    bench.source.detail = [&latch](const uint256& hash, int) {
+        latch.wait();
+        GRC::WalletTxDetail found;
+        found.found = true;
+        found.txid = hash.GetHex();
+        return found;
+    };
+    bench.attach();
+    QSignalSpy ready(&bench.history, &TransactionHistory::detailsReady);
+    bench.history.setCurrentRow(0);
+    bench.history.requestDetails();
+    bench.history.setCurrentRow(2);
+    bench.history.requestDetails();
+    latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return ready.count() > 0; }, qml_test::WAIT_BOUND));
+    QCOMPARE(bench.source.detailCalls().size(), std::size_t{2});
+    QCOMPARE(ready.count(), 1);
+    QVERIFY(ready.at(0).at(0).toString().contains(QString::fromStdString(HashOf(0).GetHex())));
+
+    // One still on its way at the detach does not answer. The runner stays open, so
+    // that its delivery comes.
+    latch.open = false;
+    bench.history.requestDetails();
+    QVERIFY(qml_test::PumpUntil([&] { return bench.source.detailCalls().size() == 3; }, qml_test::WAIT_BOUND));
+    bench.history.detach();
+    latch.open = true;
+    QVERIFY(SerialProbe(bench.runner));
+    QCOMPARE(ready.count(), 1);
 }
