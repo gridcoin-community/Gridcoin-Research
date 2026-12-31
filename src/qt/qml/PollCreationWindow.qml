@@ -1,11 +1,15 @@
 ﻿/*
-    A window for the creation of polls
+    A window for the creation of polls.
+    The poll types, the projects and the limits come from PollActions.readPollForm(), called when the
+    window opens and, while it has no types, again when polls become available.
+    PollActions sends the poll and keeps the request: the user may close this window at any time.
 */
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import MMPTheme 1.0
+import Gridcoin.Qml
 
 Window {
     id: window
@@ -15,17 +19,131 @@ Window {
     minimumWidth: 480
     minimumHeight: 450
     flags: Qt.Dialog
+
+    // What PollActions.readPollForm() brought, the id of that read, and
+    // whether it has ended.
+    property var form: ({ types: [], projects: [], extraFields: false, maxDays: 0, maxTitle: 0, maxQuestion: 0,
+                          maxUrl: 0, maxChoice: 0, maxChoices: 0, maxProjectName: 0, maxProjectUrl: 0 })
+    property double formId: 0
+    property bool formRead: false
+    readonly property bool ready: Polls.available && window.form.types.length > 0
+    // This window's request, or 0, the title of its poll, and why the last
+    // one failed.
+    property double requestId: 0
+    property string sentTitle: ""
+    property string failureText: ""
+
+    function readForm() {
+        window.formId = PollActions.readPollForm()
+        window.formRead = window.formId === 0
+    }
+
+    function submit(poll) {
+        window.failureText = ""
+        window.sentTitle = poll.title
+        window.requestId = PollActions.createPoll(poll)
+    }
+
+    Component.onCompleted: readForm()
+
     Shortcut {
         sequences: [StandardKey.Close]
         onActivated: window.close()
     }
 
+    // The user's close only: hiding a window does not emit this.
+    onClosing: {
+        var id = window.requestId
+        window.requestId = 0
+        if (id !== 0) PollActions.windowClosed(id)
+    }
+
+    Connections {
+        target: Polls
+        function onAvailableChanged() {
+            if (Polls.available && window.form.types.length === 0) window.readForm()
+        }
+    }
+
+    Connections {
+        target: PollActions
+        function onPollFormRead(id, form) {
+            if (id !== window.formId) return
+            window.form = form
+            window.formRead = true
+        }
+        function onFeeConfirmationRequested(id, title, text) {
+            if (id !== window.requestId) return
+            feePrompt.feeId = id
+            feePrompt.title = title
+            feePrompt.text = text
+            feePrompt.open()
+        }
+        function onFinished(id, outcome, text, txid) {
+            if (id !== window.requestId) return
+            window.requestId = 0
+            window.failureText = text
+            if (txid !== "") stackView.replace(null, pollSummaryView, {pollTitle: window.sentTitle, pollId: txid})
+        }
+    }
+
+    Rectangle {
+        color: MMPTheme.backgroundColor
+        anchors.fill: parent
+
+        WalletPromptDialog {
+            id: feePrompt
+            objectName: "feePrompt"
+            property double feeId: 0
+            defaultYes: true
+            noText: qsTr("No")
+            onAnswered: function (yes) { PollActions.confirmFee(feePrompt.feeId, yes) }
+        }
+
+        // The passphrase prompt of this window's own request, as in the vote
+        // window.
+        UnlockDialog {
+            accepts: function (id) {
+                return id === PollActions.unlockId && window.requestId !== 0 && window.requestId === PollActions.requestId
+            }
+        }
+
+        // Why nothing can be sent, or why the last poll was not, under every
+        // page.
+        Text {
+            id: messageLabel
+            objectName: "createMessage"
+            text: {
+                if (!Polls.available) return qsTranslate("VotingPage", "Polls and voting are available once the wallet is synced.")
+                if (window.formRead && window.form.types.length === 0) {
+                    return qsTr("The poll types could not be read. Close this window and open it again to retry.")
+                }
+                return window.failureText
+            }
+            textFormat: Text.PlainText
+            color: MMPTheme.cCarminePink
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+                leftMargin: 20
+                rightMargin: 20
+                bottomMargin: 10
+            }
+        }
+    }
+
     StackView {
         id: stackView
         initialItem: pollChoiceView
-        anchors.fill: parent
+        anchors {
+            fill: parent
+            bottomMargin: messageLabel.visible ? messageLabel.implicitHeight + 10 : 0
+        }
         onCurrentItemChanged: {
-            if (currentItem.defaultFocusItem) currentItem.defaultFocusItem.forceActiveFocus()
+            if (currentItem && currentItem.defaultFocusItem) currentItem.defaultFocusItem.forceActiveFocus()
         }
     }
 
@@ -33,7 +151,10 @@ Window {
         id: pollChoiceView
         Rectangle {
             id: choiceBackground
+            objectName: "typePage"
             color: MMPTheme.backgroundColor
+            // The chosen type, as PollActions.pollFormRead brings it, or null.
+            readonly property var pollType: window.form.types[pollTypeComboBox.currentIndex] || null
             property Item defaultFocusItem: pollTypeComboBox
             Rectangle {
                 id: choiceBody
@@ -57,7 +178,7 @@ Window {
                                    separator.height + separator.anchors.topMargin +
                                    pollTypeLabel.implicitHeight + pollTypeLabel.anchors.topMargin +
                                    pollTypeDescription.implicitHeight + pollTypeDescription.anchors.topMargin +
-                                   pollRequirementLabel.implicitHeight + pollRequirementLabel.anchors.topMargin
+                                   pollDurationLabel.implicitHeight + pollDurationLabel.anchors.topMargin
 
                     Text {
                         id: createPollTitleLabel
@@ -122,12 +243,18 @@ Window {
                     }
                     ComboBox {
                         id: pollTypeComboBox
+                        objectName: "pollTypeList"
                         focus: true
                         Component.onCompleted: forceActiveFocus()
                         KeyNavigation.tab: nextButton
-                        Keys.onReturnPressed: nextButton.activate()
-                        Keys.onEnterPressed: nextButton.activate()
-                        model: [qsTr("Project Listing"), qsTr("Protocol Development"), qsTr("Governance"), "Marketing", "Outreach", "Community", "Survey"]
+                        // While its list is open, the box keeps the key and takes the marked type.
+                        function returnPressed (event) {
+                            if (popup.visible) event.accepted = false
+                            else nextButton.activate()
+                        }
+                        Keys.onReturnPressed: event => returnPressed(event)
+                        Keys.onEnterPressed: event => returnPressed(event)
+                        model: window.form.types.map(function (type) { return type.name })
                         anchors {
                             left: pollTypeLabel.right
                             leftMargin: 10
@@ -136,6 +263,9 @@ Window {
                     }
                     Text {
                         id: pollTypeDescription
+                        objectName: "pollTypeDescription"
+                        text: choiceBackground.pollType ? choiceBackground.pollType.description : ""
+                        textFormat: Text.PlainText
                         color: MMPTheme.textColor
                         wrapMode: Text.WordWrap
                         anchors {
@@ -146,112 +276,38 @@ Window {
                             rightMargin: 30
                             topMargin: 20
                         }
-                        text: {
-                            switch (pollTypeComboBox.currentIndex) {
-                            case 0:
-                                return qsTr("Polls to remove or add projects to the whitelist. For an overview of the process that must be completed beforehand to add a project, please view the whitelist process wiki page. For the removal of a project, there must be an attempt at contact with the project admin before making the poll.")
-                            case 1:
-                                return qsTr("Development polls are for changing some parts of Gridcoin at a protocol level. For instance changing the amounts for rewards would be a development poll.")
-                            case 2:
-                                return qsTr("Mostly for changing the requirements of the polls. Defined in the currently voted in standard as “any proposal which seeks to modify the management or organizational structure of Gridcoin.”")
-                            case 3:
-                                return qsTr("Polls that propose marketing initiatives. For instance could be a plan to run an ad.")
-                            case 4:
-                                return qsTr("Polls about community outreach, representation, etc. Can be proactively trying to reach out to new places or keep up relations. Can also be retroactive to reimburse outreach as well.")
-                            case 5:
-                                return qsTr("Proposals or initiatives related to the Gridcoin community, but not to the other poll types.")
-                            case 6:
-                                return qsTr("These polls are non-binding so they don’t have any particular requirements. They can be specific or can focus on the broader picture. They can also be used to gauge community interest on something for development before more work is put in.")
-                            default:
-                                return ""
-                            }
-                        }
                     }
                     Text {
-                        id: pollRequirementLabel
+                        id: pollDurationLabel
+                        objectName: "pollMinDays"
+                        text: choiceBackground.pollType ? qsTr("Minimum duration: %1 days").arg(choiceBackground.pollType.minDays) : ""
                         color: MMPTheme.textColor
                         wrapMode: Text.WordWrap
                         anchors {
                             top: pollTypeDescription.bottom
                             left: parent.left
                             right: parent.right
-                            bottom: parent.bottom
                             leftMargin: 30
                             rightMargin: 30
                             topMargin: 10
-                        }
-                        text: {
-                            switch (pollTypeComboBox.currentIndex) {
-                            case 0:
-                                return qsTr(
-                                            "<p>Whitelist polls to add a project must have a project that meets the following criteria:</p>
-        <ul>
-        <li>Project Work Availability Score is green</li>
-        <li>Number of Zero Credit Days is less than or equal to 7 out of the last 20 days</li>
-        <li>The project has a clear description of the work and the work is as described</li>
-        <li>The project allows new user registration</li>
-        <li>Project complies with the BOINC terms of service</li>
-        <li>All crunchers that comply with the terms of service of both BOINC and the project have equal access to work units</li>
-        </ul>
-        <p>Additionally, before a poll is made to whitelist there must be:</p>
-        <ul>
-        <li>Direct contact with a project administrator</li>
-        <li>An affirmative public response to whitelisting by a project administrator</li>
-        <li>An agreed add date with both the Gridcoin whitelist administrator and project admin</li>
-        </ul>
-        <p>Whitelist polls have a minimum duration of 3 weeks (21 days) and require an
-        AVW of 40% or more</p>"
-                                            )
-                            case 1:
-                                return qsTr("These types of polls require a minimum duration of 6 weeks (42 days) and development polls require an AVW of more than 50% to pass.")
-                            case 2:
-                                return qsTr("Governance polls require a minium duration of 3 weeks (21 days) and an AVW of 20% or more to pass")
-                            case 3:
-                                return qsTr("Marketing polls require a minimum duration of 3 weeks (21 days) and an AWV of 40% or more to pass")
-                            case 4:
-                                return qsTr("Outreach polls require a minimum duration of 3 weeks (21 days) and an AVW of 40% or more to pass")
-                            case 5:
-                                return qsTr("Requires a minimum duration of 3 weeks (21 days) and an AVW of 10% or more to pass")
-                            case 6:
-                            default:
-                                return ""
-                            }
                         }
                     }
                 }
             }
             Button {
                 id: nextButton
+                objectName: "nextButton"
                 text: qsTr("Next")
+                enabled: window.ready && choiceBackground.pollType !== null
                 icon.source: MMPTheme.themeSelect("/icons/generic/ic_chevron_right_light.svg", "/icons/generic/ic_chevron_right_dark.svg")
                 onClicked: activate()
                 Keys.onEnterPressed: activate()
                 Keys.onReturnPressed: activate()
                 KeyNavigation.tab: pollTypeComboBox
                 function activate () {
-                    var minPollLength
-                    var weightTypeVal   //0: Balance, 1: Mag+Bal
-                    var responseTypeVal //0: Y/N/Abs, 1: Single Choice, 2: Multiple Choice
-                    switch (pollTypeComboBox.currentIndex){
-                    case 0: //Project Listing
-                        stackView.push(projectSelectionView)
-                        return
-                    case 1: //Protocol Development
-                        minPollLength = 42
-                        weightTypeVal = 1
-                        break
-                    case 2: //Governance
-                    case 3: //Marketing
-                    case 4: //Outreach
-                    case 5: //Community
-                        minPollLength = 21
-                        weightTypeVal = 1
-                        break;
-                    case 6: //Survey
-                    default:
-                        break
-                    }
-                    stackView.push(pollCreationDetailView, {pollTypeString: pollTypeComboBox.currentText, minimumPollLength: minPollLength, weightType: weightTypeVal, responseType: responseTypeVal})
+                    if (!enabled) return
+                    var pollType = choiceBackground.pollType
+                    stackView.push(pollType.isProject ? projectSelectionView : pollCreationDetailView, {pollType: pollType})
                 }
                 anchors {
                     bottom: parent.bottom
@@ -266,13 +322,46 @@ Window {
         id: pollCreationDetailView
         Rectangle {
             id: detailBackground
+            objectName: "detailPage"
             color: MMPTheme.backgroundColor
             property Item defaultFocusItem: durationSpinbox
-            property string pollTypeString: "Default"
+            // The chosen type, and what a project poll starts with: its title
+            // and the fields sent with it.
+            property var pollType: ({})
             property string pollTitle
-            property int minimumPollLength
-            property int weightType
-            property int responseType
+            property var pollFields: []
+            // The texts of the own answers, trimmed.
+            property var choices: []
+            readonly property bool ownChoices: responseTypeComboBox.currentIndex !== 0
+            readonly property bool complete: {
+                if (titleTextEdit.text.trim() === "" || discussionURLTextField.text.trim() === "") return false
+                return !ownChoices || (choices.length >= 2 && choices.indexOf("") === -1)
+            }
+
+            function readChoices() {
+                var texts = []
+                for (var i = 0; i < choicesListModel.count; ++i) texts.push(choicesListModel.get(i).choiceText.trim())
+                detailBackground.choices = texts
+            }
+
+            function submit() {
+                // A number still being typed counts once its field has lost
+                // the focus.
+                createPollButton.forceActiveFocus()
+                window.submit({
+                    type: pollType.type,
+                    title: titleTextEdit.text,
+                    days: durationSpinbox.value,
+                    question: questionTextField.text,
+                    url: discussionURLTextField.text,
+                    weightType: weightTypeComboBox.currentIndex,
+                    responseType: responseTypeComboBox.currentIndex,
+                    choices: ownChoices ? choices : [],
+                    fields: pollFields
+                })
+            }
+
+            Component.onCompleted: readChoices()
 
             Rectangle {
                 id: detailBody
@@ -291,6 +380,8 @@ Window {
                     anchors.fill: parent
                     clip: true
                     contentWidth: availableWidth
+                    // The form cannot change under a poll that is being sent.
+                    enabled: window.requestId === 0
                     contentHeight: createPollTitleLabel.implicitHeight + createPollTitleLabel.anchors.topMargin +
                                    separator.implicitHeight + separator.anchors.topMargin +
                                    formGrid.implicitHeight + formGrid.anchors.topMargin +
@@ -340,9 +431,9 @@ Window {
                         Text {
                             id: lockedFieldsLabel
                             color: MMPTheme.highlightColor
-                            visible: weightType || responseType
+                            visible: pollType.weightLocked || pollType.responseLocked
                             Layout.columnSpan: 2
-                            text: qsTr("Some fields are locked for the selected poll type")
+                            text: qsTranslate("PollWizardDetailsPage", "Some fields are locked for the selected poll type.")
                             wrapMode: Text.WordWrap
                         }
                         Text {
@@ -366,7 +457,9 @@ Window {
                                 }
                                 Text {
                                     id: pollTypeDataLabel
-                                    text: pollTypeString
+                                    objectName: "chosenPollType"
+                                    text: pollType.name
+                                    textFormat: Text.PlainText
                                     font.weight: Font.DemiBold
                                     color: MMPTheme.themeSelect(MMPTheme.cWhite, "#161b24")
                                     verticalAlignment: Text.AlignVCenter
@@ -376,10 +469,11 @@ Window {
                             }
                             SpinBox {
                                 id: durationSpinbox
+                                objectName: "durationField"
                                 width: 60
-                                value: minimumPollLength ? minimumPollLength : 21
-                                from: minimumPollLength ? minimumPollLength : 1
-                                to: 90
+                                value: pollType.minDays
+                                from: pollType.minDays
+                                to: window.form.maxDays
                                 editable: true
                                 anchors {
                                     right: parent.right
@@ -408,7 +502,9 @@ Window {
                         }
                         TextField {
                             id: titleTextEdit
-                            text: pollTitle ? pollTitle : ""
+                            objectName: "titleField"
+                            maximumLength: window.form.maxTitle
+                            text: pollTitle
                             Layout.fillWidth: true
                         }
                         Text {
@@ -418,6 +514,8 @@ Window {
                         }
                         TextField {
                             id: questionTextField
+                            objectName: "questionField"
+                            maximumLength: window.form.maxQuestion
                             Layout.fillWidth: true
                         }
                         Text {
@@ -427,6 +525,9 @@ Window {
                         }
                         TextField {
                             id: discussionURLTextField
+                            objectName: "urlField"
+                            maximumLength: window.form.maxUrl
+                            placeholderText: qsTranslate("PollWizardDetailsPage", "A link to the main discussion thread on GitHub or Reddit.")
                             Layout.fillWidth: true
                             KeyNavigation.tab: weightTypeComboBox
                         }
@@ -437,8 +538,9 @@ Window {
                         }
                         ComboBox {
                             id: weightTypeComboBox
-                            currentIndex: weightType ? weightType : 0
-                            enabled: !weightType
+                            objectName: "weightTypeList"
+                            currentIndex: pollType.weightLocked ? 1 : 0
+                            enabled: !pollType.weightLocked
                             model: [qsTr("Balance"), qsTr("Magnitude + Balance")]
                             KeyNavigation.tab: responseTypeComboBox
                         }
@@ -449,8 +551,10 @@ Window {
                         }
                         ComboBox {
                             id: responseTypeComboBox
-                            currentIndex: responseType ? responseType : 0
-                            enabled: !responseType
+                            objectName: "responseTypeList"
+                            // A locked one is Yes/No/Abstain, the first.
+                            currentIndex: 0
+                            enabled: !pollType.responseLocked
                             model: [qsTr("Yes/No/Abstain"), qsTr("Single Choice"), qsTr("Multiple Choice")]
                             KeyNavigation.tab: {
                                 if (currentIndex === 0 || !choicesListView || choicesListView.count === 0) return backButton
@@ -462,7 +566,7 @@ Window {
                             Layout.alignment: Qt.AlignTop
                             text: qsTr("Choices:")
                             color: MMPTheme.textColor
-                            visible: responseTypeComboBox.currentIndex != 0
+                            visible: ownChoices
                         }
                         Rectangle {
                             id: choicesListRect
@@ -471,9 +575,10 @@ Window {
                             color: MMPTheme.themeSelect(MMPTheme.cWhite, "#17222c")
                             border.color: MMPTheme.lightBorderColor
                             radius: 4
-                            visible: responseTypeComboBox.currentIndex != 0
+                            visible: ownChoices
                             ListView {
                                 id: choicesListView
+                                objectName: "choicesList"
                                 clip: true
                                 currentIndex: 0
                                 interactive: false
@@ -520,6 +625,9 @@ Window {
                                             }
                                             TextField {
                                                 id: choiceTextEdit
+                                                objectName: "choiceField"
+                                                text: model.choiceText
+                                                maximumLength: window.form.maxChoice
                                                 Layout.preferredHeight: parent.height - 5
                                                 Layout.fillWidth: true
                                                 Layout.alignment: Qt.AlignVCenter
@@ -528,14 +636,17 @@ Window {
                                                 verticalAlignment: Text.AlignVCenter
                                                 selectByMouse: true
                                                 onFocusChanged: if (focus) choicesListView.currentIndex = index
-                                                KeyNavigation.tab: {
-                                                    if (index === choicesListView.count-1) { //Last item
-                                                        return backButton
-                                                    } else {
-                                                        return choicesListView.itemAtIndex(index+1).textEdit
-                                                    }
+                                                // Looked up at the press: the next row may be made later.
+                                                Keys.onTabPressed: {
+                                                    var next = choicesListView.itemAtIndex(index + 1)
+                                                    if (next) next.textEdit.forceActiveFocus()
+                                                    else backButton.forceActiveFocus()
                                                 }
-                                                onTextEdited: choicesListView.model.set(index, {choiceText: text})
+                                                onTextChanged: {
+                                                    if (text === model.choiceText) return
+                                                    choicesListModel.setProperty(index, "choiceText", text)
+                                                    detailBackground.readChoices()
+                                                }
                                             }
                                         }
                                     }
@@ -551,11 +662,16 @@ Window {
                                     spacing: 0
                                     Button {
                                         id: addChoiceButton
+                                        objectName: "addChoiceButton"
                                         Layout.fillHeight: true
                                         implicitWidth: 30
                                         icon.source: MMPTheme.themeSelect("/icons/buttons/ic_btn_add_light.svg","/icons/buttons/ic_btn_add_dark.svg")
                                         background: Item{}
-                                        onClicked: choicesListModel.append({})
+                                        enabled: choicesListModel.count < window.form.maxChoices
+                                        onClicked: {
+                                            choicesListModel.append({choiceText: ""})
+                                            detailBackground.readChoices()
+                                        }
                                     }
                                     Rectangle {
                                         id: buttonSeparator
@@ -565,12 +681,16 @@ Window {
                                     }
                                     Button {
                                         id: removeChoiceButton
+                                        objectName: "removeChoiceButton"
                                         Layout.fillHeight: true
                                         implicitWidth: 30
                                         icon.source: MMPTheme.themeSelect("/icons/buttons/ic_btn_remove_light.svg","/icons/buttons/ic_btn_remove_dark.svg")
                                         background: Item{}
-                                        onClicked: choicesListModel.remove(choicesListView.currentIndex)
-                                        enabled: choicesListModel.count > 0
+                                        onClicked: {
+                                            choicesListModel.remove(choicesListView.currentIndex)
+                                            detailBackground.readChoices()
+                                        }
+                                        enabled: choicesListModel.count > 0 && choicesListView.currentIndex >= 0
                                     }
                                     Rectangle {
                                         id: buttonSeparator2
@@ -581,6 +701,21 @@ Window {
                                 }
                             }
                         }
+                        Text {
+                            Layout.alignment: Qt.AlignTop
+                            text: qsTranslate("PollWizardDetailsPage", "Additional Fields:")
+                            color: MMPTheme.textColor
+                            visible: pollFields.length > 0
+                        }
+                        Text {
+                            objectName: "additionalFields"
+                            Layout.fillWidth: true
+                            text: pollFields.map(function (field) { return field.name + ": " + field.value }).join("\n")
+                            textFormat: Text.PlainText
+                            color: MMPTheme.textColor
+                            wrapMode: Text.Wrap
+                            visible: pollFields.length > 0
+                        }
                     }
                 }
             }
@@ -588,7 +723,8 @@ Window {
                 id: createPollButton
                 objectName: "createPollButton"
                 text: qsTr("Create Poll")
-                enabled: false //TODO: Create the poll
+                enabled: window.ready && window.requestId === 0 && detailBackground.complete
+                onClicked: detailBackground.submit()
                 icon.source: MMPTheme.themeSelect("/icons/buttons/ic_btn_create_light.svg", "/icons/buttons/ic_btn_create_dark.svg")
                 KeyNavigation.tab: durationSpinbox
                 anchors {
@@ -599,10 +735,16 @@ Window {
             }
             Button {
                 id: backButton
+                objectName: "backButton"
+                enabled: window.requestId === 0
                 text: qsTr("Back")
-                onClicked: stackView.pop()
-                Keys.onReturnPressed: stackView.pop()
-                Keys.onEnterPressed: stackView.pop()
+                onClicked: goBack()
+                Keys.onReturnPressed: goBack()
+                Keys.onEnterPressed: goBack()
+                function goBack() {
+                    window.failureText = ""
+                    stackView.pop()
+                }
                 icon.source: MMPTheme.themeSelect("/icons/generic/ic_chevron_left_light.svg", "/icons/generic/ic_chevron_left_dark.svg")
                 KeyNavigation.tab: createPollButton
                 anchors {
@@ -618,7 +760,22 @@ Window {
         id: projectSelectionView
         Rectangle {
             id: projectBackground
+            objectName: "projectPage"
             color: MMPTheme.backgroundColor
+            property var pollType: ({})
+            // What the poll proposes, once the choice is complete, or null.
+            readonly property var proposal: {
+                if (addProjectRadioButton.checked) {
+                    if (!requirementConfirmationCheckbox.checked || projectNameTextField.text.trim() === ""
+                            || projectUrlTextField.text.trim() === "") return null
+                    return { action: "Add", name: projectNameTextField.text, url: projectUrlTextField.text }
+                }
+                if (removeProjectRadioButton.checked && currentProjectsListView.currentIndex >= 0) {
+                    var project = window.form.projects[currentProjectsListView.currentIndex]
+                    return { action: "Remove", name: project.name, url: project.url }
+                }
+                return null
+            }
             property Item defaultFocusItem: addProjectRadioButton
 
             Rectangle {
@@ -667,6 +824,7 @@ Window {
 
                         RadioButton {
                             id: addProjectRadioButton
+                            objectName: "addProjectButton"
                             text: qsTr("Add an unlisted project")
                             KeyNavigation.tab: removeProjectRadioButton
                             Keys.onReturnPressed: checked = true
@@ -675,6 +833,7 @@ Window {
                         }
                         RadioButton {
                             id: removeProjectRadioButton
+                            objectName: "removeProjectButton"
                             text: qsTr("Remove a listed project")
                             KeyNavigation.tab: projectNameTextField
                             Keys.onReturnPressed: checked = true
@@ -721,11 +880,29 @@ Window {
                                 }
                                 TextField {
                                     id: projectNameTextField
+                                    objectName: "projectNameField"
+                                    maximumLength: window.form.maxProjectName
+                                    KeyNavigation.tab: projectUrlTextField
+                                }
+                            }
+                            RowLayout {
+                                spacing: 20
+                                implicitHeight: projectUrlTextField.implicitHeight
+                                Text {
+                                    color: MMPTheme.textColor
+                                    text: qsTranslate("PollWizardProjectPage", "Project URL")
+                                }
+                                TextField {
+                                    id: projectUrlTextField
+                                    objectName: "projectUrlField"
+                                    maximumLength: window.form.maxProjectUrl
+                                    Layout.fillWidth: true
                                     KeyNavigation.tab: requirementConfirmationCheckbox
                                 }
                             }
                             CheckBox {
                                 id: requirementConfirmationCheckbox
+                                objectName: "criteriaCheckBox"
                                 text: qsTr("This project satisfies the Gridcoin listing criteria")
                                 KeyNavigation.tab: backButton
                                 Keys.onEnterPressed: toggle()
@@ -753,41 +930,27 @@ Window {
                                 radius: 4
                                 ListView {
                                     id: currentProjectsListView
+                                    objectName: "projectsList"
                                     x:1
                                     y:1
                                     width: parent.width-2
                                     implicitHeight: count*25
                                     interactive: false
-                                    model: ListModel {
-                                        ListElement {projectName: "Universe@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                        ListElement {projectName: "Einstein@home"}
-                                    }
+                                    currentIndex: -1
+                                    model: window.form.projects
                                     delegate: MouseArea {
                                         width: parent ? parent.width : 0
                                         height: 25
                                         onClicked: currentProjectsListView.currentIndex=index
-                                        property alias projectName: projectNameDataLabel.text
                                         Rectangle {
                                             anchors.fill: parent
                                             color: currentProjectsListView.currentIndex===index ? MMPTheme.themeSelect(MMPTheme.cFrostWhite, "#212c3b") : "transparent"
                                             radius: 4
                                             Text {
                                                 id: projectNameDataLabel
-                                                text: model.projectName
+                                                objectName: "projectName"
+                                                text: modelData.name
+                                                textFormat: Text.PlainText
                                                 color: MMPTheme.textColor
                                                 verticalAlignment: Text.AlignVCenter
                                                 anchors {
@@ -805,33 +968,26 @@ Window {
             }
             Button {
                 id: nextButton
+                objectName: "nextButton"
                 text: qsTr("Next")
                 icon.source: MMPTheme.themeSelect("/icons/generic/ic_chevron_right_light.svg", "/icons/generic/ic_chevron_right_dark.svg")
                 KeyNavigation.tab: addProjectRadioButton
                 onClicked: activate()
                 Keys.onEnterPressed: activate()
                 Keys.onReturnPressed: activate()
-                enabled: {
-                    if (addProjectRadioButton.checked) {
-                        return requirementConfirmationCheckbox.checked && projectNameTextField.text != ""
-                    }
-                    else if (removeProjectRadioButton.checked) {
-                        return true
-                    } else {
-                        return false
-                    }
-                }
+                enabled: window.ready && projectBackground.proposal !== null
 
                 function activate() {
-                    var text = "[Project Listing] "
-                    if (addProjectRadioButton.checked) {
-                        text += "Add " + projectNameTextField.text
-                    }
-                    else {
-                        text += "Remove " + currentProjectsListView.currentItem.projectName
-                    }
-
-                    stackView.push(pollCreationDetailView, {pollTitle: text, pollTypeString: "Project Listing"})
+                    if (!enabled) return
+                    var pollType = projectBackground.pollType
+                    var proposal = projectBackground.proposal
+                    // As the Widgets wizard builds it.
+                    var title = "[" + pollType.name + "] " + proposal.action + " " + proposal.name
+                    var fields = !window.form.extraFields ? [] : [
+                        { name: "project_name", value: proposal.name },
+                        { name: "project_url", value: proposal.url }
+                    ]
+                    stackView.push(pollCreationDetailView, {pollType: pollType, pollTitle: title, pollFields: fields})
                 }
                 anchors {
                     bottom: parent.bottom
@@ -851,6 +1007,67 @@ Window {
                     bottom: parent.bottom
                     right: nextButton.left
                     margins: 10
+                }
+            }
+        }
+    }
+
+    Component {
+        id: pollSummaryView
+        Rectangle {
+            objectName: "summaryPage"
+            color: MMPTheme.backgroundColor
+            property string pollTitle
+            property string pollId
+
+            Rectangle {
+                color: MMPTheme.bodyColor
+                radius: 4
+                anchors {
+                    fill: parent
+                    margins: 10
+                }
+                Column {
+                    spacing: 10
+                    anchors {
+                        top: parent.top
+                        left: parent.left
+                        right: parent.right
+                        margins: 20
+                    }
+                    Text {
+                        text: qsTranslate("PollWizardSummaryPage", "Poll Created")
+                        color: MMPTheme.textColor
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 15
+                    }
+                    Text {
+                        objectName: "createdPollTitle"
+                        width: parent.width
+                        text: pollTitle
+                        textFormat: Text.PlainText
+                        color: MMPTheme.textColor
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        width: parent.width
+                        text: qsTranslate("PollWizardSummaryPage", "The poll will activate with the next block.")
+                        color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        objectName: "createdPollId"
+                        width: parent.width
+                        text: pollId
+                        textFormat: Text.PlainText
+                        color: MMPTheme.translucent(MMPTheme.textColor, 0.7)
+                        wrapMode: Text.Wrap
+                    }
+                    Button {
+                        objectName: "copyPollIdButton"
+                        text: qsTranslate("PollWizardSummaryPage", "Copy ID")
+                        onClicked: Clipboard.setText(pollId)
+                    }
                 }
             }
         }
