@@ -67,17 +67,22 @@ QString SyncToolTip(int connections, int64_t tip_age_s, int count, bool up_to_da
                                                   count);
     const int secs = static_cast<int>(std::clamp<int64_t>(tip_age_s, std::numeric_limits<int>::min(),
                                                           std::numeric_limits<int>::max()));
+    // Whole numbers of their own: in a translate() call, lupdate skips a text whose
+    // count is a division, and does not end on one with a divisor in parentheses.
+    const int mins = secs / 60;
+    const int hours = mins / 60;
+    const int days = hours / 24;
     QString text;
     if (secs <= 0) {
         // Fully up to date: no age text.
     } else if (secs < 60) {
         text = QCoreApplication::translate("BitcoinGUI", "%n second(s) ago", "", secs);
     } else if (secs < 60 * 60) {
-        text = QCoreApplication::translate("BitcoinGUI", "%n minute(s) ago", "", secs / 60);
+        text = QCoreApplication::translate("BitcoinGUI", "%n minute(s) ago", "", mins);
     } else if (secs < 24 * 60 * 60) {
-        text = QCoreApplication::translate("BitcoinGUI", "%n hour(s) ago", "", secs / (60 * 60));
+        text = QCoreApplication::translate("BitcoinGUI", "%n hour(s) ago", "", hours);
     } else {
-        text = QCoreApplication::translate("BitcoinGUI", "%n day(s) ago", "", secs / (60 * 60 * 24));
+        text = QCoreApplication::translate("BitcoinGUI", "%n day(s) ago", "", days);
     }
 
     if (up_to_date) {
