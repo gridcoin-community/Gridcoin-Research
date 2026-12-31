@@ -97,6 +97,11 @@ QDateTime ClientModel::getLastBlockDate() const
     return QDateTime::fromSecsSinceEpoch(1413033777); // Genesis block's time
 }
 
+void ClientModel::stopPolling()
+{
+    pollTimer->stop();
+}
+
 void ClientModel::updateTimer()
 {
     if (!optionsModel || !optionsModel->getSuppressNetworkGraph())

@@ -204,9 +204,10 @@ enum class SendCoinsStatus
     //! ThreadSafeAskFee modal, which used to block inside
     //! LOCK2(cs_main, cs_wallet) (doc/multiprocess_design.md section 4.5).
     FeeConfirmationRequired,
-    //! The wallet is unlocked, but for staking only, so it will not build a
-    //! spend. Distinct from TransactionCreationFailed because the user can act
-    //! on it: unlock fully and retry. Nothing was committed.
+    //! The wallet will not build the spend with the authorisation it has: it is
+    //! unlocked for staking only, or it is locked. Distinct from
+    //! TransactionCreationFailed because the user can act on it: enter the
+    //! passphrase and retry. Nothing was committed.
     //!
     //! APPENDED, not inserted. This enum crosses IPC as its integer value
     //! (src/ipc/capnp/wallet.capnp), so adding a member anywhere but the end
@@ -469,8 +470,9 @@ public:
     //! ever committed.
     //!
     //! Runs under the client's Send capability (beginElevation()), which one
-    //! flow holds across these calls. Without it, a wallet unlocked for staking
-    //! only reports WalletUnlockedForStakingOnly.
+    //! flow holds across these calls. Without it, a wallet that is unlocked for
+    //! staking only, or locked when the transaction is built, reports
+    //! WalletUnlockedForStakingOnly; nothing was committed in either case.
     virtual SendCoinsResult sendCoins(const std::vector<WalletSendRecipient>& recipients,
                                       const std::optional<WalletCoinControl>& coin_control,
                                       int64_t accepted_fee) = 0;
@@ -571,9 +573,10 @@ public:
                                                          std::string& error_out) = 0;
 
     //! Sign message with the private key for address (the "sign message" tool).
-    //! Runs under the client's SignMessage capability (beginElevation()); the
-    //! GUI holds an UnlockContext for it. Without one, a wallet unlocked for
-    //! staking only reports KeyNotAvailable. On OK, signature_out is the base64
+    //! Runs under the client's SignMessage capability (beginElevation()): the
+    //! Widgets GUI holds an UnlockContext for it, the QML GUI asks through its
+    //! wallet-operation gate. Without one, a wallet that is locked or unlocked
+    //! for staking only reports Refused. On OK, signature_out is the base64
     //! signature. The private key never leaves the node.
     virtual MessageSignStatus signMessage(const std::string& address, const std::string& message,
                                           std::string& signature_out) = 0;

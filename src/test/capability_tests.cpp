@@ -33,28 +33,6 @@
 #include <type_traits>
 #include <vector>
 
-// At global scope, because CWallet names ::PassphraseTurnTestPeer as a friend.
-struct PassphraseTurnTestPeer
-{
-    //! How many passphrase attempts have asked the wallet for a turn: the
-    //! tickets it has handed out.
-    static uint64_t AttemptsAsked(const CWallet& wallet)
-    {
-        LOCK(wallet.m_passphrase_turn_mutex);
-        return wallet.m_next_passphrase_ticket;
-    }
-
-    //! The ticket whose attempt is served now.
-    static uint64_t Served(const CWallet& wallet)
-    {
-        LOCK(wallet.m_passphrase_turn_mutex);
-        return wallet.m_served_passphrase_ticket;
-    }
-
-    //! The mutex a capability is stored under, for a case to hold an elevation at that step.
-    static Mutex& CapabilityMutex(CWallet& wallet) { return wallet.m_capability_mutex; }
-};
-
 namespace {
 
 using grc_test::EncryptedWallet;
