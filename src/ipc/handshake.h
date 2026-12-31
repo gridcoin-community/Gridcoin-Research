@@ -90,6 +90,9 @@ namespace ipc {
 //! the "use matching builds" refusal at connect, which is the honest answer:
 //! the node can produce a value this GUI cannot name.
 //!
+//! The value now also covers a wallet that is locked when the spend is built,
+//! which a build reported as a creation failure before.
+//!
 //! The minor restarts at 0, as it did at major 3.
 //!
 //! Minor 1 (under major 4): Wallet gained `elevateWallet @36` (wallet.capnp),
