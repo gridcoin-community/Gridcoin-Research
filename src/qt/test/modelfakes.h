@@ -351,8 +351,9 @@ private:
 //! currentPollTitle() can be held at its start on a FakeLatch. buildPollTable()
 //! answers with the polls set for its flags; each call is recorded at its
 //! start, can then be held on a FakeLatch, and can throw. submitVote() does the
-//! same, and answers with the result set for it. Everything else answers with an
-//! empty default.
+//! same, and answers with the result set for it. The calls a new poll makes
+//! answer with the values set for them. Everything else answers with an empty
+//! default.
 class QmlFakeVotingManager : public interfaces::VotingManager
 {
 public:
@@ -391,6 +392,47 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_vote_calls;
+    }
+
+    //! One submitPoll call.
+    struct PollCall
+    {
+        interfaces::PollSubmission poll;
+        std::thread::id thread{};
+    };
+
+    //! Waited on in estimatePollFee and in submitPoll, after the call is
+    //! counted, when set.
+    std::atomic<FakeLatch*> m_fee_latch{nullptr};
+    std::atomic<FakeLatch*> m_poll_latch{nullptr};
+    std::atomic<int> m_fee_calls{0};
+    std::atomic<CAmount> m_poll_fee{0};
+    std::atomic<bool> m_poll_v3{false};
+
+    //! Sets what getPollTypes answers.
+    void setPollTypes(std::vector<interfaces::PollTypeMeta> types)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_poll_types = std::move(types);
+    }
+    //! Called in getPollTypes and in estimatePollFee when set; a test throws
+    //! from it.
+    void setPollFormHook(std::function<void()> hook)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_poll_form_hook = std::move(hook);
+    }
+    //! Sets what submitPoll answers.
+    void setPollResult(interfaces::VotingSubmitResult result)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_poll_result = std::move(result);
+    }
+    //! A copy of the recorded submitPoll calls.
+    std::vector<PollCall> pollCalls() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_poll_calls;
     }
 
     //! Waited on in buildPollTable, after the call is recorded, when set.
@@ -446,9 +488,21 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_polls[filter_flags];
     }
-    std::vector<interfaces::PollTypeMeta> getPollTypes() override { return {}; }
-    bool pollV3Enabled() override { return false; }
-    CAmount estimatePollFee() override { return 0; }
+    std::vector<interfaces::PollTypeMeta> getPollTypes() override
+    {
+        runPollFormHook();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_poll_types;
+    }
+    bool pollV3Enabled() override { return m_poll_v3; }
+    CAmount estimatePollFee() override
+    {
+        FakeLatch* const latch = m_fee_latch;
+        ++m_fee_calls;
+        if (latch) latch->wait();
+        runPollFormHook();
+        return m_poll_fee;
+    }
     std::string currentPollTitle() override
     {
         if (m_current_poll_title_latch) m_current_poll_title_latch->wait();
@@ -458,7 +512,17 @@ public:
         return m_current_poll_title;
     }
     int64_t latestActivePollTime() override { return 0; }
-    interfaces::VotingSubmitResult submitPoll(const interfaces::PollSubmission& /*poll*/) override { return {}; }
+    interfaces::VotingSubmitResult submitPoll(const interfaces::PollSubmission& poll) override
+    {
+        FakeLatch* const latch = m_poll_latch;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_poll_calls.push_back({poll, std::this_thread::get_id()});
+        }
+        if (latch) latch->wait();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_poll_result;
+    }
     interfaces::VotingSubmitResult submitVote(const std::string& poll_txid,
                                               const std::vector<uint8_t>& choice_offsets) override
     {
@@ -484,8 +548,22 @@ public:
     }
 
 private:
+    void runPollFormHook()
+    {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            hook = m_poll_form_hook;
+        }
+        if (hook) hook();
+    }
+
     mutable std::mutex m_mutex;
     std::string m_current_poll_title;
+    std::vector<interfaces::PollTypeMeta> m_poll_types;
+    std::function<void()> m_poll_form_hook;
+    interfaces::VotingSubmitResult m_poll_result;
+    std::vector<PollCall> m_poll_calls;
     std::map<int, std::vector<interfaces::PollTableItem>> m_polls;
     std::vector<PollTableCall> m_poll_table_calls;
     std::function<void()> m_poll_table_hook;

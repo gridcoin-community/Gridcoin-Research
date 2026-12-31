@@ -10,6 +10,7 @@
 
 #include <amount.h>
 #include <interfaces/voting.h>
+#include <qt/bitcoinunits.h>
 #include <qt/guiipcworker.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
@@ -37,6 +38,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QVariant>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <atomic>
@@ -145,6 +147,13 @@ struct VoteFixture
     VoteFixture& operator=(const VoteFixture&) = delete;
 
     quint64 vote() { return actions.vote(QStringLiteral("01"), QStringLiteral("Title"), {0, 2}); }
+    quint64 create()
+    {
+        return actions.createPoll({{QStringLiteral("type"), 1},
+                                   {QStringLiteral("title"), QStringLiteral("Title")},
+                                   {QStringLiteral("days"), 21},
+                                   {QStringLiteral("url"), QStringLiteral("https://example.com")}});
+    }
     bool prompted(int count)
     {
         return qml_test::PumpUntil([&] { return unlock.count() >= count; }, qml_test::WAIT_BOUND) && unlock.count() == count;
@@ -1125,6 +1134,217 @@ void QmlPollTests::lostDuringSend()
     QCOMPARE(after_close.count(), 0);
     QCOMPARE(f.manager.voteCalls().size(), size_t{1});
     QCOMPARE(f.failures, 0);
+}
+
+void QmlPollTests::feeBeforeSubmit()
+{
+    qt_test::FakeLatch latch;
+    VoteFixture f;
+    qml_test::ScopeExit open([&] { latch.open = true; });
+    f.manager.setPollResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+    f.manager.m_poll_fee = 50 * COIN;
+    f.manager.m_fee_latch = &latch;
+    QSignalSpy asked(&f.actions, &PollSubmitter::feeConfirmationRequested);
+    QSignalSpy gate_used(&f.gate, &WalletOpGate::busyChanged);
+    const auto fee_read = [&](int count) {
+        return qml_test::PumpUntil([&] { return f.manager.m_fee_calls == count; }, qml_test::WAIT_BOUND);
+    };
+    const auto was_asked = [&](int count) {
+        qml_test::PumpUntil([&] { return asked.count() >= count; }, qml_test::WAIT_BOUND);
+        return asked.count() == count;
+    };
+    const auto submits = [&] { return static_cast<int>(f.manager.pollCalls().size()); };
+
+    // The fee, then the question; "No" ends it there.
+    const quint64 refused = f.create();
+    QVERIFY(refused != 0);
+    QCOMPARE(f.actions.requestId(), refused);
+    QVERIFY(fee_read(1));
+    qml_test::PumpFor(30ms);
+    QCOMPARE(asked.count(), 0);
+    QVERIFY(!f.actions.confirmFee(refused, true));
+    latch.open = true;
+    QVERIFY(was_asked(1));
+    QCOMPARE(asked.at(0).at(0).toULongLong(), refused);
+    QCOMPARE(asked.at(0).at(1).toString(), QStringLiteral("Create Poll"));
+    const QString text = asked.at(0).at(2).toString();
+    QVERIFY2(text.contains(BitcoinUnits::formatWithUnit(BitcoinUnits::BTC, 50 * COIN)), qPrintable(text));
+    QVERIFY(f.settle());
+    QCOMPARE(submits(), 0);
+    QVERIFY(f.actions.confirmFee(refused, false));
+    QVERIFY(f.ended(1));
+    QCOMPARE(f.outcome(), PollSubmitter::Aborted);
+    QCOMPARE(submits(), 0);
+    QCOMPARE(gate_used.count(), 0);
+
+    // "Yes" asks for the wallet, and then sends once.
+    const quint64 sent = f.create();
+    QVERIFY(was_asked(2));
+    QCOMPARE(gate_used.count(), 0);
+    QVERIFY(f.actions.confirmFee(sent, true));
+    QVERIFY(!f.actions.confirmFee(sent, true));
+    QVERIFY(f.prompted(1));
+    QVERIFY(f.settle());
+    QCOMPARE(submits(), 0);
+    QVERIFY(f.answer("right"));
+    QVERIFY(f.ended(2));
+    QCOMPARE(f.outcome(), PollSubmitter::Sent);
+    QCOMPARE(f.finished.last().at(3).toString(), QStringLiteral("beef"));
+    QCOMPARE(submits(), 1);
+    QVERIFY(f.manager.pollCalls()[0].thread != std::this_thread::get_id());
+    const int gate_uses = gate_used.count();
+
+    // The window is closed while the fee is read: a second request starts at
+    // once, and only its own fee is asked about.
+    latch.open = false;
+    const quint64 closed = f.create();
+    QVERIFY(fee_read(3));
+    f.actions.windowClosed(closed);
+    QCOMPARE(f.finished.count(), 3);
+    QCOMPARE(f.outcome(), PollSubmitter::Aborted);
+    const quint64 second = f.create();
+    QCOMPARE(f.actions.requestId(), second);
+    latch.open = true;
+    QVERIFY(was_asked(3));
+    QCOMPARE(asked.at(2).at(0).toULongLong(), second);
+
+    // And at the question.
+    f.actions.windowClosed(second);
+    QVERIFY(f.ended(4));
+    QCOMPARE(f.outcome(), PollSubmitter::Aborted);
+    QVERIFY(!f.actions.confirmFee(second, true));
+    QCOMPARE(gate_used.count(), gate_uses);
+    QCOMPARE(submits(), 1);
+
+    // Another prompt takes the latch between the question and "Yes".
+    const quint64 busy = f.create();
+    QVERIFY(was_asked(4));
+    QVERIFY(f.prompt_latch.tryAcquire(WalletPromptLatch::Owner::Security));
+    QVERIFY(f.actions.confirmFee(busy, true));
+    QVERIFY(f.ended(5));
+    QCOMPARE(f.outcome(), PollSubmitter::Busy);
+    QVERIFY(!f.text().isEmpty());
+    QCOMPARE(f.actions.requestId(), quint64{0});
+    f.prompt_latch.release(WalletPromptLatch::Owner::Security);
+    const quint64 again = f.create();
+    QVERIFY(was_asked(5));
+    QVERIFY(f.actions.confirmFee(again, true));
+    QVERIFY(f.prompted(2));
+    QVERIFY(f.answer("right"));
+    QVERIFY(f.ended(6));
+    QCOMPARE(f.outcome(), PollSubmitter::Sent);
+    QCOMPARE(submits(), 2);
+
+    // A fee that cannot be read is not asked about.
+    f.manager.setPollFormHook([] { throw std::runtime_error("x"); });
+    QVERIFY(f.create() != 0);
+    QVERIFY(f.ended(7));
+    QCOMPARE(f.outcome(), PollSubmitter::Failed);
+    QVERIFY(!f.text().isEmpty());
+    QCOMPARE(f.failures, 0);
+    f.manager.setPollFormHook({});
+
+    // Not available at the press: the fee is not read either.
+    const int fees = f.manager.m_fee_calls;
+    f.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    QVERIFY(f.create() != 0);
+    QVERIFY(f.ended(8));
+    QCOMPARE(f.outcome(), PollSubmitter::Failed);
+    QCOMPARE(f.text(), SYNC_TEXT);
+    QCOMPARE(f.manager.m_fee_calls.load(), fees);
+    QCOMPARE(asked.count(), 5);
+    QCOMPARE(submits(), 2);
+}
+
+// The window learns that nothing was read, and only after the call returned.
+void QmlPollTests::formWaitsForTheSync()
+{
+    VoteFixture f;
+    f.manager.setPollTypes({{static_cast<int>(interfaces::PollType::SURVEY), "Survey", "About it.", 7, {}}});
+    QSignalSpy read(&f.actions, &PollSubmitter::pollFormRead);
+    const auto types = [&] {
+        return static_cast<int>(read.last().at(1).toMap().value(QStringLiteral("types")).toList().size());
+    };
+
+    f.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    const quint64 early = f.actions.readPollForm();
+    QVERIFY(early != 0);
+    QCOMPARE(read.count(), 0);
+    QVERIFY(qml_test::PumpUntil([&] { return read.count() == 1; }, qml_test::WAIT_BOUND));
+    QCOMPARE(read.last().at(0).toULongLong(), early);
+    QCOMPARE(types(), 0);
+    QVERIFY(f.settle());
+    QCOMPARE(read.count(), 1);
+    QVERIFY(f.harness.researcher_context.m_whitelist_thread.load() == std::thread::id());
+
+    f.harness.pushSynced();
+    QVERIFY(f.actions.readPollForm() != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return read.count() == 2; }, qml_test::WAIT_BOUND));
+    QCOMPARE(types(), 1);
+}
+
+// The runner answers a lost connection, as in every other read: the window is
+// told neither of a read nor of a failure.
+void QmlPollTests::connectionLostBeforeThePoll()
+{
+    for (const bool fee : {false, true}) {
+        VoteFixture f;
+        f.manager.setPollFormHook([] { throw std::runtime_error(LOST_CONNECTION); });
+        QSignalSpy read(&f.actions, &PollSubmitter::pollFormRead);
+        QSignalSpy asked(&f.actions, &PollSubmitter::feeConfirmationRequested);
+        QVERIFY((fee ? f.create() : f.actions.readPollForm()) != 0);
+        QVERIFY(qml_test::PumpUntil([&] { return f.disconnects.load() == 1; }, qml_test::WAIT_BOUND));
+        QVERIFY(f.settle());
+        QCOMPARE(read.count(), 0);
+        QCOMPARE(asked.count(), 0);
+        QCOMPARE(f.finished.count(), 0);
+        QCOMPARE(f.failures, 0);
+    }
+}
+
+// While the fee question of one poll is open, neither a second poll nor a vote
+// takes its place; and a detach there ends it without a word.
+void QmlPollTests::oneRequestAtTheFee()
+{
+    VoteFixture f;
+    f.manager.setPollResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+    QSignalSpy asked(&f.actions, &PollSubmitter::feeConfirmationRequested);
+    QSignalSpy after_close(&f.actions, &PollSubmitter::resultAfterClose);
+    const quint64 first = f.create();
+    QVERIFY(qml_test::PumpUntil([&] { return asked.count() == 1; }, qml_test::WAIT_BOUND));
+
+    const quint64 second = f.create();
+    QVERIFY(f.ended(1));
+    QCOMPARE(f.finished.last().at(0).toULongLong(), second);
+    QCOMPARE(f.outcome(), PollSubmitter::Busy);
+    const quint64 vote = f.vote();
+    QVERIFY(f.ended(2));
+    QCOMPARE(f.finished.last().at(0).toULongLong(), vote);
+    QCOMPARE(f.outcome(), PollSubmitter::Busy);
+    QCOMPARE(f.actions.requestId(), first);
+    QCOMPARE(asked.count(), 1);
+
+    QVERIFY(f.actions.confirmFee(first, true));
+    QVERIFY(f.prompted(1));
+    QVERIFY(f.answer("right"));
+    QVERIFY(f.ended(3));
+    QCOMPARE(f.finished.last().at(0).toULongLong(), first);
+    QCOMPARE(f.outcome(), PollSubmitter::Sent);
+    QCOMPARE(f.manager.pollCalls().size(), size_t{1});
+    QCOMPARE(f.manager.voteCalls().size(), size_t{0});
+
+    const quint64 cut_off = f.create();
+    QVERIFY(qml_test::PumpUntil([&] { return asked.count() == 2; }, qml_test::WAIT_BOUND));
+    f.actions.detach();
+    QVERIFY(!f.actions.confirmFee(cut_off, true));
+    QCOMPARE(f.create(), quint64{0});
+    QCOMPARE(f.actions.readPollForm(), quint64{0});
+    QVERIFY(f.settle());
+    QCOMPARE(f.finished.count(), 3);
+    QCOMPARE(after_close.count(), 0);
+    QCOMPARE(asked.count(), 2);
+    QCOMPARE(f.unlock.count(), 1);
+    QCOMPARE(f.manager.pollCalls().size(), size_t{1});
 }
 
 // The front end goes away while the passphrase is asked for: the answer sends

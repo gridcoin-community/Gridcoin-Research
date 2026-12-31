@@ -37,6 +37,10 @@ private Q_SLOTS:
     void lockedAgain();
     void syncLostBeforeSubmit();
     void lostDuringSend();
+    void feeBeforeSubmit();
+    void formWaitsForTheSync();
+    void connectionLostBeforeThePoll();
+    void oneRequestAtTheFee();
     void detachedMidway();
     void notices();
 };

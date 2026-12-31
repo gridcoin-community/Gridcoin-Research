@@ -32,6 +32,20 @@ private Q_SLOTS:
     void promptInItsWindow();
     void closedAtPassphrase();
     void closedDuringSend();
+    void typesFromCore();
+    void typesReadAgain();
+    void lostConnectionReachesTheFrontEnd();
+    void limitsAndLocks();
+    void answerRows();
+    void projectPoll();
+    void submissionMatchesWidgets();
+    void typedDaysAreSent();
+    void pollOutcomes();
+    void backFromAFailure();
+    void pollAsksForThePassphrase();
+    void twoCreateWindows();
+    void pollClosedDuringSend();
+    void createWindowKeepsText();
     void newPollNotice();
 };
 

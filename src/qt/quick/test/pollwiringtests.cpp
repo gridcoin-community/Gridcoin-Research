@@ -10,6 +10,8 @@
 #include "qmltestutil.h"
 #include "settingsadaptertests.h"
 
+#include <amount.h>
+#include <interfaces/researcher.h>
 #include <interfaces/voting.h>
 #include <interfaces/wallet.h>
 #include <qt/guiipcworker.h>
@@ -22,6 +24,7 @@
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/walletopgate.h>
 #include <qt/test/modelfakes.h>
+#include <qt/voting/votingmodel.h>
 #include <util/string.h>
 
 #include <QColor>
@@ -51,9 +54,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -107,12 +114,38 @@ QStringList Texts(QQuickItem* item)
     return texts;
 }
 
+//! Poll types as the core lists them, the unknown one included.
+std::vector<interfaces::PollTypeMeta> CoreTypes()
+{
+    return {{0, "Unknown", "Never shown.", 0, {}},
+            {1, "Survey", "About a survey.", 7, {}},
+            {2, "Project Listing", "About a project.", 21, {"project_name", "project_url"}},
+            {3, "Protocol Development", "About development.", 42, {}},
+            {4, "Governance", "About governance.", 21, {}},
+            {5, "Marketing", "About marketing.", 21, {}},
+            {6, "Outreach", "About outreach.", 21, {}},
+            {7, "Community", "About the community.", 21, {}}};
+}
+
+//! The place of a type in the create window's list, which leaves Unknown out.
+int PlaceOf(interfaces::PollType type)
+{
+    return static_cast<int>(type) - 1;
+}
+
 //! The text item at or below `root` that reads `text`.
 QQuickItem* Labelled(QQuickItem* root, const QString& text)
 {
     return Items(root, [&text](QQuickItem* item) {
         return item->inherits("QQuickText") && item->property("text").toString() == text;
     }).value(0);
+}
+
+//! Whether the text item `name` below `root` takes no markup.
+bool IsPlain(QQuickItem* root, const char* name)
+{
+    QQuickItem* item = Item(root, QString::fromLatin1(name));
+    return item && item->property("textFormat").toInt() == Qt::PlainText;
 }
 
 //! Whether the text `text` is on show at or below `root`.
@@ -128,14 +161,6 @@ bool HasKey(QObject* shortcut, QKeySequence::StandardKey key)
 {
     const QVariantList keys = shortcut->property("sequences").toList();
     return !keys.isEmpty() && keys.count(static_cast<int>(key)) == keys.size();
-}
-
-//! Clicks the button at or below `root` that reads "Next".
-bool ClickNext(QQuickItem* root)
-{
-    return Click(Items(root, [](QQuickItem* item) {
-        return item->inherits("QQuickAbstractButton") && item->property("text").toString() == QStringLiteral("Next");
-    }).value(0));
 }
 
 //! The root over the fakes, with the main window at a real size: offscreen it
@@ -265,6 +290,131 @@ struct PollRoot
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             return closed.isNull();
         }, qml_test::WAIT_BOUND);
+    }
+
+    //! Brings the node in sync with one poll, the core's types and two
+    //! projects, and opens the voting page.
+    bool startForCreate()
+    {
+        harness.voting_manager.setPollTypes(CoreTypes());
+        harness.voting_manager.m_poll_fee = 50 * COIN;
+        harness.voting_manager.setPollResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+        harness.researcher_context.m_whitelist = {{"Alpha", "https://a.example/"}, {"Beta", "https://b.example/"}};
+        harness.researcher_context.m_max_project_name = 100;
+        harness.researcher_context.m_max_project_url = 500;
+        return startWithPolls({Poll("01", "One")});
+    }
+    //! The page of the create window on show, if its name is `name`.
+    static QQuickItem* page(QQuickWindow* window, const char* name)
+    {
+        QQuickItem* stack = Items(window->contentItem(), [](QQuickItem* i) {
+            return i->inherits("QQuickStackView");
+        }).value(0);
+        QQuickItem* current = stack ? stack->property("currentItem").value<QQuickItem*>() : nullptr;
+        return current && current->objectName() == QLatin1String(name) ? current : nullptr;
+    }
+    static QQuickItem* waitPage(QQuickWindow* window, const char* name)
+    {
+        qml_test::PumpUntil([&] { return page(window, name) != nullptr; }, qml_test::WAIT_BOUND);
+        return page(window, name);
+    }
+    static bool enabled(QQuickItem* in, const char* name)
+    {
+        QQuickItem* item = Item(in, QString::fromLatin1(name));
+        return item && item->isEnabled();
+    }
+    static bool set(QQuickItem* in, const char* name, const char* property, const QVariant& value)
+    {
+        QQuickItem* item = Item(in, QString::fromLatin1(name));
+        return item && item->setProperty(property, value);
+    }
+    static QVariant get(QQuickItem* in, const char* name, const char* property)
+    {
+        QQuickItem* item = Item(in, QString::fromLatin1(name));
+        return item ? item->property(property) : QVariant();
+    }
+    //! Opens the create window with the page's button; null when it does not
+    //! open or its types do not arrive.
+    QQuickWindow* openCreate()
+    {
+        QQuickWindow* window = openBy(child("createPollButton"));
+        if (!window || !qml_test::PumpUntil([&] { return enabled(page(window, "typePage"), "nextButton"); }, qml_test::WAIT_BOUND)) {
+            return nullptr;
+        }
+        return window;
+    }
+    //! Chooses a type on the first page and goes on to the page `next`.
+    static QQuickItem* choose(QQuickWindow* window, interfaces::PollType type, const char* next = "detailPage")
+    {
+        QQuickItem* types = page(window, "typePage");
+        if (!types || !set(types, "pollTypeList", "currentIndex", PlaceOf(type))) return nullptr;
+        return Click(Item(types, QStringLiteral("nextButton"))) ? waitPage(window, next) : nullptr;
+    }
+    //! Proposes the project `name` on the project page and goes on.
+    static QQuickItem* addProject(QQuickWindow* window, QQuickItem* projects, const char* name, const char* url)
+    {
+        return set(projects, "addProjectButton", "checked", true) &&
+                       set(projects, "projectNameField", "text", QString::fromLatin1(name)) &&
+                       set(projects, "projectUrlField", "text", QString::fromLatin1(url)) &&
+                       set(projects, "criteriaCheckBox", "checked", true) &&
+                       Click(Item(projects, QStringLiteral("nextButton")))
+                   ? waitPage(window, "detailPage")
+                   : nullptr;
+    }
+    //! Writes the own answer `index`, once its row is there.
+    static bool writeChoice(QQuickItem* details, int index, const char* text)
+    {
+        QObject* list = Item(details, QStringLiteral("choicesList"));
+        // After a removal the view answers with its old rows until it has laid
+        // out the new ones.
+        const auto made = [&] {
+            QQuickItem* item = row(list, index);
+            return item && QQmlEngine::contextForObject(item)->contextProperty(QStringLiteral("index")).toInt() == index;
+        };
+        return qml_test::PumpUntil(made, qml_test::WAIT_BOUND) &&
+               set(row(list, index), "choiceField", "text", QString::fromLatin1(text));
+    }
+    //! Writes a title and an address, all that a Yes/No/Abstain poll needs.
+    static bool fill(QQuickItem* details, const char* title)
+    {
+        return details && set(details, "titleField", "text", QString::fromLatin1(title)) &&
+               set(details, "urlField", "text", QStringLiteral("https://t.example"));
+    }
+    //! Clicks the row `index` of a list, without a mouse: the page may still
+    //! be sliding in.
+    static bool clickRow(QObject* list, int index)
+    {
+        QQuickItem* item = row(list, index);
+        void* no_event = nullptr;
+        return item &&
+               QMetaObject::invokeMethod(item, "clicked", QGenericArgument("QQuickMouseEvent*", &no_event)) &&
+               list->property("currentIndex").toInt() == index;
+    }
+    //! The button of `in` that reads "Back".
+    static QQuickItem* back(QQuickItem* in)
+    {
+        return Items(in, [](QQuickItem* item) {
+            return item->inherits("QQuickAbstractButton") &&
+                   item->property("text").toString() == QStringLiteral("Back");
+        }).value(0);
+    }
+    //! The address of the first link on a page.
+    static QString link(QQuickItem* in)
+    {
+        QQuickItem* item = Items(in, [](QQuickItem* i) { return i->property("urlString").isValid(); }).value(0);
+        return item ? item->property("urlString").toString() : QString();
+    }
+    //! Presses Create Poll and answers the fee question with yes.
+    static bool create(QQuickWindow* window)
+    {
+        QObject* prompt = window->findChild<QObject*>(QStringLiteral("feePrompt"));
+        return Click(Item(page(window, "detailPage"), QStringLiteral("createPollButton"))) && prompt &&
+               waitShown(prompt, true) && Click(prompt->findChild<QObject*>(QStringLiteral("promptYes")));
+    }
+    size_t submits() const { return harness.voting_manager.pollCalls().size(); }
+    bool waitForSubmits(size_t count)
+    {
+        return qml_test::PumpUntil([&] { return submits() == count; }, qml_test::WAIT_BOUND) && gateFree() && submits() == count;
     }
 
     static bool shown(QObject* popup) { return popup->property("visible").toBool(); }
@@ -446,11 +596,17 @@ void QmlPollWiringTests::windowsOutliveThePage()
 {
     for (const char* button : {"detailsButton", "voteButton", "createPollButton"}) {
         PollRoot root;
+        root.harness.voting_manager.setPollTypes(CoreTypes());
         QVERIFY(root.startWithPolls({Poll("01", "Kept")}));
         const bool create = QLatin1String(button) == QLatin1String("createPollButton");
         const QPointer<QQuickWindow> window =
             create ? root.openBy(root.child(button)) : root.openFromCard(0, button);
         QVERIFY2(window, button);
+        if (create) {
+            QVERIFY(qml_test::PumpUntil([&] {
+                return PollRoot::enabled(PollRoot::page(window, "typePage"), "nextButton");
+            }, qml_test::WAIT_BOUND));
+        }
 
         QVariantMap poll = root.fe.provider().polls().snapshot(QStringLiteral("01"));
 
@@ -485,13 +641,6 @@ void QmlPollWiringTests::windowsOutliveThePage()
             QVERIFY(window->setProperty("poll", poll));
         }
         QVERIFY2(qml_test::PumpUntil([&] { return Texts(window->contentItem()) != before; }, qml_test::WAIT_BOUND), button);
-
-        // Nothing sends a poll yet.
-        if (create) {
-            QVERIFY(ClickNext(window->contentItem()));
-            QQuickItem* send = Item(window->contentItem(), QStringLiteral("createPollButton"));
-            QVERIFY(send && !send->isEnabled());
-        }
 
         // And its Close key closes it, for good.
         QObject* close_key = nullptr;
@@ -1121,6 +1270,693 @@ void QmlPollWiringTests::closedDuringSend()
         QCOMPARE(opened.count(), count);
         QCOMPARE(root.votes(), static_cast<size_t>(count));
     }
+}
+
+void QmlPollWiringTests::typesFromCore()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    std::vector<interfaces::PollTypeMeta> types = CoreTypes();
+    types[1].name = "Renamed";
+    types.push_back({8, "Extra", "About the extra one.", 33, {}});
+    root.harness.voting_manager.setPollTypes(types);
+
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickWindow* second = root.openCreate();
+    QVERIFY(second);
+    QQuickItem* page = root.page(window, "typePage");
+    QCOMPARE(root.get(page, "pollTypeList", "count").toInt(), static_cast<int>(types.size()) - 1);
+    QCOMPARE(root.link(page), QStringLiteral("https://gridcoin.us/wiki/voting.html"));
+    for (int i = 1; i < static_cast<int>(types.size()); ++i) {
+        QVERIFY(root.set(page, "pollTypeList", "currentIndex", i - 1));
+        QCOMPARE(root.get(page, "pollTypeList", "displayText").toString(), QString::fromStdString(types[i].name));
+        QCOMPARE(Text(page, "pollTypeDescription"), QString::fromStdString(types[i].description));
+        const QString days = Text(page, "pollMinDays");
+        QVERIFY2(days.contains(QString::number(types[i].min_duration_days)), qPrintable(days));
+    }
+    QVERIFY(IsPlain(page, "pollTypeDescription"));
+
+    // In the open list, Return takes the marked type and stays on the page.
+    const int last = root.get(page, "pollTypeList", "currentIndex").toInt();
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QQuickItem* type_list = Item(page, QStringLiteral("pollTypeList"));
+    QObject* popup = type_list->property("popup").value<QObject*>();
+    QVERIFY(popup);
+    type_list->forceActiveFocus();
+    // An active window can get its focus item later (seen with Qt 6.9.3), and a
+    // key that comes before that opens nothing.
+    QVERIFY(qml_test::PumpUntil([&] { return type_list->hasActiveFocus(); }, qml_test::WAIT_BOUND));
+    for (const auto& [arrow, index] : {std::pair{Qt::Key_Up, last - 1}, std::pair{Qt::Key_Down, last}}) {
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(qml_test::PumpUntil([&] { return popup->property("opened").toBool(); }, qml_test::WAIT_BOUND));
+        QTest::keyClick(window, arrow);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(qml_test::PumpUntil([&] { return !popup->property("visible").toBool(); }, qml_test::WAIT_BOUND));
+        QCOMPARE(root.get(page, "pollTypeList", "currentIndex").toInt(), index);
+        QVERIFY(!root.page(window, "detailPage"));
+    }
+    // With the list closed, it goes on.
+    QTest::keyClick(window, Qt::Key_Return);
+    QQuickItem* details = root.waitPage(window, "detailPage");
+    QVERIFY(details);
+    QCOMPARE(Text(details, "chosenPollType"), QStringLiteral("Extra"));
+    QVERIFY(IsPlain(details, "chosenPollType"));
+    QCOMPARE(root.get(details, "durationField", "from").toInt(), 33);
+
+    // Polls stop being available, on the last page and on the first.
+    QVERIFY(root.set(details, "titleField", "text", QStringLiteral("T")));
+    QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+    QVERIFY(root.enabled(details, "createPollButton"));
+    root.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    for (QQuickWindow* open : {window, second}) {
+        QVERIFY(qml_test::PumpUntil([&] {
+            return Text(open->contentItem(), "createMessage") ==
+                   QStringLiteral("Polls and voting are available once the wallet is synced.");
+        }, qml_test::WAIT_BOUND));
+        QVERIFY(Item(open->contentItem(), QStringLiteral("createMessage"))->isVisible());
+    }
+    QVERIFY(!root.enabled(details, "createPollButton"));
+    QVERIFY(!root.enabled(root.page(second, "typePage"), "nextButton"));
+    root.harness.pushSynced();
+    QVERIFY(qml_test::PumpUntil([&] { return root.enabled(details, "createPollButton"); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Text(window->contentItem(), "createMessage"), QString());
+    QVERIFY(root.closeForGood(second));
+    QVERIFY(root.closeForGood(window));
+
+    // No types, and a read that fails at its first call and at a later one.
+    const auto shows_failure = [&] {
+        QQuickWindow* opened = root.openBy(root.child("createPollButton"));
+        return opened && qml_test::PumpUntil([&] {
+            return Text(opened->contentItem(), "createMessage").contains(QStringLiteral("could not be read"));
+        }, qml_test::WAIT_BOUND) && !root.enabled(root.page(opened, "typePage"), "nextButton") && root.closeForGood(opened);
+    };
+    const size_t failures = qml_test::g_failed.size();
+    root.harness.voting_manager.setPollTypes({});
+    QVERIFY(shows_failure());
+    root.harness.voting_manager.setPollTypes(types);
+    root.harness.voting_manager.setPollFormHook([] { throw std::runtime_error("x"); });
+    QVERIFY(shows_failure());
+    root.harness.voting_manager.setPollFormHook([] { throw 1; });
+    QVERIFY(shows_failure());
+    root.harness.voting_manager.setPollFormHook({});
+    root.harness.researcher_context.m_whitelist_hook = [] { throw std::runtime_error("x"); };
+    QVERIFY(shows_failure());
+    QCOMPARE(qml_test::g_failed.size(), failures);
+    QCOMPARE(root.disconnects.load(), 0);
+}
+
+// A window whose read brought no types reads them again once polls are back.
+void QmlPollWiringTests::typesReadAgain()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    root.harness.voting_manager.setPollTypes({});
+    root.latch.open = false;
+    root.harness.voting_manager.setPollFormHook([&root] { root.latch.wait(); });
+    QQuickWindow* window = root.openBy(root.child("createPollButton"));
+    QVERIFY(window);
+    // Nothing has failed while the read is on its way.
+    QCOMPARE(Text(window->contentItem(), "createMessage"), QString());
+    root.latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] {
+        return Text(window->contentItem(), "createMessage").contains(QStringLiteral("could not be read"));
+    }, qml_test::WAIT_BOUND));
+    root.harness.voting_manager.setPollTypes(CoreTypes());
+    root.harness.push([](interfaces::GuiStateSnapshot& next) { next.out_of_sync = true; });
+    root.harness.pushSynced();
+    QVERIFY(qml_test::PumpUntil([&] { return root.enabled(root.page(window, "typePage"), "nextButton"); }, qml_test::WAIT_BOUND));
+    QCOMPARE(Text(window->contentItem(), "createMessage"), QString());
+}
+
+// The front end gives PollActions its test for a lost connection.
+void QmlPollWiringTests::lostConnectionReachesTheFrontEnd()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    root.harness.voting_manager.setPollFormHook(
+        [] { throw std::runtime_error("IPC client method called after disconnect."); });
+    QVERIFY(root.fe.provider().pollActions().readPollForm() != 0);
+    QVERIFY(qml_test::PumpUntil([&] { return root.disconnects.load() == 1; }, qml_test::WAIT_BOUND));
+}
+
+void QmlPollWiringTests::limitsAndLocks()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    size_t sent = 0;
+    for (const interfaces::PollTypeMeta& meta : CoreTypes()) {
+        const auto type = static_cast<interfaces::PollType>(meta.type);
+        if (type == interfaces::PollType::UNKNOWN) continue;
+        const bool survey = type == interfaces::PollType::SURVEY;
+        const bool project = type == interfaces::PollType::PROJECT;
+        QQuickWindow* window = root.openCreate();
+        QVERIFY2(window, meta.name.c_str());
+        QQuickItem* details = root.choose(window, type, project ? "projectPage" : "detailPage");
+        QVERIFY2(details, meta.name.c_str());
+        if (project) details = root.addProject(window, details, "P", "https://p.example");
+        QVERIFY2(details, meta.name.c_str());
+        QCOMPARE(root.get(details, "durationField", "from").toInt(), meta.min_duration_days);
+        QCOMPARE(root.get(details, "durationField", "value").toInt(), meta.min_duration_days);
+        QCOMPARE(root.get(details, "durationField", "to").toInt(), 90);
+        QVERIFY2(root.enabled(details, "weightTypeList") == survey, meta.name.c_str());
+        QCOMPARE(root.get(details, "weightTypeList", "currentIndex").toInt(), survey ? 0 : 1);
+        QVERIFY2(root.enabled(details, "responseTypeList") == !project, meta.name.c_str());
+        QCOMPARE(root.get(details, "responseTypeList", "currentIndex").toInt(), 0);
+        QVERIFY2(Reads(details, QStringLiteral("Some fields are locked for the selected poll type.")) == !survey,
+                 meta.name.c_str());
+        // The type chosen is the type sent.
+        QVERIFY2(root.fill(details, "T"), meta.name.c_str());
+        QVERIFY2(root.create(window), meta.name.c_str());
+        QVERIFY2(root.waitForSubmits(++sent), meta.name.c_str());
+        QCOMPARE(root.harness.voting_manager.pollCalls().back().poll.type, meta.type);
+        QVERIFY(root.closeForGood(window));
+    }
+
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(details);
+    QCOMPARE(root.get(details, "titleField", "maximumLength").toInt(), 80);
+    QCOMPARE(root.get(details, "questionField", "maximumLength").toInt(), 100);
+    QCOMPARE(root.get(details, "urlField", "maximumLength").toInt(), 100);
+
+    // Yes/No/Abstain needs a title and an address, and no answers.
+    const auto can_create = [&] { return root.enabled(details, "createPollButton"); };
+    QVERIFY(!can_create());
+    QVERIFY(root.set(details, "titleField", "text", QStringLiteral("T")));
+    QVERIFY(!can_create());
+    QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+    QVERIFY(can_create());
+    QVERIFY(root.set(details, "titleField", "text", QStringLiteral("  ")));
+    QVERIFY(!can_create());
+    QVERIFY(root.set(details, "titleField", "text", QStringLiteral("T")));
+    QVERIFY(root.set(details, "urlField", "text", QStringLiteral("  ")));
+    QVERIFY(!can_create());
+    QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+
+    // Own answers: 2 to 20, none of them empty.
+    QObject* choices = Item(details, QStringLiteral("choicesList"));
+    const auto count = [&] { return choices->property("count").toInt(); };
+    QVERIFY(!Reads(details, QStringLiteral("Choices:")));
+    QVERIFY(!qobject_cast<QQuickItem*>(choices)->isVisible());
+    QVERIFY(root.set(details, "responseTypeList", "currentIndex", 1));
+    QVERIFY(Reads(details, QStringLiteral("Choices:")));
+    QVERIFY(qobject_cast<QQuickItem*>(choices)->isVisible());
+    QCOMPARE(count(), 2);
+    QVERIFY(!can_create());
+    QVERIFY(root.writeChoice(details, 0, "A"));
+    QVERIFY(root.writeChoice(details, 1, "  "));
+    QVERIFY(!can_create());
+    QVERIFY(root.writeChoice(details, 1, "B"));
+    QVERIFY(can_create());
+    QCOMPARE(root.get(root.row(choices, 0), "choiceField", "maximumLength").toInt(), 100);
+    QVERIFY(Click(Item(details, QStringLiteral("removeChoiceButton"))));
+    QCOMPARE(count(), 1);
+    QVERIFY(!can_create());
+    QQuickItem* add = Item(details, QStringLiteral("addChoiceButton"));
+    for (int i = 0; i < 30 && Click(add); ++i) {
+        QVERIFY(root.writeChoice(details, count() - 1, "C"));
+    }
+    QCOMPARE(count(), 20);
+    QVERIFY(can_create());
+}
+
+// The remove button takes away the row the user clicked, and the others are
+// sent in their order.
+void QmlPollWiringTests::answerRows()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(root.fill(details, "T"));
+    QVERIFY(root.set(details, "responseTypeList", "currentIndex", 2));
+    QVERIFY(Click(Item(details, QStringLiteral("addChoiceButton"))));
+    QVERIFY(root.writeChoice(details, 0, "A"));
+    QVERIFY(root.writeChoice(details, 1, "B"));
+    QVERIFY(root.writeChoice(details, 2, "C"));
+    QObject* choices = Item(details, QStringLiteral("choicesList"));
+
+    // Tab goes from answer to answer, and from the last one to Back.
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    const auto has_focus = [](QQuickItem* item) {
+        return item && qml_test::PumpUntil([&] { return item->hasActiveFocus(); }, qml_test::WAIT_BOUND);
+    };
+    QQuickItem* answer = Item(root.row(choices, 0), QStringLiteral("choiceField"));
+    QVERIFY(answer);
+    answer->forceActiveFocus();
+    QVERIFY(has_focus(answer));
+    for (const int next : {1, 2}) {
+        QTest::keyClick(window, Qt::Key_Tab);
+        QVERIFY(has_focus(Item(root.row(choices, next), QStringLiteral("choiceField"))));
+    }
+    QTest::keyClick(window, Qt::Key_Tab);
+    QVERIFY(has_focus(root.back(details)));
+
+    QVERIFY(root.clickRow(choices, 1));
+    QVERIFY(Click(Item(details, QStringLiteral("removeChoiceButton"))));
+    QCOMPARE(choices->property("count").toInt(), 2);
+    QVERIFY(root.create(window));
+    QVERIFY(root.waitForSubmits(1));
+    const interfaces::PollSubmission poll = root.harness.voting_manager.pollCalls()[0].poll;
+    QVERIFY(poll.choices == (std::vector<std::string>{"A", "C"}));
+    QCOMPARE(poll.response_type, 3);
+}
+
+void QmlPollWiringTests::projectPoll()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    const auto next_on = [&](QQuickItem* page) { return root.enabled(page, "nextButton"); };
+    size_t sent = 0;
+    for (const bool v3 : {true, false}) {
+        root.harness.voting_manager.m_poll_v3 = v3;
+
+        // Add one.
+        QQuickWindow* window = root.openCreate();
+        QVERIFY(window);
+        QVERIFY(root.harness.researcher_context.m_whitelist_thread.load() != std::thread::id());
+        QVERIFY(root.harness.researcher_context.m_whitelist_thread.load() != std::this_thread::get_id());
+        QQuickItem* page = root.choose(window, interfaces::PollType::PROJECT, "projectPage");
+        QVERIFY(page);
+        QCOMPARE(root.get(page, "projectNameField", "maximumLength").toInt(), 100);
+        QCOMPARE(root.get(page, "projectUrlField", "maximumLength").toInt(), 500);
+        QCOMPARE(root.link(page), QStringLiteral("https://gridcoin.us/wiki/whitelist-process"));
+        QVERIFY(!next_on(page));
+        QVERIFY(root.set(page, "addProjectButton", "checked", true));
+        QVERIFY(root.set(page, "projectNameField", "text", QStringLiteral("New")));
+        QVERIFY(root.set(page, "criteriaCheckBox", "checked", true));
+        QVERIFY(!next_on(page));
+        QVERIFY(root.set(page, "projectUrlField", "text", QStringLiteral("https://n.example")));
+        QVERIFY(next_on(page));
+        for (const char* field : {"projectNameField", "projectUrlField"}) {
+            const QVariant text = root.get(page, field, "text");
+            QVERIFY(root.set(page, field, "text", QStringLiteral("  ")));
+            QVERIFY2(!next_on(page), field);
+            QVERIFY(root.set(page, field, "text", text));
+            QVERIFY2(next_on(page), field);
+        }
+        QVERIFY(root.set(page, "criteriaCheckBox", "checked", false));
+        QVERIFY(!next_on(page));
+        QQuickItem* details = root.addProject(window, page, "New", "https://n.example");
+        QVERIFY(details);
+        QCOMPARE(root.get(details, "titleField", "text").toString(), QStringLiteral("[Project Listing] Add New"));
+        QCOMPARE(Text(details, "additionalFields"),
+                 v3 ? QStringLiteral("project_name: New\nproject_url: https://n.example") : QString());
+        QVERIFY(IsPlain(details, "additionalFields"));
+        QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+        QVERIFY(root.create(window));
+        QVERIFY(root.waitForSubmits(++sent));
+        interfaces::PollSubmission poll = root.harness.voting_manager.pollCalls().back().poll;
+        QCOMPARE(poll.type, static_cast<int>(interfaces::PollType::PROJECT));
+        QCOMPARE(poll.title, std::string("[Project Listing] Add New"));
+        QCOMPARE(poll.additional_fields.size(), size_t{v3 ? 2U : 0U});
+        if (v3) {
+            QCOMPARE(poll.additional_fields[0].name, std::string("project_name"));
+            QCOMPARE(poll.additional_fields[0].value, std::string("New"));
+            QCOMPARE(poll.additional_fields[1].name, std::string("project_url"));
+            QCOMPARE(poll.additional_fields[1].value, std::string("https://n.example"));
+            QVERIFY(poll.additional_fields[0].required && poll.additional_fields[1].required);
+        }
+        QVERIFY(root.closeForGood(window));
+
+        // Remove one of the core's list.
+        window = root.openCreate();
+        QVERIFY(window);
+        page = root.choose(window, interfaces::PollType::PROJECT, "projectPage");
+        QVERIFY(page);
+        QVERIFY(root.set(page, "removeProjectButton", "checked", true));
+        QVERIFY(!next_on(page));
+        QObject* listed = Item(page, QStringLiteral("projectsList"));
+        QCOMPARE(listed->property("count").toInt(), 2);
+        QVERIFY(qml_test::PumpUntil([&] { return root.row(listed, 1) != nullptr; }, qml_test::WAIT_BOUND));
+        QCOMPARE(Text(root.row(listed, 0), "projectName"), QStringLiteral("Alpha"));
+        QVERIFY(IsPlain(root.row(listed, 0), "projectName"));
+        QVERIFY(root.clickRow(listed, 1));
+        QVERIFY(next_on(page));
+        QVERIFY(Click(Item(page, QStringLiteral("nextButton"))));
+        details = root.waitPage(window, "detailPage");
+        QVERIFY(details);
+        QCOMPARE(root.get(details, "titleField", "text").toString(), QStringLiteral("[Project Listing] Remove Beta"));
+        QCOMPARE(Text(details, "additionalFields"),
+                 v3 ? QStringLiteral("project_name: Beta\nproject_url: https://b.example/") : QString());
+        QVERIFY(root.closeForGood(window));
+    }
+}
+
+void QmlPollWiringTests::submissionMatchesWidgets()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    const QString title = QStringLiteral("A title");
+    const QString question = QStringLiteral("Which one?");
+    const QString url = QStringLiteral("https://t.example/x");
+    size_t sent = 0;
+    // The places of the two lists; the Widgets wizard adds 2 and 1 to them.
+    for (const int weight : {0, 1}) {
+        for (const int response : {0, 1, 2}) {
+            QQuickWindow* window = root.openCreate();
+            QVERIFY(window);
+            QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+            QVERIFY(details);
+            QVERIFY(root.set(details, "titleField", "text", title));
+            QVERIFY(root.set(details, "questionField", "text", question));
+            QVERIFY(root.set(details, "urlField", "text", url));
+            QVERIFY(root.set(details, "durationField", "value", 30));
+            QVERIFY(root.set(details, "weightTypeList", "currentIndex", weight));
+            // Answers written before Yes/No/Abstain is chosen are not sent.
+            QVERIFY(root.set(details, "responseTypeList", "currentIndex", 1));
+            QVERIFY(root.writeChoice(details, 0, " First "));
+            QVERIFY(root.writeChoice(details, 1, "Second"));
+            QVERIFY(root.set(details, "responseTypeList", "currentIndex", response));
+            QVERIFY(root.create(window));
+            QVERIFY(root.waitForSubmits(sent + 1));
+            QVERIFY(root.closeForGood(window));
+
+            const QStringList choices = response == 0 ? QStringList() : QStringList{"First", "Second"};
+            QVERIFY(root.harness.voting.sendPoll(interfaces::PollType::SURVEY, title, 30, question, url, weight + 2,
+                                                 response + 1, choices).ok());
+            const auto calls = root.harness.voting_manager.pollCalls();
+            sent += 2;
+            QCOMPARE(calls.size(), sent);
+            const interfaces::PollSubmission& ours = calls[sent - 2].poll;
+            const interfaces::PollSubmission& widgets = calls[sent - 1].poll;
+            QCOMPARE(ours.type, widgets.type);
+            QCOMPARE(ours.title, widgets.title);
+            QCOMPARE(ours.duration_days, widgets.duration_days);
+            QCOMPARE(ours.question, widgets.question);
+            QCOMPARE(ours.url, widgets.url);
+            QCOMPARE(ours.weight_type, widgets.weight_type);
+            QCOMPARE(ours.response_type, widgets.response_type);
+            QVERIFY(ours.choices == widgets.choices);
+            QVERIFY(ours.additional_fields.empty() && widgets.additional_fields.empty());
+        }
+    }
+}
+
+// A number of days that is still being typed when Create Poll is pressed.
+void QmlPollWiringTests::typedDaysAreSent()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(root.fill(details, "T"));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QQuickItem* input = Items(Item(details, QStringLiteral("durationField")), [](QQuickItem* item) {
+        return item->inherits("QQuickTextInput");
+    }).value(0);
+    QVERIFY(input);
+    input->forceActiveFocus();
+    QVERIFY(qml_test::PumpUntil([&] { return input->hasActiveFocus(); }, qml_test::WAIT_BOUND));
+    QVERIFY(QMetaObject::invokeMethod(input, "selectAll"));
+    QTest::keyClick(window, Qt::Key_4);
+    QTest::keyClick(window, Qt::Key_5);
+    QCOMPARE(input->property("text").toString(), QStringLiteral("45"));
+    QVERIFY(root.create(window));
+    QVERIFY(root.waitForSubmits(1));
+    QCOMPARE(root.harness.voting_manager.pollCalls()[0].poll.duration_days, 45);
+}
+
+void QmlPollWiringTests::pollOutcomes()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* content = window->contentItem();
+    // The window deletes the page when a poll was created.
+    const QPointer<QQuickItem> details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(details);
+    QVERIFY(root.set(details, "titleField", "text", QStringLiteral("My poll")));
+    QVERIFY(root.set(details, "questionField", "text", QStringLiteral("Q")));
+    QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+    QVERIFY(root.set(details, "durationField", "value", 30));
+    QVERIFY(root.set(details, "weightTypeList", "currentIndex", 1));
+    QVERIFY(root.set(details, "responseTypeList", "currentIndex", 2));
+    QVERIFY(root.writeChoice(details, 0, "A"));
+    QVERIFY(root.writeChoice(details, 1, "B"));
+
+    // "No" at the fee question: nothing is sent and nothing is said.
+    QObject* prompt = window->findChild<QObject*>(QStringLiteral("feePrompt"));
+    QVERIFY(prompt);
+    QVERIFY(Click(Item(details, QStringLiteral("createPollButton"))));
+    QVERIFY(!root.enabled(details, "createPollButton"));
+    QVERIFY(!root.enabled(details, "titleField"));
+    QVERIFY(root.waitShown(prompt, true));
+    QVERIFY(prompt->property("text").toString().contains(QStringLiteral("50")));
+    QCOMPARE(prompt->property("title").toString(), QStringLiteral("Create Poll"));
+    QCOMPARE(prompt->findChild<QObject*>(QStringLiteral("promptNo"))->property("text").toString(),
+             QStringLiteral("No"));
+    QVERIFY(Click(prompt->findChild<QObject*>(QStringLiteral("promptNo"))));
+    QVERIFY(root.waitShown(prompt, false));
+    QVERIFY(root.gateFree());
+    QVERIFY(root.enabled(details, "createPollButton"));
+    QCOMPARE(root.submits(), size_t{0});
+    QCOMPARE(Text(content, "createMessage"), QString());
+
+    // A failure keeps every value.
+    root.harness.voting_manager.setPollResult({interfaces::VotingSubmitStatus::FAILED, "", "No luck."});
+    QVERIFY(root.create(window));
+    QVERIFY(qml_test::PumpUntil([&] { return Text(content, "createMessage") == QStringLiteral("No luck."); }, qml_test::WAIT_BOUND));
+    QVERIFY(IsPlain(content, "createMessage"));
+    QCOMPARE(root.page(window, "detailPage"), details.data());
+    QCOMPARE(root.get(details, "titleField", "text").toString(), QStringLiteral("My poll"));
+    QCOMPARE(root.get(details, "questionField", "text").toString(), QStringLiteral("Q"));
+    QCOMPARE(root.get(details, "urlField", "text").toString(), QStringLiteral("https://t.example"));
+    QCOMPARE(root.get(details, "durationField", "value").toInt(), 30);
+    QCOMPARE(root.get(details, "weightTypeList", "currentIndex").toInt(), 1);
+    QCOMPARE(root.get(details, "responseTypeList", "currentIndex").toInt(), 2);
+    QObject* choices = Item(details, QStringLiteral("choicesList"));
+    QCOMPARE(root.get(root.row(choices, 0), "choiceField", "text").toString(), QStringLiteral("A"));
+    QCOMPARE(root.get(root.row(choices, 1), "choiceField", "text").toString(), QStringLiteral("B"));
+
+    // The next press sends the same poll.
+    root.harness.voting_manager.setPollResult({interfaces::VotingSubmitStatus::OK, "beef", ""});
+    QVERIFY(root.create(window));
+    QQuickItem* summary = root.waitPage(window, "summaryPage");
+    QVERIFY(summary);
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.submits(), size_t{2});
+    QCOMPARE(root.harness.voting_manager.pollCalls()[1].poll.title, std::string("My poll"));
+    QCOMPARE(Text(content, "createMessage"), QString());
+    QCOMPARE(Text(summary, "createdPollTitle"), QStringLiteral("My poll"));
+    QVERIFY(IsPlain(summary, "createdPollTitle"));
+    QCOMPARE(Text(summary, "createdPollId"), QStringLiteral("beef"));
+    QVERIFY(Click(Item(summary, QStringLiteral("copyPollIdButton"))));
+    QCOMPARE(root.fe.provider().clipboard().lastText(), QStringLiteral("beef"));
+}
+
+// Back is off while the poll is sent. After a failure it leads to the page
+// before, and the failure's text goes.
+void QmlPollWiringTests::backFromAFailure()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* content = window->contentItem();
+    const QPointer<QQuickItem> details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(root.fill(details, "T"));
+    root.harness.voting_manager.setPollResult({interfaces::VotingSubmitStatus::FAILED, "", "No luck."});
+    root.latch.open = false;
+    root.harness.voting_manager.m_poll_latch = &root.latch;
+    QVERIFY(root.create(window));
+    QVERIFY(qml_test::PumpUntil([&] { return root.submits() == 1; }, qml_test::WAIT_BOUND));
+    QVERIFY(details);
+    QVERIFY(!root.back(details)->isEnabled());
+    root.latch.open = true;
+    QVERIFY(qml_test::PumpUntil([&] { return Text(content, "createMessage") == QStringLiteral("No luck."); }, qml_test::WAIT_BOUND));
+
+    QVERIFY(Click(root.back(details)));
+    QVERIFY(root.waitPage(window, "typePage"));
+    QCOMPARE(Text(content, "createMessage"), QString());
+    QQuickItem* project = root.choose(window, interfaces::PollType::PROJECT, "projectPage");
+    QVERIFY(project);
+    QVERIFY(Click(root.back(project)));
+    QVERIFY(root.waitPage(window, "typePage"));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.submits(), size_t{1});
+}
+
+void QmlPollWiringTests::pollAsksForThePassphrase()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    root.lock();
+    // Looked up while no poll window, which has one of the same name, is open.
+    QObject* main_dialog = root.child("unlockDialog");
+    QVERIFY(main_dialog);
+    QQuickWindow* window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+    QVERIFY(root.fill(details, "T"));
+    QObject* dialog = window->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    QVERIFY(dialog);
+    QQuickWindow* other = root.openCreate();
+    QVERIFY(other);
+    QObject* other_dialog = other->findChild<QObject*>(QStringLiteral("unlockDialog"));
+    QVERIFY(other_dialog);
+
+    // Cancelled: nothing is sent, and the poll can be sent again.
+    QVERIFY(root.create(window));
+    QVERIFY(root.waitShown(dialog, true));
+    QVERIFY(!root.shown(main_dialog));
+    QVERIFY(!root.shown(other_dialog));
+    QVERIFY(Click(dialog->findChild<QObject*>(QStringLiteral("unlockCancel"))));
+    QVERIFY(root.waitShown(dialog, false));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.submits(), size_t{0});
+    QCOMPARE(Text(window->contentItem(), "createMessage"), QString());
+
+    // A window that is closed at its prompt sends nothing either.
+    QVERIFY(root.fill(root.choose(other, interfaces::PollType::SURVEY), "O"));
+    QVERIFY(root.create(other));
+    QVERIFY(root.waitShown(other_dialog, true));
+    QVERIFY(root.closeForGood(other));
+    QVERIFY(root.gateFree());
+    QCOMPARE(root.submits(), size_t{0});
+
+    QVERIFY(root.create(window));
+    QVERIFY(root.waitShown(dialog, true));
+    QVERIFY(root.settle());
+    QCOMPARE(root.submits(), size_t{0});
+    QVERIFY(root.enterPassphrase(dialog));
+    QVERIFY(root.waitForSubmits(1));
+    QVERIFY(root.waitPage(window, "summaryPage"));
+}
+
+// Two create windows: neither gets the other's types, question or result.
+void QmlPollWiringTests::twoCreateWindows()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QQuickWindow* first = root.openCreate();
+    QVERIFY(first);
+    QQuickItem* types = root.page(first, "typePage");
+    QVERIFY(root.set(types, "pollTypeList", "currentIndex", 3));
+    std::vector<interfaces::PollTypeMeta> renamed = CoreTypes();
+    renamed[4].name = "Renamed";
+    root.harness.voting_manager.setPollTypes(renamed);
+    QQuickWindow* second = root.openCreate();
+    QVERIFY(second);
+    QCOMPARE(root.get(types, "pollTypeList", "currentIndex").toInt(), 3);
+    QCOMPARE(root.get(types, "pollTypeList", "displayText").toString(), QStringLiteral("Governance"));
+
+    const QPointer<QQuickItem> one = root.choose(first, interfaces::PollType::SURVEY);
+    const QPointer<QQuickItem> two = root.choose(second, interfaces::PollType::SURVEY);
+    QVERIFY(root.fill(one, "First"));
+    QVERIFY(root.fill(two, "Second"));
+    QObject* asked = first->findChild<QObject*>(QStringLiteral("feePrompt"));
+    QObject* not_asked = second->findChild<QObject*>(QStringLiteral("feePrompt"));
+    QVERIFY(asked);
+    QVERIFY(not_asked);
+    QVERIFY(Click(Item(one, QStringLiteral("createPollButton"))));
+    QVERIFY(root.waitShown(asked, true));
+    QVERIFY(!root.shown(not_asked));
+
+    // The second is told to wait, and the first is not disturbed.
+    QVERIFY(Click(Item(two, QStringLiteral("createPollButton"))));
+    const auto message = [](QQuickWindow* window) { return Text(window->contentItem(), "createMessage"); };
+    QVERIFY(qml_test::PumpUntil([&] { return !message(second).isEmpty(); }, qml_test::WAIT_BOUND));
+    const QString busy = message(second);
+    QCOMPARE(message(first), QString());
+    QVERIFY(!root.enabled(one, "createPollButton"));
+    QVERIFY(root.shown(asked));
+
+    QVERIFY(Click(asked->findChild<QObject*>(QStringLiteral("promptYes"))));
+    QVERIFY(root.waitForSubmits(1));
+    QCOMPARE(root.harness.voting_manager.pollCalls()[0].poll.title, std::string("First"));
+    QVERIFY(root.waitPage(first, "summaryPage"));
+    QCOMPARE(root.page(second, "detailPage"), two.data());
+    QCOMPARE(message(second), busy);
+}
+
+void QmlPollWiringTests::pollClosedDuringSend()
+{
+    using Status = interfaces::VotingSubmitStatus;
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    QObject* prompt = root.child("resultPrompt");
+    QVERIFY(prompt);
+    QSignalSpy opened(prompt, SignalOf(prompt, "aboutToShow()"));
+    root.harness.voting_manager.m_poll_latch = &root.latch;
+
+    struct Case
+    {
+        interfaces::VotingSubmitResult result;
+        QString title;
+        QString text;
+    };
+    const std::vector<Case> cases{
+        {{Status::OK, "beef", ""}, QStringLiteral("Poll Created"), QStringLiteral("beef")},
+        {{Status::FAILED, "", "No luck."}, QStringLiteral("Your poll was not created"), QStringLiteral("No luck.")}};
+    int count = 0;
+    for (const Case& want : cases) {
+        root.latch.open = false;
+        root.harness.voting_manager.setPollResult(want.result);
+        QQuickWindow* window = root.openCreate();
+        QVERIFY(window);
+        QQuickItem* details = root.choose(window, interfaces::PollType::SURVEY);
+        QVERIFY(details);
+        QVERIFY(root.set(details, "titleField", "text", QStringLiteral("My poll")));
+        QVERIFY(root.set(details, "urlField", "text", QStringLiteral("https://t.example")));
+        QVERIFY(root.create(window));
+        ++count;
+        QVERIFY(qml_test::PumpUntil([&] { return root.submits() == static_cast<size_t>(count); }, qml_test::WAIT_BOUND));
+        QVERIFY(root.closeForGood(window));
+        QCOMPARE(opened.count(), count - 1);
+        root.latch.open = true;
+
+        QVERIFY(root.waitShown(prompt, true));
+        QCOMPARE(prompt->property("title").toString(), want.title);
+        const QString text = prompt->property("text").toString();
+        QVERIFY2(text.contains(QStringLiteral("My poll")), qPrintable(text));
+        QVERIFY2(text.contains(want.text), qPrintable(text));
+        QVERIFY(QMetaObject::invokeMethod(prompt, "close"));
+        QVERIFY(root.waitShown(prompt, false));
+        QVERIFY(root.gateFree());
+        QCOMPARE(opened.count(), count);
+        QCOMPARE(root.submits(), static_cast<size_t>(count));
+    }
+}
+
+void QmlPollWiringTests::createWindowKeepsText()
+{
+    PollRoot root;
+    QVERIFY(root.startForCreate());
+    const QPointer<QQuickWindow> window = root.openCreate();
+    QVERIFY(window);
+    QQuickItem* page = root.choose(window, interfaces::PollType::PROJECT, "projectPage");
+    QVERIFY(page);
+    QVERIFY(root.set(page, "addProjectButton", "checked", true));
+    QVERIFY(root.set(page, "projectNameField", "text", QStringLiteral("Half")));
+
+    QVERIFY(QMetaObject::invokeMethod(root.main, "showView",
+                                      Q_ARG(QVariant, QVariant(QStringLiteral("OverviewView.qml")))));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    qmlEngine(root.main)->collectGarbage();
+    // What the collector takes is destroyed by a deferred delete, which PumpFor
+    // does not run.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    qml_test::PumpFor(20ms);
+    QVERIFY(!root.child("pollView"));
+    QVERIFY(window);
+
+    QCOMPARE(root.page(window, "projectPage"), page);
+    QCOMPARE(root.get(page, "projectNameField", "text").toString(), QStringLiteral("Half"));
+    QVERIFY(root.set(page, "projectUrlField", "text", QStringLiteral("https://h.example")));
+    QVERIFY(root.set(page, "criteriaCheckBox", "checked", true));
+    QVERIFY(Click(Item(page, QStringLiteral("nextButton"))));
+    QQuickItem* details = root.waitPage(window, "detailPage");
+    QVERIFY(details);
+    QCOMPARE(root.get(details, "titleField", "text").toString(), QStringLiteral("[Project Listing] Add Half"));
 }
 
 void QmlPollWiringTests::newPollNotice()
