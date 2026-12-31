@@ -474,6 +474,7 @@ previous seed. A value that `apply()` stored is its property's seed at once.
 | `minimizeToTray`, `minimizeOnClose`, `confirmOnClose` | properties, bool | The window options pushed to `Shell`. Lane: none. |
 | `disableTrxNotifications`, `disablePollNotifications`, `displayAddresses`, `coinControlFeatures` | properties, bool | Lane: none. |
 | `pollExpireNotification` | property, string | How many hours before its end a poll is named in a notice, 0.25 to 168. Checked on Apply only while `disablePollNotifications` is staged false, and otherwise put back to the seed. Lane: none. |
+| `limitTransactions`, `limitTransactionsDate` | properties, bool, string | Whether the transaction lists start at a day, and that day as "yyyy-MM-dd"; 2000-01-01, as in `OptionsDialog`, while none was ever stored. The day is checked on Apply only while `limitTransactions` is staged true, and otherwise put back to the seed. A change makes the wallet model scan the wallet again, once for each Apply (section 4). Lane: none; the scan: serial. |
 | `displayUnit` | property, int | A `displayUnits` value. Staging it formats `reserveBalance` again. Lane: none. |
 | `language` | property, string | A `languages` value; "" is the system default. Lane: none. |
 | `theme` | property, string | "dark" or "light", the stored stylesheet. Lane: none. |
@@ -615,8 +616,9 @@ These are not made asynchronous by the module. Inherited from the models:
   core pushes (`GuiStateCache`), not from the node.
 - `WalletModel::drainEventQueue` drains wallet events on the GUI thread and calls into the
   wallet interface.
-- `WalletModel::updateStatus` (`getLockState`), its constructor and
-  `reloadTransactionView` (`txSource().prime(...)`).
+- `WalletModel::updateStatus` (`getLockState`) and its constructor
+  (`txSource().prime(...)`). A changed date limit scans again on the serial lane: the front
+  end gives the model that lane at `attachModels` (`setReloadRunner`).
 - `AddressTableModel`'s constructor (`getAddresses`), and `WalletModel::updateAddressBook`,
   which reads the label again (`getAddressLabel`) at each address-book notification.
 - `ResearcherModel` takes the researcher snapshot from the pushed state; its `reload` runs
@@ -785,6 +787,7 @@ Serial closures. A serial closure captures `interfaces::` references taken at po
 
 The calls on the serial lane that stand in for a model method, or are one:
 
+- `WalletTxSource::prime`, posted by `WalletModel::reloadTransactionView` through the function `QmlFrontEnd` gives it. The closure holds the source and the two option values read on the GUI thread. It runs here, although it can wait for a core lock and takes as long as a scan of the wallet, so that scans run one at a time and never beside a change of a view's filter, sort or limit. The lane's other calls wait behind it, the end of a Save's authorisation among them. Until it is delivered the model does not read the number of transactions, which takes the wallet's lock.
 - `VotingManager::currentPollTitle()`, called by `VotingSummary` in place of `VotingModel::getCurrentPollTitle`, which also reads the model's availability; the closure cuts the title to 80 characters and maps '_' to ' ', as that method does, and stores nothing. The availability is read on the GUI thread before the read is posted and again at its delivery.
 - `VotingManager::submitVote`, called by `PollActions` in place of `VotingModel::sendVote`, once the gate has granted the wallet.
 - `WalletModel::sendCoins`: the one model method called on the serial lane, by `SendCoins`' send attempt, and so the one exception to the rule above: that closure captures the model by reference. It checks the recipients it is given (each address with the model's own `validateAddress`, which is `DecodeDestination` and `IsValidDestination`; that each amount is above 0; that no address comes twice), calls `Wallet::sendCoins()`, and maps the result to a `SendCoinsReturn`; stores nothing. The serial lane is drained before `detachWallet`, so the model outlives the call.
