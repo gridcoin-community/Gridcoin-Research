@@ -1,12 +1,14 @@
 #ifndef BITCOIN_QT_TRANSACTIONTABLEMODEL_H
 #define BITCOIN_QT_TRANSACTIONTABLEMODEL_H
 
+#include "interfaces/wallet_tx_record.h"
+
 #include <QObject>
 #include <QModelIndex>
+#include <QString>
 #include <QStringList>
 #include <QVariant>
 
-class TransactionRecord;
 class WalletModel;
 
 //! Shared transaction-row formatter for the wallet's windowed transaction views.
@@ -60,8 +62,30 @@ public:
         /** Formatted amount, without brackets when unconfirmed */
         FormattedAmountRole,
         /** Transaction status (TransactionRecord::Status) */
-        StatusRole
+        StatusRole,
+        /** Mined type of a generated record (GRC::MinedType, as int) */
+        GeneratedTypeRole,
+        /** The ToAddress column's display text, with the label taken from the
+            record's snapshot instead of the address book */
+        RecordAddressTextRole,
+        /** The status as it is shown at the current chain height
+            (TransactionStatus::Status, as int) */
+        LiveStatusRole,
+        /** Progress of a confirming or immature transaction, 1 to 5; 0 for
+            every other status */
+        StatusStepRole,
+        /** The status text without markup */
+        StatusTextRole,
+        /** The tooltip without markup, with the label taken from the record's
+            snapshot instead of the address book */
+        RecordToolTipRole,
+        /** The Status column's accessible text, with the label taken from the
+            record's snapshot instead of the address book */
+        RecordSummaryRole
     };
+
+    //! Translated display name for a transaction type.
+    static QString typeName(TransactionRecord::Type type);
 
     //! Render \p role for \p rec at \p column (a ColumnIndex). The windowed
     //! consumers call it for their own served records; it reads \p rec only and
@@ -78,14 +102,22 @@ private:
     WalletModel *walletModel;
     QStringList columns;
 
-    QString lookupAddress(const std::string &address, bool tooltip) const;
+    QString lookupAddress(const std::string &address, bool tooltip, const std::string *record_label = nullptr) const;
     QVariant addressColor(const TransactionRecord *wtx) const;
     QString formatTxStatus(const TransactionRecord *wtx) const;
     QString formatTxDate(const TransactionRecord *wtx) const;
     QString formatTxType(const TransactionRecord *wtx) const;
-    QString formatTxToAddress(const TransactionRecord *wtx, bool tooltip) const;
+    QString formatTxToAddress(const TransactionRecord *wtx, bool tooltip, bool record_label = false) const;
     QString formatTxAmount(const TransactionRecord *wtx, bool showUnconfirmed=true) const;
-    QString formatTooltip(const TransactionRecord *rec) const;
+    //! With \p record_label, the address takes its label from the record's
+    //! snapshot and the status has no markup.
+    QString formatTooltip(const TransactionRecord *rec, bool record_label = false) const;
+    //! The whole row in one sentence, for screen readers.
+    QString formatRowSummary(const TransactionRecord *rec, bool record_label = false) const;
+    //! formatTxStatus() without markup and without a line break at the end.
+    QString formatPlainStatus(const TransactionRecord *rec) const;
+    //! The value of StatusStepRole.
+    int statusStep(const TransactionRecord *rec) const;
     QString formatTxTypeExplanation(const TransactionRecord *rec) const;
     QVariant txStatusDecoration(const TransactionRecord *wtx) const;
     QVariant txAddressDecoration(const TransactionRecord *wtx) const;
