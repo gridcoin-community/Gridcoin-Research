@@ -92,6 +92,30 @@ std::future<void> GuiIpcWorker::Post(std::function<void()> job)
     return done;
 }
 
+void GuiIpcWorker::Drain()
+{
+    bool busy = false;
+
+    {
+        LOCK(m_mutex);
+        if (!m_thread.joinable()) return;
+        busy = m_busy || !m_jobs.empty();
+    }
+
+    const std::future<void> done = Post([] {});
+    if (!done.valid()) return;
+
+    if (busy) LogPrintf("INFO: %s: waiting for the %s worker's jobs to end", __func__, RoleName(m_role));
+
+    done.wait();
+}
+
+bool GuiIpcWorker::Started()
+{
+    LOCK(m_mutex);
+    return m_thread.joinable();
+}
+
 void GuiIpcWorker::Run()
 {
     util::ThreadRename(ThreadName(m_role));
@@ -108,6 +132,7 @@ void GuiIpcWorker::Run()
 
             job.emplace(std::move(m_jobs.front()));
             m_jobs.pop_front();
+            m_busy = true;
         }
 
         // Nothing may escape the thread.
@@ -122,6 +147,20 @@ void GuiIpcWorker::Run()
         // Destroyed outside the mutex, and before its future is made ready, so that what it
         // captured is gone by then.
         job->run = nullptr;
+        WITH_LOCK(m_mutex, m_busy = false);
         job->done.set_value();
+    }
+}
+
+ModalWorkerDrainGuard::~ModalWorkerDrainGuard()
+{
+    if (!m_worker) return;
+
+    try {
+        m_worker->Drain();
+    } catch (const std::exception& e) {
+        LogPrintf("ERROR: %s: could not wait for the worker's jobs: %s", __func__, AsciiWhat(e));
+    } catch (...) {
+        LogPrintf("ERROR: %s: could not wait for the worker's jobs", __func__);
     }
 }
