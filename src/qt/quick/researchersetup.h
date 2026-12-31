@@ -11,6 +11,7 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -109,8 +110,9 @@ public:
     //! The model, the interface and the runner must outlive the matching
     //! detach().
     void attach(ResearcherModel& researcher, interfaces::ResearcherContext& context, QmlCallRunner& runner);
-    //! Forgets the model and an open wizard, without a signal; a result that
-    //! arrives later is dropped.
+    //! Makes a save that the runner, drained before this, never started. Forgets
+    //! the model and an open wizard, without a signal; a result that arrives
+    //! later is dropped.
     void detach();
 
     //! Opens the wizard from its start: openRequested(), or notInSync() while
@@ -155,6 +157,8 @@ signals:
     void resultAfterClose(const QString& title, const QString& text);
 
 private:
+    struct Save;
+
     bool attached() const { return m_researcher != nullptr; }
     //! Enters `page`, keeping the present one for back(), but for a page that
     //! ends the setup, which has no way back.
@@ -180,6 +184,8 @@ private:
     QString m_error;
     bool m_saved{false};
     bool m_busy{false};
+    //! The last save that was posted, for detach().
+    std::shared_ptr<Save> m_save;
 };
 
 static_assert(!std::is_default_constructible_v<ResearcherSetup>,

@@ -33,6 +33,7 @@ private Q_SLOTS:
     void reopeningForgetsTheChoice();
     void detachEndsTheSetup();
     void detachedWhileSaving();
+    void queuedSaveIsMadeAtQuit();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_RESEARCHERSETUPTESTS_H

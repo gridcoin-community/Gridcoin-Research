@@ -9,10 +9,13 @@
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/researcher/researchermodel.h>
+#include <util.h> /* for LogPrintf */
 
 #include <QCoreApplication>
 #include <QJSEngine>
 
+#include <atomic>
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -55,6 +58,18 @@ bool FinalPage(ResearcherSetup::Page page)
 }
 
 } // namespace
+
+//! A mode the user chose, on its way to the core.
+struct ResearcherSetup::Save {
+    interfaces::ResearcherMode mode;
+    std::string email;
+    //! Set by the one that makes the call: the lane, or detach() for a save the
+    //! lane never started.
+    std::atomic<bool> claimed{false};
+    bool saved{false};
+
+    Save(interfaces::ResearcherMode mode_in, std::string email_in) : mode(mode_in), email(std::move(email_in)) {}
+};
 
 ResearcherSetup::StartState ResearcherSetup::StateOf(const ResearcherModel& researcher)
 {
@@ -138,6 +153,22 @@ void ResearcherSetup::attach(ResearcherModel& researcher, interfaces::Researcher
 
 void ResearcherSetup::detach()
 {
+    // The runner is drained, so no serial call runs. A save it never started is
+    // made here, or the user's choice would be lost at quit without a word. Only
+    // the last one counts: it replaces the ones before it. One that started is
+    // not made again, also when it threw.
+    if (m_context && m_save && !m_save->claimed.exchange(true)) {
+        try {
+            if (!m_context->switchMode(m_save->mode, m_save->email)) {
+                LogPrintf("WARN: ResearcherSetup: a mode that was queued at quit was not saved");
+            }
+        } catch (const std::exception& e) {
+            LogPrintf("WARN: ResearcherSetup: saving a mode queued at quit was not completed: %s", e.what());
+        } catch (...) {
+            LogPrintf("WARN: ResearcherSetup: saving a mode queued at quit was not completed");
+        }
+    }
+    m_save.reset();
     ++m_epoch;
     m_open = false;
     m_researcher = nullptr;
@@ -278,14 +309,15 @@ void ResearcherSetup::post()
     m_error.clear();
     m_busy = true;
 
-    // The closure keeps the interface and the result, not this adapter.
+    // The closure keeps the interface and the save, not this adapter.
     interfaces::ResearcherContext& context = *m_context;
-    auto saved = std::make_shared<bool>(false);
-    auto call = [&context, saved] {
-        *saved = context.switchMode(interfaces::ResearcherMode::NONCRUNCHER, std::string());
+    auto save = std::make_shared<Save>(interfaces::ResearcherMode::NONCRUNCHER, std::string());
+    m_save = save;
+    auto call = [&context, save] {
+        if (!save->claimed.exchange(true)) save->saved = context.switchMode(save->mode, save->email);
     };
     const bool posted = m_runner->postSerial(std::move(call),
-                                             [this, saved, epoch = m_epoch] { deliver(*saved, epoch); });
+                                             [this, save, epoch = m_epoch] { deliver(save->saved, epoch); });
     // Refused only once the runner is closed, at quit.
     if (!posted) m_busy = false;
     emit changed();

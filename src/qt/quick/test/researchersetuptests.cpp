@@ -7,6 +7,7 @@
 #include "interfacefakes_qml.h"
 #include "modelharness.h"
 #include "qmltestutil.h"
+#include "windowtestutil.h"
 
 #include <interfaces/gui_state.h>
 #include <interfaces/researcher.h>
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -558,4 +560,45 @@ void QmlResearcherSetupTests::detachedWhileSaving()
     QCOMPARE(f.changes.count(), 0);
     QCOMPARE(f.views.count(), 0);
     QCOMPARE(f.results.count(), 0);
+    QCOMPARE(f.context().callCount("switchMode"), 1);
+}
+
+void QmlResearcherSetupTests::queuedSaveIsMadeAtQuit()
+{
+    enum Ending { Saved, Refused, Throws, ThrowsOther };
+    for (const Ending ending : {Saved, Refused, Throws, ThrowsOther}) {
+        qml_test::LogCapture capture;
+        Fixture f;
+        f.context().m_switch_mode_result = ending == Saved;
+        f.context().m_in_switch_mode = [ending] {
+            if (ending == Throws) throw std::runtime_error("the core is gone");
+            if (ending == ThrowsOther) throw 1;
+        };
+        f.open(Newcomer());
+
+        // Another call holds the lane when the user leaves.
+        std::atomic<bool> held{false};
+        QVERIFY(f.runner.postSerial([&] { held = true; f.gate.wait(); }, [] {}));
+        QVERIFY(qml_test::PumpUntil([&] { return held.load(); }, qml_test::WAIT_BOUND));
+        f.setup.setChosenMode(Setup::NoncruncherChoice);
+        f.setup.next();
+        f.setup.close();
+        QCOMPARE(f.context().callCount("switchMode"), 0);
+
+        f.setup.detach();
+        QCOMPARE(f.context().callCount("switchMode"), 1);
+        const qt_test::FakeResearcherContext::Call call = f.context().calls().at(0);
+        QVERIFY(call.mode == interfaces::ResearcherMode::NONCRUNCHER);
+        QCOMPARE(call.email, std::string());
+        QCOMPARE(capture.count("a mode that was queued at quit was not saved"), ending == Refused ? 1 : 0);
+        QCOMPARE(capture.count("saving a mode queued at quit was not completed"),
+                 ending == Throws || ending == ThrowsOther ? 1 : 0);
+
+        // The lane is free again: the save is not made a second time.
+        f.gate.open = true;
+        QVERIFY(f.probe());
+        QCOMPARE(f.context().callCount("switchMode"), 1);
+        QCOMPARE(f.results.count(), 0);
+        QCOMPARE(f.failures, 0);
+    }
 }

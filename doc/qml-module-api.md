@@ -132,7 +132,7 @@ that would start on another starts on the mode page, and solo and pool cannot be
 | `busy` | property, bool | The wizard saves a mode. |
 | `errorText` | property, string | Why the last step failed, or empty. Plain text. |
 | `requestOpen()` | method | Opens the wizard from its start, or brings the open one to the front. Does nothing unattached or after a quit request. |
-| `close()` | method | The user closed the window; only the root calls it. |
+| `close()` | method | The user closed the window; only the root calls it. A mode being saved is still saved, also when the wallet quits before the call has started (section 5). |
 | `back()`, `next()`, `startOver()`, `showModeDetail()` | methods | Move between the pages. |
 | `openRequested()` | signal | The root shows or raises the window. |
 | `notInSync(title, text)` | signal | `requestOpen()` was refused because the wallet is out of sync; shown in the main window. |
@@ -711,7 +711,8 @@ running there, logs its name, and does not wait for it either; nor does `WalletB
 wait for a backup's copy, which it cancels: a copy of the wallet that the core has begun is
 finished first, and nothing is written after it. `AddressBook`'s detach, called there too, makes a confirmed
 change that the drained lane never started: at most three wallet calls on the GUI thread, with no prompt. A new receiving
-address is not made there. In the split build a call still blocked there ends when
+address is not made there. `ResearcherSetup`'s detach saves a mode that the drained lane never started, with one
+call. In the split build a call still blocked there ends when
 the connection is dropped. In the monolithic build `StartGridcoinQt` waits for that worker before
 `Shutdown()`. The end of the capability is one wallet call on the GUI thread (an IPC round
 trip under `-multiprocess`). The module's pooled calls are not waited for in the module: the
