@@ -8,6 +8,7 @@
 #include <qt/guifrontend.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/shelladapter.h>
 
 #include <QObject>
 #include <QString>
@@ -20,7 +21,6 @@
 
 class QQmlEngine;
 class QWindow;
-class ShellAdapter;
 
 //! The target of bitcoin.cpp's string-invoked core bridges. Its slots only emit
 //! signals and return, so the core thread is never held by QML.
@@ -118,7 +118,8 @@ public:
     //! After an encryption that threw, the runner's policy ends the process
     //! instead. While the quit is held, the client model's poll of the core and
     //! Network's timers are stopped. In the single-process build nothing holds
-    //! it.
+    //! it. Before showMain() it leaves the core's messages on screen, which say
+    //! why the start failed; see Shell.keepsStartupMessages.
     void requestQuitForCoreStop() override;
     //! The quit the user asks for inside the application: the tray, the main
     //! window's close, Qt.quit() and "Quit Gridcoin". True when the quit was
@@ -128,6 +129,9 @@ public:
     //! here: Qt hands them to the application, as it does a logout.
     bool requestUserQuit();
     bool queuesModalCoreMessages() const override;
+    //! The root's coreMessagesPending and coreMessagesDropped. Closed for a root
+    //! without them, or when none is loaded.
+    StartupMessages startupMessages() const override;
 
     QmlCallRunner& callRunner();
     QmlProvider& provider();
@@ -162,6 +166,7 @@ private:
     std::unique_ptr<QmlCoreBridge> m_bridge;
     bool m_constructed{false};                  // set by construct(), never cleared
     bool m_quit_remembered{false};              // a held quit waits for the end of its hold
+    ShellAdapter::QuitBy m_quit_by{ShellAdapter::QuitBy::User}; // Core only while requestQuitForCoreStop() makes its quit
     ClientModel* m_client{nullptr};
     WalletModel* m_wallet{nullptr};
     MRCModel* m_mrc{nullptr};

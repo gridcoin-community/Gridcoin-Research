@@ -17,6 +17,7 @@ private Q_SLOTS:
     void splashFollowsSplashState();
     void showMainFollowsShell();
     void coreMessages();
+    void failedStartKeepsItsMessages();
     void closeQuitsOrHidesToTray();
     void quitBeforeTheLoopStillQuits();
     void hideMainHidesTheRootsWindows();

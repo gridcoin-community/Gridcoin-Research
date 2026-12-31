@@ -79,6 +79,7 @@ void ShellAdapter::setShown(bool shown)
     if (m_shown == shown) return;
     m_shown = shown;
     emit shownChanged();
+    if (m_shown) setKeepsStartupMessages(false);
 }
 
 void ShellAdapter::setStartMinimized(bool minimized)
@@ -88,11 +89,21 @@ void ShellAdapter::setStartMinimized(bool minimized)
     emit startMinimizedChanged();
 }
 
-void ShellAdapter::setQuitRequested()
+void ShellAdapter::setQuitRequested(QuitBy by)
 {
-    if (m_quit_requested) return;
+    const bool first = !m_quit_requested;
     m_quit_requested = true;
-    emit quitRequestedChanged();
+    // Before quitRequestedChanged(), whose handlers read it. The core's quit after
+    // the user's does not bring the messages back.
+    setKeepsStartupMessages(by == QuitBy::Core && !m_shown && (first || m_keeps_startup_messages));
+    if (first) emit quitRequestedChanged();
+}
+
+void ShellAdapter::setKeepsStartupMessages(bool keeps)
+{
+    if (m_keeps_startup_messages == keeps) return;
+    m_keeps_startup_messages = keeps;
+    emit keepsStartupMessagesChanged();
 }
 
 void ShellAdapter::setMinimizeOnClose(bool minimize_on_close)

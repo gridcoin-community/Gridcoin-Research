@@ -251,7 +251,7 @@ void QmlFrontEnd::requestQuit()
 {
     // Quit does nothing outside the event loop; the flag makes the root's close
     // handler accept closes once a quit was requested.
-    shell().setQuitRequested();
+    shell().setQuitRequested(m_quit_by);
     QCoreApplication::quit();
 }
 
@@ -262,7 +262,9 @@ void QmlFrontEnd::requestQuitForCoreStop()
     m_quit_remembered = true;
     if (!m_provider->security().holdCoreStop()) {
         m_quit_remembered = false;
+        m_quit_by = ShellAdapter::QuitBy::Core;
         requestQuit();
+        m_quit_by = ShellAdapter::QuitBy::User;
         return;
     }
     // The core has gone while the event loop still runs.
@@ -283,6 +285,13 @@ bool QmlFrontEnd::requestUserQuit()
 bool QmlFrontEnd::queuesModalCoreMessages() const
 {
     return true;
+}
+
+StartupMessages QmlFrontEnd::startupMessages() const
+{
+    if (!m_root) return StartupMessages::Closed;
+    if (m_root->property("coreMessagesPending").toBool()) return StartupMessages::Unread;
+    return m_root->property("coreMessagesDropped").toBool() ? StartupMessages::Dropped : StartupMessages::Closed;
 }
 
 QmlCallRunner& QmlFrontEnd::callRunner()

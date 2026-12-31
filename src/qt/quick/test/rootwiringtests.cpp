@@ -12,6 +12,7 @@
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/shelladapter.h>
 #include <qt/quick/splashadapter.h>
+#include <qt/upgradeqt.h>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -34,6 +35,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <thread>
 #include <utility>
 
@@ -537,6 +539,220 @@ void QmlRootWiringTests::coreMessages()
     WhoLogs();
     if (QTest::currentTestFailed()) return;
     FifoAcrossModality();
+}
+
+namespace {
+
+//! A front end during the start: the root is loaded, the main window was never
+//! shown.
+struct FailedStart
+{
+    std::atomic<int> disconnects{0};
+    qml_test::ForwardingQuitFrontEnd fe{ROOT_URL, qml_test::CountingCallbacks(disconnects)};
+    QObject* bridge{nullptr};
+    bool timed_out{false};
+
+    FailedStart()
+    {
+        fe.createSplash();
+        bridge = Construct(fe);
+        fe.finishSplash();
+    }
+
+    //! A message as the core's start-up thread posts it: no event has run yet.
+    void Post(const char* caption) { DeliverCoreMessage(bridge, &fe, caption, "the reason", /*modal=*/true); }
+
+    //! The wait of StartGridcoinQt; `step` runs after each round of events, and
+    //! a stop is asked for once it returns true. It gives up after 5 s.
+    bool Wait(const std::function<bool()>& step)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        bool stop = false;
+        return WaitForStartupMessages(
+            fe, /*start_failed=*/true, /*multiprocess=*/false, [] {},
+            [&] {
+                qml_test::PumpFor(20ms);
+                stop = step();
+            },
+            [&] {
+                timed_out = std::chrono::steady_clock::now() > deadline;
+                return stop || timed_out;
+            });
+    }
+
+    //! Whether the data a damaged start wants deleted is kept.
+    static bool KeepsData(bool read)
+    {
+        return UpgradeQt::DecideReset(true, /*core_started=*/false, !read) == UpgradeQt::ResetAction::Keep;
+    }
+};
+
+} // namespace
+
+void QmlRootWiringTests::failedStartKeepsItsMessages()
+{
+    const bool old_quit = qApp->quitOnLastWindowClosed();
+    qApp->setQuitOnLastWindowClosed(false);
+    qml_test::ScopeExit restore_quit([old_quit] { qApp->setQuitOnLastWindowClosed(old_quit); });
+    qml_test::Watchdog dog("failedStartKeepsItsMessages");
+
+    // Two messages and then the core's quit, before any event runs. Both are
+    // shown, one after the other, and closing the last one ends the wait.
+    {
+        FailedStart start;
+        QVERIFY2(start.fe.rootObject(), "the root did not load");
+        start.Post("c1");
+        start.Post("c2");
+        start.fe.requestQuitForCoreStop();
+        QVERIFY(start.fe.provider().shell().quitRequested());
+        QStringList shown;
+        const bool read = start.Wait([&] {
+            for (const char* caption : {"c1", "c2"}) {
+                if (Showing(start.fe, caption) && !shown.contains(QLatin1String(caption))) {
+                    shown << QLatin1String(caption);
+                    ClickOk(start.fe);
+                }
+            }
+            return false;
+        });
+        QVERIFY2(!start.timed_out, "the wait did not end when the last message was closed");
+        QCOMPARE(shown, (QStringList{QStringLiteral("c1"), QStringLiteral("c2")}));
+        QVERIFY(read);
+        QVERIFY2(!FailedStart::KeepsData(read), "the reason was read, and the damaged data was kept");
+    }
+
+    // The message stays until it is closed.
+    {
+        FailedStart start;
+        start.Post("c1");
+        start.fe.requestQuitForCoreStop();
+        int rounds = 0;
+        const bool read = start.Wait([&] { return ++rounds == 25; });
+        QVERIFY2(Showing(start.fe, "c1"), "the message did not stay on screen");
+        QCOMPARE(rounds, 25);
+        QVERIFY2(!read, "a stop ended the wait, and the message counts as read");
+    }
+
+    // A quit Qt makes itself, as when a session manager on X11 ends the
+    // application, closes no QML window: the message stays, unread.
+    {
+        FailedStart start;
+        start.Post("c1");
+        start.fe.requestQuitForCoreStop();
+        int rounds = 0;
+        bool sent = false;
+        const bool read = start.Wait([&] {
+            if (!sent && Showing(start.fe, "c1")) {
+                QEvent quit(QEvent::Quit);
+                QCoreApplication::sendEvent(qApp, &quit);
+                sent = true;
+                rounds = 0;
+            }
+            return ++rounds == 25;
+        });
+        // With no event loop to end, Qt remembers the quit and would end the
+        // next loop of a later test at once; a loop run to its end clears that.
+        QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(); });
+        QCoreApplication::exec();
+        QVERIFY2(sent, "the message was not shown");
+        QVERIFY2(Showing(start.fe, "c1"), "a quit of Qt's closed the message");
+        QVERIFY2(!read, "a quit of Qt's counts as reading the message");
+    }
+
+    // No message: no wait.
+    {
+        FailedStart start;
+        start.fe.requestQuitForCoreStop();
+        int rounds = 0;
+        QVERIFY(start.Wait([&] { return ++rounds == 25; }));
+        QCOMPARE(rounds, 1);
+    }
+
+    // The user's quit after the core's, before any event runs: nothing is shown.
+    // The core's quit after the user's does not bring the message back.
+    for (const bool user_first : {false, true}) {
+        FailedStart start;
+        start.Post("c1");
+        if (user_first) start.fe.requestQuit();
+        start.fe.requestQuitForCoreStop();
+        if (!user_first) start.fe.requestQuit();
+        int rounds = 0;
+        bool shown = false;
+        const bool read = start.Wait([&] {
+            shown = shown || Showing(start.fe, "c1");
+            return ++rounds == 25;
+        });
+        QVERIFY2(!shown, "a message was shown after the user's quit");
+        QVERIFY2(rounds < 25, "a message held the user's quit");
+        QVERIFY2(!read, "a message that was never shown counts as read");
+        QVERIFY2(FailedStart::KeepsData(read), "the data goes although nobody read why");
+    }
+
+    // The user's quit closes the message on screen and drops the next one, with
+    // the core's quit before it and without.
+    for (const bool core_first : {false, true}) {
+        FailedStart start;
+        start.Post("c1");
+        start.Post("c2");
+        if (core_first) start.fe.requestQuitForCoreStop();
+        QVERIFY2(qml_test::PumpUntil([&] { return Showing(start.fe, "c1"); }, 2s), "the message was not shown");
+        start.fe.requestQuit();
+        int rounds = 0;
+        const bool read = start.Wait([&] { return ++rounds == 25; });
+        QVERIFY2(rounds < 25, "a message on screen held the user's quit");
+        QVERIFY2(!read, "a message the quit closed counts as read");
+        qml_test::PumpFor(100ms);
+        QVERIFY2(MessageWindow(start.fe) == nullptr, "a message is on screen after the user's quit");
+    }
+
+    // A message whose window cannot be made holds nothing, and was not read.
+    {
+        FailedStart start;
+        start.fe.rootObject()->setProperty("coreMessageFile", QStringLiteral("NoSuchWindow.qml"));
+        start.Post("c1");
+        start.fe.requestQuitForCoreStop();
+        int rounds = 0;
+        const bool read = start.Wait([&] { return ++rounds == 25; });
+        QVERIFY2(rounds < 25, "a message without a window held the end");
+        QVERIFY(!read);
+    }
+
+    // It does not keep the next message from being shown. Closing that one does
+    // not make up for the one nobody saw.
+    {
+        FailedStart start;
+        QObject* root = start.fe.rootObject();
+        const QVariant file = root->property("coreMessageFile");
+        root->setProperty("coreMessageFile", QStringLiteral("NoSuchWindow.qml"));
+        start.Post("c1");
+        QVERIFY2(qml_test::PumpUntil([&] { return root->property("coreMessagesDropped").toBool(); }, 2s),
+                 "the message without a window was not dropped");
+        root->setProperty("coreMessageFile", file);
+        start.Post("c2");
+        start.fe.requestQuitForCoreStop();
+        bool clicked = false;
+        const bool read = start.Wait([&] {
+            if (!clicked && Showing(start.fe, "c2")) clicked = ClickOk(start.fe);
+            return false;
+        });
+        QVERIFY2(!start.timed_out, "the wait did not end when the last message was closed");
+        QVERIFY2(clicked, "the message after the one without a window was not shown");
+        QVERIFY2(!read, "all messages count as read, and one was never shown");
+    }
+
+    // Once the main window was shown, the core's quit clears the queue as any
+    // other does.
+    {
+        FailedStart start;
+        start.fe.showMain(false);
+        Notify(start.fe, "c1", "m1", false);
+        Notify(start.fe, "c2", "m2", false);
+        QVERIFY2(qml_test::PumpUntil([&] { return Showing(start.fe, "c1"); }, 2s), "the message was not shown");
+        start.fe.requestQuitForCoreStop();
+        QVERIFY(ClickOk(start.fe));
+        qml_test::PumpFor(200ms);
+        QVERIFY2(MessageWindow(start.fe) == nullptr, "a queued message was shown after the core's quit");
+    }
 }
 
 void QmlRootWiringTests::closeQuitsOrHidesToTray()

@@ -23,6 +23,12 @@ Item {
     // The window of the current message, or of the last dismissed one until
     // showNextCoreMessage() destroys it.
     property var coreMessageWindow: null
+    // The front end reads these two after a start that failed: a message is on
+    // screen or waits, and one went without the user closing it.
+    readonly property bool coreMessagesPending: currentMessage !== null || coreMessages.length > 0
+    property bool coreMessagesDropped: false
+    // The file of a message's window.
+    property string coreMessageFile: "CoreMessageWindow.qml"
     // The last notice showNotice() was given.
     property string noticeTitle: ""
     property string noticeText: ""
@@ -58,6 +64,13 @@ Item {
             } else {
                 showMainWindow()
             }
+        }
+        function onQuitRequestedChanged() {
+            dropStartupMessages()
+        }
+        // The user quit after the core, or the main window came.
+        function onKeepsStartupMessagesChanged() {
+            dropStartupMessages()
         }
         function onHideMainRequested() {
             // Every window the root keeps: Qt's quit closes none of them, and
@@ -268,7 +281,10 @@ Item {
             coreMessageWindow = null
         }
         // After a quit no queued message is shown; each is already in the log.
-        if (Shell.quitRequested) {
+        // The core's own quit during the start keeps them: they say why the
+        // wallet did not start.
+        if (Shell.quitRequested && !Shell.keepsStartupMessages) {
+            if (coreMessages.length > 0) coreMessagesDropped = true
             coreMessages = []
             return
         }
@@ -281,7 +297,7 @@ Item {
         }
         currentMessage = coreMessages[0]
         coreMessages = coreMessages.slice(1)
-        var component = Qt.createComponent("CoreMessageWindow.qml")
+        var component = Qt.createComponent(coreMessageFile)
         // The modality is an initial property: Qt registers a modal window
         // only when it is shown.
         coreMessageWindow = component.createObject(root, {
@@ -289,12 +305,30 @@ Item {
             text: currentMessage.message,
             modalMessage: currentMessage.modal
         })
+        // Without a window the message cannot be read. It is in the log, and the
+        // next one gets its turn.
+        if (coreMessageWindow === null) {
+            console.warn("a core message has no window: " + component.errorString())
+            coreMessagesDropped = true
+            coreMessageDismissed()
+            return
+        }
         coreMessageWindow.dismissed.connect(coreMessageDismissed)
         coreMessageWindow.show()
         coreMessageWindow.raise()
         // An open modal window blocks a message that is not modal itself, so
         // it stays above it. A modal message is the last one opened.
         if (!Shell.raiseModalWindow()) coreMessageWindow.requestActivate()
+    }
+
+    // The user's quit during the start: no message holds it, the one on screen
+    // included.
+    function dropStartupMessages() {
+        if (!Shell.quitRequested || Shell.keepsStartupMessages || Shell.shown || !coreMessagesPending) return
+        coreMessagesDropped = true
+        coreMessages = []
+        if (coreMessageWindow !== null) coreMessageWindow.hide()
+        coreMessageDismissed()
     }
 
     function coreMessageDismissed() {
