@@ -284,6 +284,8 @@ BOOST_AUTO_TEST_CASE(basic_transaction_tests)
     mtxDup.vin.push_back(mtxDup.vin[0]);
     CValidationState dup_state;
     BOOST_CHECK_MESSAGE(!CheckTransaction(CTransaction(mtxDup), dup_state), "Transaction with duplicate txins should be invalid.");
+    BOOST_CHECK(dup_state.IsInvalid());
+    BOOST_CHECK_EQUAL(dup_state.GetRejectReason(), "bad-txns-inputs-duplicate");
 }
 
 //

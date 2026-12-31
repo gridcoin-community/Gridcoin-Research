@@ -225,7 +225,7 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool v15_
     for (auto const& txin : tx.vin)
     {
         if (vInOutPoints.count(txin.prevout))
-            return state.DoS(100, error("CheckTransaction() : duplicate inputs"));
+            return state.DoS(100, error("CheckTransaction() : duplicate inputs"), "bad-txns-inputs-duplicate");
         vInOutPoints.insert(txin.prevout);
     }
 
@@ -574,10 +574,16 @@ bool ConnectInputs(const CTransaction& tx, CValidationState& state, CTxDB& txdb,
             // under -regtest so the genesis premine coinbase outputs can be
             // staked at height 1; matches the GetBlocksToMaturity() and
             // AvailableCoinsForStaking() regtest shortcuts.
+            //
+            // Named, not scored. The depth is counted from pindexBlock, so the
+            // same spend becomes valid as the chain grows; the DoS level stays
+            // at zero.
             if ((txPrev.IsCoinBase() || txPrev.IsCoinStake()) && !Params().IsMockableChain())
                 for (const CBlockIndex* pindex = pindexBlock; pindex && pindexBlock->nHeight - pindex->nHeight < nCoinbaseMaturity; pindex = pindex->pprev)
                     if (pindex->nBlockPos == txindex.pos.nBlockPos && pindex->nFile == txindex.pos.nFile)
-                        return error("ConnectInputs() : tried to spend %s at depth %d", txPrev.IsCoinBase() ? "coinbase" : "coinstake", pindexBlock->nHeight - pindex->nHeight);
+                        return state.Invalid(
+                            error("ConnectInputs() : tried to spend %s at depth %d", txPrev.IsCoinBase() ? "coinbase" : "coinstake", pindexBlock->nHeight - pindex->nHeight),
+                            txPrev.IsCoinBase() ? "bad-txns-premature-spend-of-coinbase" : "bad-txns-premature-spend-of-coinstake");
 
             // ppcoin: check transaction timestamp
             if (txPrev.nTime > tx.nTime)

@@ -15,8 +15,10 @@
 
 #include "test/state_guard.h"
 
+#include <chainparams.h>
 #include <consensus/validation.h>
 #include <key.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
 #include <validation.h>
@@ -1151,6 +1153,126 @@ BOOST_AUTO_TEST_CASE(unbroadcast_reload_rearms_an_already_pooled_transaction)
     fs::remove(path);
 }
 
+namespace {
+//! A coinstake in the global pool and a spend of its output, with no chain
+//! behind them: the tip is a hand-built index at height 0 whose file is -1
+//! and block position 0, the position of a transaction index entry that
+//! holds no block.
+//! Production never reaches this state: AcceptToMemoryPool refuses a loose
+//! coinstake, so the parent is put in the pool with addUnchecked.
+//! Under mainnet rules AcceptToMemoryPool refuses the spend as a coinstake
+//! spent at depth 0. The index is declared before the guard, so the guard
+//! captures the tip it found and puts it back before the index goes, and it
+//! empties the pool on entry and exit. The tip and the pool are set in a
+//! cs_main scope that is closed before the constructor returns.
+class PrematureCoinstakeSpend
+{
+public:
+    PrematureCoinstakeSpend()
+        : m_parent(MakeParent(m_key)), m_spend(MakeSpend(m_key, m_parent))
+    {
+        BOOST_REQUIRE(!Params().IsMockableChain());
+
+        m_tip.phashBlock = &m_tip_hash;
+        m_tip.nFile = static_cast<unsigned int>(-1);
+        m_tip.nBlockPos = 0;
+        m_tip.nHeight = 0;
+
+        LOCK(cs_main);
+        pindexBest = &m_tip;
+        nBestHeight = 0;
+        hashBestChain = m_tip_hash;
+        BOOST_REQUIRE(mempool.addUnchecked(m_parent.GetHash(),
+            CTxMemPoolEntry(m_parent, 0, m_parent.nTime, 0,
+                            ::GetSerializeSize(m_parent, SER_NETWORK, PROTOCOL_VERSION))));
+    }
+
+    PrematureCoinstakeSpend(const PrematureCoinstakeSpend&) = delete;
+    PrematureCoinstakeSpend& operator=(const PrematureCoinstakeSpend&) = delete;
+
+    const CTransaction& Parent() const { return m_parent; }
+    const CTransaction& Spend() const { return m_spend; }
+
+private:
+    static CKey NewKey()
+    {
+        CKey key;
+        key.MakeNewKey(true);
+        return key;
+    }
+
+    //! One input, an empty first output and a P2PKH second output: the shape
+    //! IsCoinStake() tests for.
+    static CTransaction MakeParent(const CKey& key)
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(InsecureRand256(), 0));
+        mtx.vout.resize(2);
+        mtx.vout[0].SetEmpty();
+        mtx.vout[1].nValue = COIN;
+        mtx.vout[1].scriptPubKey.SetDestination(key.GetPubKey().GetID());
+        return CTransaction(mtx);
+    }
+
+    //! Version 2, a push-only two-push scriptSig for the parent's P2PKH output,
+    //! half a coin of fee, and the parent's nTime.
+    static CTransaction MakeSpend(const CKey& key, const CTransaction& parent)
+    {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.nTime = parent.nTime;
+        mtx.vin.emplace_back(COutPoint(parent.GetHash(), 1));
+        mtx.vin[0].scriptSig = CScript() << std::vector<unsigned char>(72, 0x30) << key.GetPubKey();
+        mtx.vout.emplace_back();
+        mtx.vout[0].nValue = COIN / 2;
+        mtx.vout[0].scriptPubKey.SetDestination(key.GetPubKey().GetID());
+        return CTransaction(mtx);
+    }
+
+    const uint256 m_tip_hash{InsecureRand256()};
+    CBlockIndex m_tip;
+    grc_test::MempoolStateGuard m_guard;
+    const CKey m_key{NewKey()};
+    const CTransaction m_parent;
+    const CTransaction m_spend;
+};
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(unbroadcast_reload_does_not_rearm_a_premature_spend)
+{
+    // A persisted spend that a reload refuses as premature is neither pooled
+    // nor re-armed, and the summary counts it as persisted only.
+    const PrematureCoinstakeSpend premature;
+    BOOST_REQUIRE(premature.Parent().IsCoinStake());
+    const CTransaction& spend = premature.Spend();
+
+    CTxMemPool pool;
+    node::MempoolPersistEntries entries;
+    entries.emplace_back(spend, 111);
+    const fs::path path = TempUnbroadcastPath("premature");
+    BOOST_REQUIRE(node::WriteMempoolEntries(path, entries));
+
+    bool loaded = false;
+    {
+        const CapturedLogLines refusal("tried to spend coinstake at depth 0");
+        const CapturedLogLines summary("Reloaded unbroadcast transactions: ");
+        loaded = node::LoadUnbroadcast(pool, path);
+
+        BOOST_CHECK(!refusal.m_lines.empty());
+        BOOST_REQUIRE_EQUAL(summary.m_lines.size(), 1U);
+        const std::string& line = summary.m_lines[0];
+        const std::string from_summary = line.substr(line.find("Reloaded unbroadcast transactions: "));
+        BOOST_CHECK_MESSAGE(line.find("Reloaded unbroadcast transactions: 0 re-accepted, 0 already in the pool, "
+                                      "of 1 persisted\n") != std::string::npos,
+                            "summary: [" << from_summary.substr(0, from_summary.find('\n')) << "]");
+    }
+    fs::remove(path);
+
+    BOOST_REQUIRE(loaded);
+    BOOST_CHECK(!pool.exists(spend.GetHash()));
+    BOOST_CHECK(!pool.IsUnbroadcastTx(spend.GetHash()));
+}
+
 BOOST_AUTO_TEST_CASE(unbroadcast_cleared_on_size_eviction)
 {
     // A tx evicted under the -maxmempool cap (#3093 TrimToSize) leaves the pool via
@@ -1239,6 +1361,42 @@ BOOST_AUTO_TEST_CASE(testmempoolaccept_reports_already_in_mempool)
     BOOST_CHECK_EQUAL(res[0]["reject-reason"].get_str(), "txn-already-in-mempool");
 
     mempool.clear();
+}
+
+BOOST_AUTO_TEST_CASE(testmempoolaccept_reports_duplicate_inputs)
+{
+    mempool.clear();
+
+    // CheckTransaction runs before any input lookup in AcceptToMemoryPool, so
+    // the outpoint need not exist and the transaction need not be signed.
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.resize(2);
+    mtx.vin[0].prevout = COutPoint(InsecureRand256(), 0);
+    mtx.vin[1].prevout = mtx.vin[0].prevout;
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 1 * COIN;
+    mtx.vout[0].scriptPubKey = CScript() << OP_1;
+    const CTransaction dup(mtx);
+
+    const UniValue res = TestAccept(dup);
+    BOOST_REQUIRE_EQUAL(res.size(), 1U);
+    BOOST_CHECK_EQUAL(res[0]["allowed"].get_bool(), false);
+    BOOST_CHECK_EQUAL(res[0]["reject-reason"].get_str(), "bad-txns-inputs-duplicate");
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(testmempoolaccept_reports_a_premature_coinstake_spend)
+{
+    // A spend of a coinstake output at depth 0 is refused with the reason that
+    // names the coinstake.
+    const PrematureCoinstakeSpend premature;
+    BOOST_REQUIRE(premature.Parent().IsCoinStake());
+
+    const UniValue res = TestAccept(premature.Spend());
+    BOOST_REQUIRE_EQUAL(res.size(), 1U);
+    BOOST_CHECK_EQUAL(res[0]["allowed"].get_bool(), false);
+    BOOST_CHECK_EQUAL(res[0]["reject-reason"].get_str(), "bad-txns-premature-spend-of-coinstake");
 }
 
 //! The MESSAGE tag the disable-height sweep selects on. Mirrors the other

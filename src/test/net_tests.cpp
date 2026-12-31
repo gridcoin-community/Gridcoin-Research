@@ -4,8 +4,12 @@
 #include "addrman.h"
 #include "addrman_impl.h"
 #include <algorithm>
+#include <functional>
+#include <list>
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 #include <boost/test/unit_test.hpp>
 
 #ifndef WIN32
@@ -31,9 +35,12 @@
 #include "gridcoin/scraper/scraper_registry.h"
 #include "key.h"
 #include "key_io.h"
+#include "logging.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "protocol.h"
+#include "random.h"
+#include "script/script.h"
 #include "test/state_guard.h"
 #include "txmempool.h"
 #include "util.h"
@@ -46,6 +53,10 @@ using namespace std;
 
 // Defined in validation.cpp; the VERSION handler feeds it the peer's height.
 extern CMedianFilter<int> cPeerBlockCounts GUARDED_BY(cs_main);
+
+// Defined in net_processing.cpp; the TX handler adds a transaction whose
+// inputs are missing to it.
+extern std::map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
 
 // Defined in scraper.cpp; the complete manifests in the manifest map by scraper.
 extern mmCSManifestsBinnedByScraper BinCScraperManifestsByScraper()
@@ -1545,6 +1556,232 @@ BOOST_AUTO_TEST_CASE(a_published_manifest_is_taken_with_the_best_block_below_the
             }
         }
     }
+}
+
+namespace {
+//! A coinstake in the global pool and a spend of its output, with no chain
+//! behind them: the tip is a hand-built index at height 0 whose file is -1
+//! and block position 0, the position of a transaction index entry that
+//! holds no block.
+//! Production never reaches this state: AcceptToMemoryPool refuses a loose
+//! coinstake, so the parent is put in the pool with addUnchecked.
+//! Under mainnet rules AcceptToMemoryPool refuses the spend as a coinstake
+//! spent at depth 0. The index is declared before the guard, so the guard
+//! captures the tip it found and puts it back before the index goes, and it
+//! empties the pool on entry and exit. The tip and the pool are set in a
+//! cs_main scope that is closed before the constructor returns.
+class PrematureCoinstakeSpend
+{
+public:
+    PrematureCoinstakeSpend()
+        : m_parent(MakeParent(m_key)), m_spend(MakeSpend(m_key, m_parent))
+    {
+        BOOST_REQUIRE(!Params().IsMockableChain());
+
+        m_tip.phashBlock = &m_tip_hash;
+        m_tip.nFile = static_cast<unsigned int>(-1);
+        m_tip.nBlockPos = 0;
+        m_tip.nHeight = 0;
+
+        LOCK(cs_main);
+        pindexBest = &m_tip;
+        nBestHeight = 0;
+        hashBestChain = m_tip_hash;
+        BOOST_REQUIRE(mempool.addUnchecked(m_parent.GetHash(),
+            CTxMemPoolEntry(m_parent, 0, m_parent.nTime, 0,
+                            ::GetSerializeSize(m_parent, SER_NETWORK, PROTOCOL_VERSION))));
+    }
+
+    PrematureCoinstakeSpend(const PrematureCoinstakeSpend&) = delete;
+    PrematureCoinstakeSpend& operator=(const PrematureCoinstakeSpend&) = delete;
+
+    const CTransaction& Parent() const { return m_parent; }
+    const CTransaction& Spend() const { return m_spend; }
+
+private:
+    static CKey NewKey()
+    {
+        CKey key;
+        key.MakeNewKey(true);
+        return key;
+    }
+
+    //! One input, an empty first output and a P2PKH second output: the shape
+    //! IsCoinStake() tests for.
+    static CTransaction MakeParent(const CKey& key)
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtx.vout.resize(2);
+        mtx.vout[0].SetEmpty();
+        mtx.vout[1].nValue = COIN;
+        mtx.vout[1].scriptPubKey.SetDestination(key.GetPubKey().GetID());
+        return CTransaction(mtx);
+    }
+
+    //! Version 2, a push-only two-push scriptSig for the parent's P2PKH output,
+    //! half a coin of fee, and the parent's nTime.
+    static CTransaction MakeSpend(const CKey& key, const CTransaction& parent)
+    {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.nTime = parent.nTime;
+        mtx.vin.emplace_back(COutPoint(parent.GetHash(), 1));
+        mtx.vin[0].scriptSig = CScript() << std::vector<unsigned char>(72, 0x30) << key.GetPubKey();
+        mtx.vout.emplace_back();
+        mtx.vout[0].nValue = COIN / 2;
+        mtx.vout[0].scriptPubKey.SetDestination(key.GetPubKey().GetID());
+        return CTransaction(mtx);
+    }
+
+    const uint256 m_tip_hash{GetRandHash()};
+    CBlockIndex m_tip;
+    grc_test::MempoolStateGuard m_guard;
+    const CKey m_key{NewKey()};
+    const CTransaction m_parent;
+    const CTransaction m_spend;
+};
+
+//! Collects the logger's lines that mention \p needle while in scope, and
+//! unregisters the callback however the case exits.
+struct CapturedLogLines
+{
+    std::vector<std::string> m_lines;
+    std::list<std::function<void(const std::string&)>>::iterator m_callback;
+
+    explicit CapturedLogLines(std::string needle)
+        : m_callback(LogInstance().PushBackCallback([this, needle = std::move(needle)](const std::string& s) {
+              if (s.find(needle) != std::string::npos) m_lines.push_back(s);
+          }))
+    {
+    }
+
+    ~CapturedLogLines() { LogInstance().DeleteCallback(m_callback); }
+    CapturedLogLines(const CapturedLogLines&) = delete;
+    CapturedLogLines& operator=(const CapturedLogLines&) = delete;
+
+    //! The first line, from "misbehaving" on and without its final newline, or
+    //! "none": what a failed check prints, free of the logger's timestamp.
+    std::string FirstMisbehaving() const
+    {
+        if (m_lines.empty()) return "none";
+        const std::string& line = m_lines.front();
+        const size_t from = line.find("misbehaving");
+        const std::string tail = from == std::string::npos ? line : line.substr(from);
+        return tail.substr(0, tail.find('\n'));
+    }
+};
+
+//! A 127.0.0.1 peer with no socket, as the cases above build one. It is not a
+//! local of the case: ThreadSanitizer knows a mutex by its address and is not
+//! told when a local one goes out of scope, so a local peer's locks can be
+//! taken for those of an object that an earlier case had at the same place on
+//! the stack. The handler's replies are dropped with the socket closed, and the
+//! disconnect mark that closing sets is cleared so ProcessMessages() takes it.
+std::unique_ptr<CNode> NewLocalPeer()
+{
+    auto peer = std::make_unique<CNode>(INVALID_SOCKET,
+                                        CAddress(CService(LookupNumeric("127.0.0.1", 0)), NODE_NONE),
+                                        "", true);
+    peer->CloseSocketDisconnect();
+    peer->fDisconnect = false;
+    return peer;
+}
+
+//! Completes the VERSION handshake with \p node, then hands it a tx message
+//! carrying \p tx and has the handler take it. The caller holds no cs_main:
+//! the handler takes cs_main while cs_vRecvMsg is held.
+void RelayFromPeer(CNode& node, const CTransaction& tx) LOCKS_EXCLUDED(cs_main)
+{
+    LOCK(node.cs_vRecvMsg);
+
+    const SerializeData version = VersionMessage(1700000000);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(version.data())), version.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.nVersion == PROTOCOL_VERSION);
+
+    CDataStream payload(SER_NETWORK, PROTOCOL_VERSION);
+    payload << tx;
+    const SerializeData message = WireMessage(NetMsgType::TX, payload);
+    BOOST_REQUIRE(node.ReceiveMsgBytes(CharCast(UCharCast(message.data())), message.size()));
+    g_peerman->ProcessMessages(&node);
+    BOOST_REQUIRE(node.vRecvMsg.empty());
+}
+} // anonymous namespace
+
+// A peer that relays a spend of a coinstake output at depth 0 is not scored
+// for it: the handler reaches the maturity refusal, and the refusal carries no
+// score. The spend is neither pooled nor kept as an orphan. A local peer is
+// exempt from the ban score itself, but CNode::Misbehaving logs each call for
+// one, so the log shows whether the handler scored the peer. No cs_main is
+// held when RelayFromPeer takes cs_vRecvMsg: the guards, the peer-count copy
+// and PrematureCoinstakeSpend's constructor close their cs_main scopes first.
+BOOST_AUTO_TEST_CASE(a_peer_relaying_a_premature_spend_is_not_scored)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard;
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+    const PrematureCoinstakeSpend premature;
+    BOOST_REQUIRE(premature.Parent().IsCoinStake());
+    const uint256 hash = premature.Spend().GetHash();
+
+    const std::unique_ptr<CNode> peer = NewLocalPeer();
+    {
+        const CapturedLogLines refusal("tried to spend coinstake at depth 0");
+        const CapturedLogLines misbehaving("misbehaving");
+
+        RelayFromPeer(*peer, premature.Spend());
+
+        BOOST_CHECK(!refusal.m_lines.empty());
+        BOOST_CHECK_MESSAGE(misbehaving.m_lines.empty(), "the peer was scored: " << misbehaving.FirstMisbehaving());
+    }
+
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(!mempool.exists(hash));
+        BOOST_CHECK_EQUAL(mapOrphanTransactions.count(hash), 0U);
+        cPeerBlockCounts = peer_block_counts;
+    }
+}
+
+// A peer that relays a transaction listing one input twice draws a score of 100
+// from the handler. The same handler as the case above, with its own peer,
+// guard and capture, and the same lock order: no cs_main is held when
+// RelayFromPeer takes cs_vRecvMsg.
+BOOST_AUTO_TEST_CASE(a_peer_relaying_duplicate_inputs_is_scored)
+{
+    BOOST_REQUIRE(g_peerman);
+    grc_test::StateGuard guard;
+    const CMedianFilter<int> peer_block_counts = WITH_LOCK(cs_main, return cPeerBlockCounts);
+
+    SetMockTime(1700000000);
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.resize(2);
+    mtx.vin[0].prevout = COutPoint(GetRandHash(), 0);
+    mtx.vin[1].prevout = mtx.vin[0].prevout;
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 1 * COIN;
+    mtx.vout[0].scriptPubKey = CScript() << OP_1;
+    const CTransaction dup(mtx);
+
+    const std::unique_ptr<CNode> peer = NewLocalPeer();
+    {
+        const CapturedLogLines misbehaving("misbehaving");
+
+        RelayFromPeer(*peer, dup);
+
+        bool scored_100 = false;
+        for (const std::string& line : misbehaving.m_lines) {
+            if (line.find("misbehaving (delta: 100)") != std::string::npos) scored_100 = true;
+        }
+        BOOST_CHECK_MESSAGE(scored_100, "no score of 100; first misbehaving line: " << misbehaving.FirstMisbehaving());
+    }
+
+    WITH_LOCK(cs_main, cPeerBlockCounts = peer_block_counts);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
