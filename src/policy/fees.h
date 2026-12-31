@@ -10,6 +10,7 @@
 #include "primitives/transaction.h"
 #include "consensus/consensus.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 
@@ -129,6 +130,21 @@ inline CAmount GetMinFee(const CTransaction& tx, unsigned int nBlockSize = 1, en
     if (!MoneyRange(nMinFee))
         nMinFee = MAX_MONEY;
     return nMinFee;
+}
+
+//! The configured part of a wallet send's fee: \p fee_per_kb times
+//! (1 + nBytes / 1000).
+inline CAmount GetPayFee(CAmount fee_per_kb, int64_t nBytes)
+{
+    return fee_per_kb * (1 + nBytes / 1000);
+}
+
+//! The fee a wallet send requires for a transaction of \p nBytes bytes: the
+//! larger of GetPayFee and GetMinFee's send-mode minimum for \p tx, which
+//! defaults to a current-version transaction.
+inline CAmount GetSendFee(CAmount fee_per_kb, int64_t nBytes, const CTransaction& tx = CTransaction())
+{
+    return std::max(GetMinFee(tx, 1000, GMF_SEND, nBytes), GetPayFee(fee_per_kb, nBytes));
 }
 
 //! A fee above this multiple of the minimum is treated as a mistake: the PSGT pool refuses it, and
