@@ -26,7 +26,7 @@ namespace qml_test {
 class ScriptedPSGTPool : public interfaces::PSGTPoolContext
 {
 public:
-    enum class Method { Decode, Describe, Sign, Combine, PoolStatus, HasSignature, Submit, Finalize, Entries, MustSign };
+    enum class Method { Decode, Describe, Sign, Combine, PoolStatus, HasSignature, Submit, Finalize, Entries, MustSign, SignEntry, RemoveEntry, EntryPsgt };
     using Rows = std::vector<interfaces::PSGTPoolRow>;
 
     struct Call {
@@ -37,6 +37,8 @@ public:
         std::vector<interfaces::PSGTBytes> psgts;
         //! The revision walletMustSignRevision() was asked about.
         std::string revision;
+        //! The image a call about one pooled entry was given.
+        std::string image;
     };
 
     // The canned answers. A sign or a combine that succeeds without a PSGT of
@@ -54,6 +56,12 @@ public:
     bool m_has_signature{false};
     interfaces::PSGTSubmitResult m_submit;
     interfaces::PSGTFinalizeResult m_finalize;
+    //! What signPoolEntry() answers, with its reason and transaction id.
+    interfaces::PSGTSignStatus m_entry_status{interfaces::PSGTSignStatus::SIGNED_AND_RELAYED};
+    std::string m_entry_error;
+    std::string m_entry_txid;
+    //! The PSGT poolEntryPsgt() gives; none for an entry that is gone.
+    std::string m_entry_psgt;
 
     static interfaces::PSGTBytes Bytes(const std::string& text)
     {
@@ -175,18 +183,31 @@ public:
         return false;
     }
 
-    // Not called by the module.
-    interfaces::PSGTSignStatus signPoolEntry(const std::string&, std::string&, std::string&) override { return {}; }
-    bool removePoolEntry(const std::string&) override { return false; }
-    interfaces::PSGTBytes poolEntryPsgt(const std::string&) override { return {}; }
+    interfaces::PSGTSignStatus signPoolEntry(const std::string& image, std::string& error, std::string& txid) override
+    {
+        Enter(Method::SignEntry, {}, {}, image);
+        error = m_entry_error;
+        txid = m_entry_txid;
+        return m_entry_status;
+    }
+    bool removePoolEntry(const std::string& image) override
+    {
+        Enter(Method::RemoveEntry, {}, {}, image);
+        return true;
+    }
+    interfaces::PSGTBytes poolEntryPsgt(const std::string& image) override
+    {
+        Enter(Method::EntryPsgt, {}, {}, image);
+        return Bytes(m_entry_psgt);
+    }
 
 private:
-    void Enter(Method method, std::vector<interfaces::PSGTBytes> psgts, const std::string& revision = {})
+    void Enter(Method method, std::vector<interfaces::PSGTBytes> psgts, const std::string& revision = {}, const std::string& image = {})
     {
         qt_test::FakeLatch* latch = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_log.push_back(Call{method, std::this_thread::get_id(), std::move(psgts), revision});
+            m_log.push_back(Call{method, std::this_thread::get_id(), std::move(psgts), revision, image});
             if (method == m_held) latch = m_latch;
         }
         if (latch) latch->wait();

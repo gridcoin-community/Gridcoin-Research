@@ -71,7 +71,7 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     m_diagnostics = std::make_unique<Diagnostics>(m_marker);
     m_wallet_backup = std::make_unique<WalletBackup>(m_marker, *m_shell, *m_wallet_ops);
     m_address_book = std::make_unique<AddressBookAdapter>(m_marker, *m_wallet_ops);
-    m_psgt_pool = std::make_unique<PsgtPool>(m_marker);
+    m_psgt_pool = std::make_unique<PsgtPool>(m_marker, *m_wallet_ops, *m_psgt_workbench);
 }
 
 QmlProvider::~QmlProvider()

@@ -11,11 +11,14 @@
 #include <qt/guistatecache.h>
 #include <qt/optionsmodel.h>
 #include <qt/quick/qmlcallrunner.h>
+#include <qt/quick/psgtworkbench.h>
 #include <qt/quick/qmlprovider.h>
+#include <qt/quick/walletopgate.h>
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QJSEngine>
+#include <QStringList>
 
 #include <algorithm>
 #include <cstddef>
@@ -43,6 +46,18 @@ bool IsRecorded(const PSGTPoolTableModel::History& history, const std::string& r
     });
 }
 
+//! The title of everything Sign has to tell.
+QString SignTitle()
+{
+    return QCoreApplication::translate("PSGTPoolPage", "Sign PSGT");
+}
+
+//! SendCoinsDialog's text for a wallet operation that is open already.
+QString BusyText()
+{
+    return QCoreApplication::translate("SendCoinsDialog", "Another wallet operation is in progress. Please try again when it has finished.");
+}
+
 } // namespace
 
 //! A read's changes, with the wallet's answers, and the entries it found. A
@@ -52,8 +67,8 @@ struct PsgtPool::Read {
     PoolRows rows;
 };
 
-PsgtPool::PsgtPool(int marker)
-    : QAbstractListModel(nullptr), m_marker(marker)
+PsgtPool::PsgtPool(int marker, WalletOpGate& gate, PsgtWorkbench& workbench)
+    : QAbstractListModel(nullptr), m_marker(marker), m_gate(gate), m_workbench(workbench)
 {
 }
 
@@ -85,15 +100,17 @@ void PsgtPool::attach(interfaces::PSGTPoolContext& context, ClientModel& client,
     // Keeps the ages current as blocks arrive.
     m_connections.push_back(connect(&client, &ClientModel::numBlocksChanged, this, &PsgtPool::postRead));
     m_connections.push_back(connect(client.guiState(), &GuiStateCache::changed, this, &PsgtPool::updatePoolStatus));
+    m_connections.push_back(connect(&m_workbench, &PsgtWorkbench::busyChanged, this, &PsgtPool::actionsChanged));
     if (m_options) {
         m_connections.push_back(connect(m_options, &OptionsModel::displayUnitChanged, this, [this] {
             const int rows = rowCount();
-            if (rows > 0) emit dataChanged(index(0, 0), index(rows - 1, 0), {AmountTextRole});
+            if (rows > 0) emit dataChanged(index(0, 0), index(rows - 1, 0), {AmountTextRole, AccessibleTextRole});
         }));
     }
     // A status pushed before this connected emits no signal.
     updatePoolStatus();
     postRead();
+    emit actionsChanged();
 }
 
 void PsgtPool::detach()
@@ -106,6 +123,11 @@ void PsgtPool::detach()
     m_client = nullptr;
     m_options = nullptr;
     m_runner = nullptr;
+    // No outcome: the signing ends silently, as the gate's request does.
+    m_signing = 0;
+    m_removal = 0;
+    dropDetails();
+    emit actionsChanged();
 }
 
 void PsgtPool::updatePoolStatus()
@@ -127,6 +149,7 @@ void PsgtPool::updatePoolStatus()
     m_active = status.active;
     m_banner_text = banner;
     emit poolStatusChanged();
+    emit actionsChanged();
 }
 
 void PsgtPool::onPoolChanged(const QString& revision_hash, quint8 change_type, int reason)
@@ -176,6 +199,7 @@ void PsgtPool::deliverRead(const Read& read)
     const std::vector<const interfaces::PSGTPoolRow*> removed = findRemoved(read);
     recordRemovals(read, removed);
     const int requests = countRequests(read, removed);
+    const std::string selected = m_selected_row < 0 ? std::string() : m_rows.at(m_selected_row).image_hex;
 
     beginResetModel();
     // `removed` points into the rows that move here, and is not used again.
@@ -184,7 +208,18 @@ void PsgtPool::deliverRead(const Read& read)
     m_rows.clear();
     for (const interfaces::PSGTPoolRow& row : m_pooled) m_rows.push_back(PSGTPoolTableModel::MapRow(row));
     m_rows.append(m_history.Rows());
+    // The image and not the revision: a co-signer's signature makes a new
+    // revision of the same entry.
+    m_selected_row = -1;
+    for (int i = 0; !selected.empty() && i < rowCount(); ++i) {
+        if (m_rows.at(i).image_hex == selected) {
+            m_selected_row = i;
+            break;
+        }
+    }
     endResetModel();
+    emit selectedRowChanged();
+    emit actionsChanged();
 
     for (int i = 0; i < requests; ++i) {
         // BitcoinGUI::handlePSGTPoolChanged's texts.
@@ -272,6 +307,178 @@ int PsgtPool::countRequests(const Read& read, const std::vector<const interfaces
     return requests;
 }
 
+void PsgtPool::select(int row)
+{
+    if (row < 0 || row >= rowCount()) row = -1;
+    if (row == m_selected_row) return;
+    m_selected_row = row;
+    emit selectedRowChanged();
+    emit actionsChanged();
+}
+
+const PSGTPoolTableModel::Row* PsgtPool::actionRow() const
+{
+    if (!m_context || !m_active || m_signing != 0 || m_selected_row < 0) return nullptr;
+    const PSGTPoolTableModel::Row& row = m_rows.at(m_selected_row);
+    return row.in_pool ? &row : nullptr;
+}
+
+bool PsgtPool::canSign() const
+{
+    const PSGTPoolTableModel::Row* row = actionRow();
+    return row && row->status == PSGTPoolTableModel::RowStatus::AwaitingYourSignature;
+}
+
+bool PsgtPool::canRemove() const
+{
+    return actionRow() != nullptr;
+}
+
+bool PsgtPool::canShowDetails() const
+{
+    return actionRow() != nullptr && !m_workbench.busy();
+}
+
+bool PsgtPool::sign()
+{
+    if (!canSign()) return false;
+    const std::string image = actionRow()->image_hex;
+    const quint64 action = ++m_last_action;
+    m_signing = action;
+    emit actionsChanged();
+    const quint64 gate_id = m_gate.begin(
+        CapabilityKind::SignPSGT,
+        [this, action, image](quint64 granted_id) { postSign(action, granted_id, image); },
+        [this, action](quint64, WalletOpGate::Result) {
+            if (m_signing == action) endSigning();
+        });
+    if (gate_id == 0) {
+        // The prompt latch is held, or the runner, closed at quit, refused the
+        // read. Neither callback runs.
+        endSigning();
+        emit actionFinished(SignTitle(), BusyText());
+        return false;
+    }
+    return true;
+}
+
+void PsgtPool::postSign(quint64 action, quint64 gate_id, const std::string& image)
+{
+    if (m_signing != action) {
+        m_gate.end(gate_id);
+        return;
+    }
+    struct Outcome {
+        interfaces::PSGTSignStatus status{interfaces::PSGTSignStatus::FAILED};
+        std::string error;
+        std::string txid;
+    };
+    interfaces::PSGTPoolContext& context = *m_context;
+    auto outcome = std::make_shared<Outcome>();
+    // A refused post leaves the signing open; detach drops it.
+    (void)m_gate.post(
+        gate_id,
+        [&context, outcome, image](interfaces::Wallet&) {
+            outcome->status = context.signPoolEntry(image, outcome->error, outcome->txid);
+        },
+        [this, action, gate_id, outcome] {
+            m_gate.end(gate_id);
+            if (m_signing == action) deliverSign(outcome->status, outcome->error, outcome->txid);
+        });
+}
+
+void PsgtPool::deliverSign(interfaces::PSGTSignStatus status, const std::string& error, const std::string& txid)
+{
+    // PSGTPoolPage::sign's texts.
+    QString text;
+    switch (status) {
+    case interfaces::PSGTSignStatus::COMPLETED_AND_BROADCAST:
+        text = QCoreApplication::translate("PSGTPoolPage", "The multisig is complete. The transaction was "
+                                                           "broadcast:\n%1").arg(QString::fromStdString(txid));
+        break;
+    case interfaces::PSGTSignStatus::SIGNED_AND_RELAYED:
+        text = QCoreApplication::translate("PSGTPoolPage", "Your signature was added and relayed to the other "
+                                                           "co-signers.");
+        break;
+    case interfaces::PSGTSignStatus::ALREADY_KNOWN:
+        text = QCoreApplication::translate("PSGTPoolPage", "Your signature was added, but this exact revision is "
+                                                           "already known to the network (a co-signer may have "
+                                                           "signed it first). Nothing more to do.");
+        break;
+    case interfaces::PSGTSignStatus::NO_NEW_SIGNATURES:
+        text = QCoreApplication::translate("PSGTPoolPage", "This wallet holds no key that can add a signature to "
+                                                           "this PSGT.");
+        break;
+    case interfaces::PSGTSignStatus::FAILED:
+        text = QCoreApplication::translate("PSGTPoolPage", "Signing failed: %1").arg(QString::fromStdString(error));
+        break;
+    case interfaces::PSGTSignStatus::NOT_FOUND:
+        text = QCoreApplication::translate("PSGTPoolPage", "This PSGT is no longer in the pool (it may have "
+                                                           "completed or expired).");
+        break;
+    }
+    endSigning();
+    postRead();
+    emit actionFinished(SignTitle(), text);
+}
+
+void PsgtPool::endSigning()
+{
+    m_signing = 0;
+    emit actionsChanged();
+}
+
+bool PsgtPool::remove()
+{
+    if (!canRemove()) return false;
+    m_removal_image = actionRow()->image_hex;
+    m_removal = ++m_last_action;
+    // PSGTPoolPage::remove's texts.
+    emit removeConfirmationRequested(m_removal, QCoreApplication::translate("PSGTPoolPage", "Remove PSGT"),
+                                     QCoreApplication::translate("PSGTPoolPage", "Remove this PSGT from your node's pool? Other nodes "
+                                                                                 "keep their copies, and a new revision from the network "
+                                                                                 "would be accepted again."));
+    return true;
+}
+
+void PsgtPool::confirmRemove(quint64 id, bool yes)
+{
+    if (id == 0 || id != m_removal) return;
+    m_removal = 0;
+    if (!yes) return;
+    interfaces::PSGTPoolContext& context = *m_context;
+    const uint64_t epoch = m_epoch;
+    // An entry that has left the pool by now is what was asked for, so the
+    // answer is not used. The rows are read again whatever it was.
+    (void)m_runner->postSerial([&context, image = m_removal_image] { (void)context.removePoolEntry(image); },
+                               [this, epoch] {
+                                   if (epoch == m_epoch) postRead();
+                               });
+}
+
+bool PsgtPool::details()
+{
+    if (!canShowDetails()) return false;
+    interfaces::PSGTPoolContext& context = *m_context;
+    auto psgt = std::make_shared<interfaces::PSGTBytes>();
+    const quint64 request = ++m_details;
+    return m_runner->postSerial(
+        [&context, psgt, image = actionRow()->image_hex] { *psgt = context.poolEntryPsgt(image); },
+        [this, psgt, request] {
+            // A detach moves the number too.
+            if (request != m_details) return;
+            const QString title = QCoreApplication::translate("PSGTPoolPage", "PSGT details");
+            if (psgt->empty()) {
+                emit actionFinished(title, QCoreApplication::translate("PSGTPoolPage", "This PSGT is no longer in the pool."));
+            } else if (!m_workbench.load(*psgt)) {
+                // An action of the Multisign page has begun since.
+                emit actionFinished(title, BusyText());
+            } else {
+                emit detailsReady();
+            }
+        });
+}
+
 int PsgtPool::rowCount(const QModelIndex& parent) const
 {
     return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
@@ -298,6 +505,15 @@ QVariant PsgtPool::data(const QModelIndex& index, int role) const
         return QString::fromStdString(row.image_address);
     case PooledRole:
         return row.in_pool;
+    case AccessibleTextRole: {
+        // The columns, in their order.
+        QStringList parts;
+        for (const int part : {StatusTextRole, DestinationRole, AmountTextRole, SignaturesTextRole, AgeTextRole, AddressRole}) {
+            const QString text = data(index, part).toString();
+            if (!text.isEmpty()) parts << text;
+        }
+        return parts.join(QStringLiteral(", "));
+    }
     default:
         return QVariant();
     }
@@ -313,5 +529,6 @@ QHash<int, QByteArray> PsgtPool::roleNames() const
         {AgeTextRole, "ageText"},
         {AddressRole, "address"},
         {PooledRole, "pooled"},
+        {AccessibleTextRole, "accessibleText"},
     };
 }
