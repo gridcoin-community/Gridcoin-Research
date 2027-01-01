@@ -63,6 +63,11 @@ namespace GUIUtil
     QString HtmlEscape(const QString& str, bool fMultiLine=false);
     QString HtmlEscape(const std::string& str, bool fMultiLine=false);
 
+    //! The encoded address a link to \p url opens: empty unless \p url is a
+    //! valid http or https URL with a host. For a poll's URL, which anyone can
+    //! write.
+    QString WebLinkTarget(const QString& url);
+
     //! Rich text that shows \p url: a link to it when it is a valid http or
     //! https URL, and otherwise the text alone. Every character of \p url is
     //! escaped in both places. For labels that show a poll's URL.

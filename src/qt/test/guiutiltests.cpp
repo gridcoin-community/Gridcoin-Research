@@ -238,6 +238,37 @@ void GUIUtilTests::webLinkHtml()
     QCOMPARE(GUIUtil::WebLinkHtml(url), html);
 }
 
+void GUIUtilTests::linkRule_data()
+{
+    QTest::addColumn<QString>("url");
+    QTest::addColumn<QString>("target");
+
+    QTest::newRow("http") << QStringLiteral("http://example.com/a") << QStringLiteral("http://example.com/a");
+    QTest::newRow("https") << QStringLiteral("https://gridcoin.us/polls")
+                           << QStringLiteral("https://gridcoin.us/polls");
+    // The address itself, not escaped for HTML as WebLinkHtml's href is.
+    QTest::newRow("ampersand and quote") << QStringLiteral("https://example.com/a?b=1&c='d'")
+                                         << QStringLiteral("https://example.com/a?b=1&c='d'");
+    QTest::newRow("encoded") << QString::fromUtf8("https://example.com/\xC3\xA4")
+                             << QStringLiteral("https://example.com/%C3%A4");
+
+    // No target: nothing may be opened.
+    QTest::newRow("javascript") << QStringLiteral("javascript:alert(1)") << QString();
+    QTest::newRow("file") << QStringLiteral("file://localhost/etc/passwd") << QString();
+    QTest::newRow("no host") << QStringLiteral("http://") << QString();
+    QTest::newRow("double quote") << QStringLiteral("https://example.com/a\"b") << QString();
+    QTest::newRow("broken text") << QStringLiteral("https://exa mple.com/<a>") << QString();
+    QTest::newRow("empty") << QString() << QString();
+}
+
+void GUIUtilTests::linkRule()
+{
+    QFETCH(QString, url);
+    QFETCH(QString, target);
+
+    QCOMPARE(GUIUtil::WebLinkTarget(url), target);
+}
+
 // The labels that show a poll's title are plain text labels.
 void GUIUtilTests::pollTitleLabelsShowPlainText()
 {

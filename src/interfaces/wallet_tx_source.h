@@ -28,10 +28,15 @@ namespace interfaces {
 //! lifecycle property: the source's ctor/dtor is the attach/detach).
 //!
 //! Threading: the up-channel methods (registerView/getRows/...) are called on
-//! the GUI thread; events are produced on core threads under core locks and
-//! pulled by the GUI's periodic drainEvents(). The seqno/viewId/epoch keys on
-//! the event and result value types make the drain/fetch race-free (see
-//! GRC::RowsResult). Only value types cross this boundary.
+//! the GUI thread. The QML module calls five of them, setViewSort,
+//! setViewFilter, setViewLimit, rowForKey and, for a changed cutoff, prime, from
+//! its serial thread; the store serializes these and getRows under cs_store. A
+//! getRows that falls between prime's rebuild and its Reset has the new epoch, so
+//! a view of the old one does not take its rows. Events are produced on core
+//! threads under core locks and pulled by the GUI's periodic drainEvents().
+//! The seqno/viewId/epoch keys on the event and result value types make the
+//! drain/fetch race-free (see GRC::RowsResult). Only value types cross this
+//! boundary.
 class WalletTxSource
 {
 public:
@@ -53,7 +58,8 @@ public:
 
     //! Change a registered view's sort / filter / served-row cap. Each pushes
     //! the cursor's resulting events (Reset for sort/filter, Insert/Remove at
-    //! the boundary for a limit change).
+    //! the boundary for a limit change). The QML module calls these from its
+    //! serial thread.
     virtual void setViewSort(int view_id, int sort_column, int sort_order) = 0;
     virtual void setViewFilter(int view_id, GRC::FilterSpec filter) = 0;
     virtual void setViewLimit(int view_id, int limit) = 0;
@@ -69,7 +75,8 @@ public:
 
     //! The accepted-view row of the record identified by (\p hash, \p idx), or
     //! -1 if absent / filtered out / the view is unknown. \p idx < 0 matches
-    //! the first part of the transaction.
+    //! the first part of the transaction. The QML module calls this from its
+    //! serial thread.
     virtual int rowForKey(int view_id, const uint256& hash, int idx) = 0;
 
     //! Structured transaction detail for (\p hash, \p idx) — the double-click
@@ -94,7 +101,9 @@ public:
     //! GUI up-channel: an address-book entry changed; re-snapshot the label on
     //! the stored records for \p address and re-drive the cursors (the label
     //! is the Address-column sort key and a filter target). \p label is the
-    //! authoritative current label ("" after a delete). O(1) enqueue.
+    //! authoritative current label ("" after a delete). O(1) enqueue. The
+    //! re-snapshotted label also feeds the QML overview's address text
+    //! (TransactionTableModel::RecordAddressTextRole).
     virtual void noteAddressBookChanged(const std::string& address,
                                         const std::string& label) = 0;
 };

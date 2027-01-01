@@ -183,7 +183,8 @@ public:
     //! 1c-ii-c). Idempotent; emits no event (the consumer is going away).
     void unregisterView(int viewId);
 
-    //! Qt thread: change a registered view's sort / filter / served-row cap.
+    //! Qt thread, or the QML module's serial thread (cs_store serializes them):
+    //! change a registered view's sort / filter / served-row cap.
     //! Each pushes the cursor's resulting events (Reset for sort/filter,
     //! Insert/Remove at the boundary for a limit change).
     void setViewSort(int viewId, int sort_column, int sort_order);
@@ -210,7 +211,8 @@ public:
     //! equals getRows(viewId,0,-1), but the contract is the distinction).
     RowsResult getAllRows(int viewId);
 
-    //! Qt thread: the accepted-view row of the record identified by (\p hash,
+    //! Qt thread, or the QML module's serial thread (cs_store serializes them):
+    //! the accepted-view row of the record identified by (\p hash,
     //! \p idx), or -1 if the key is absent, filtered out, or the view is unknown.
     //! \p idx < 0 matches the FIRST part of the transaction — the lowest accepted
     //! row across all parts sharing \p hash — reproducing the old indexForTxid
@@ -239,7 +241,8 @@ public:
     WalletTxDetail getRowDetail(const uint256& hash, int idx);
 
     //!
-    //! \brief Qt thread: (re)build the store from the wallet and re-arm every
+    //! \brief Qt thread, or the QML module's serial thread for a changed cutoff:
+    //! (re)build the store from the wallet and re-arm every
     //! registered view cursor. Returns nothing — the full transaction list never
     //! leaves the node; the windowed consumers refill their slice via getRows()
     //! off the Reset this pushes to each cursor.

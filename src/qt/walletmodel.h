@@ -2,11 +2,13 @@
 #define BITCOIN_QT_WALLETMODEL_H
 
 #include <QObject>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "interfaces/wallet.h"
@@ -59,6 +61,19 @@ public:
                          QObject* parent = nullptr);
     ~WalletModel();
 
+    //! Runs `scan` on another thread and then `finished` on the GUI thread. It
+    //! may drop either once the front end closes, and `finished` when `scan`
+    //! throws. Scans must run one at a time, in the order of the calls.
+    using ReloadRunner = std::function<void(std::function<void()> scan, std::function<void()> finished)>;
+    //! Gives reloadTransactionView() a thread for its scan of the wallet; an
+    //! empty function puts it back on the GUI thread. No scan may run or wait
+    //! any more when this model goes.
+    void setReloadRunner(ReloadRunner runner)
+    {
+        m_reload_runner = std::move(runner);
+        m_reloads_running = 0;
+    }
+
     //! Take the balances from the state the core pushes (ClientModel::guiState()),
     //! and read the one already computed. Call once, after construction. The
     //! model asks the wallet for no balance scan; balanceChanged is emitted
@@ -74,13 +89,14 @@ public:
         AmountWithFeeExceedsBalance,
         FeeExceedsSubtractedAmount,
         DuplicateAddress,
-        //! Transaction could not be created and nothing was committed. Most
-        //! commonly the wallet is still locked; also covers subtract-fee
-        //! non-convergence node-side and the fee-confirmation attempt cap
-        //! in SendCoinsDialog.
+        //! The transaction could not be created. Does not prove that nothing was
+        //! committed: the node also reports an exception from the commit this way.
+        //! Also covers subtract-fee non-convergence node-side and the cap on fee
+        //! questions.
         TransactionCreationFailed,
         TransactionCommitFailed,
-        //! The wallet is unlocked for staking only and will not build a spend.
+        //! The wallet will not build the spend with the authorisation it has: it is
+        //! unlocked for staking only, or it is locked. Nothing was committed.
         WalletUnlockedForStakingOnly,
         Aborted,
         //! The required fee exceeds both the configured transaction fee and
@@ -333,6 +349,13 @@ private:
     //! (e.g. per-keystroke filter changes) collapses to one drain. Qt-thread only.
     bool m_event_drain_requested = false;
 
+    //! Where reloadTransactionView()'s scan runs; empty for the GUI thread.
+    ReloadRunner m_reload_runner;
+    //! Scans given to m_reload_runner whose `finished` has not run yet.
+    int m_reloads_running = 0;
+    //! A drain left the number of transactions unread because of such a scan.
+    bool m_count_due = false;
+
     //! Reentrancy guard for drainEventQueue() (windowed-model PR5-B): true while a
     //! drain is applying events. A windowed consumer's synchronous fetch path
     //! (DetailedTxModel::fetchWindow) calls drainEventQueue(), and applying a Reset
@@ -377,6 +400,11 @@ private:
     //! not end the slot's. GUI thread only.
     uint64_t m_elevation_generation{0};
 
+    //! Reads the number of transactions, which takes cs_wallet, and reports a
+    //! change. While a scan runs on another thread, which holds that lock, the
+    //! read is left to the first drain after it.
+    void updateNumTransactions();
+
 
 public slots:
     /* Wallet status might have changed */
@@ -396,7 +424,8 @@ public slots:
     //! Re-prime the node-side store under the current datetime-display cutoff
     //! option and kick a drain so the Reset each view cursor receives is applied
     //! promptly. Wired to OptionsModel::LimitTxnDisplayChanged; the windowed
-    //! views re-filter off the Resets prime() pushes.
+    //! views re-filter off the Resets prime() pushes. The scan runs on this
+    //! thread, or where setReloadRunner() put it.
     void reloadTransactionView();
 
 signals:

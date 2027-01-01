@@ -904,6 +904,8 @@ void WalletTxStore::applyAddressBookChange(const std::string& address, const std
     // same-address keys first would leave several rows mis-keyed in their old slots
     // (transiently unsorted) and break lower_bound under an Address sort. Positions
     // in m_records are stable (the label is not part of RecordOrder). (PR4-fix C.)
+    // The re-snapshotted label also feeds the QML overview's address text
+    // (TransactionTableModel::RecordAddressTextRole).
     for (std::size_t i = 0; i < m_records.size(); ++i) {
         if (m_records[i].address != address) {
             continue;
@@ -921,7 +923,7 @@ void WalletTxStore::applyChainTipRefresh()
     // Caller holds cs_main (EXCLUSIVE_LOCKS_REQUIRED). Acquire cs_wallet (recursive
     // — re-entrant if SetBestChain already holds it) for mapWallet + updateStatus,
     // then cs_store. Canonical cs_main -> cs_wallet -> cs_store. cs_main mutually
-    // excludes this from prime (which holds cs_main on the Qt thread),
+    // excludes this from prime (which holds cs_main),
     // and the worker never needs cs_main/cs_wallet, so there is no deadlock with
     // the rebuild park protocol.
     AssertLockHeld(cs_main);   // fail fast on misuse (this runs off boost::signals2)

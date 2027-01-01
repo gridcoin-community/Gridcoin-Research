@@ -232,6 +232,7 @@ void WalletModel::drainEventQueue()
             // slower route. The budget is for CONSECUTIVE failures, so clear it here
             // too.
             m_drain_failures = 0;
+            if (m_count_due) updateNumTransactions();
             return;
         }
 
@@ -271,12 +272,7 @@ void WalletModel::drainEventQueue()
         // The number of transactions might have changed. (The balances are
         // pushed by the core: setGuiState.)
 
-        int newNumTransactions = getNumTransactions();
-        if (cachedNumTransactions != newNumTransactions) {
-            cachedNumTransactions = newNumTransactions;
-
-            emit numTransactionsChanged(newNumTransactions);
-        }
+        updateNumTransactions();
 
         // If this drain hit the per-tick batch cap there is still a backlog.
         // Re-arm immediately (0ms) rather than waiting for the next periodic
@@ -348,6 +344,19 @@ void WalletModel::requestEventDrainSoon()
     QTimer::singleShot(0, this, &WalletModel::drainEventQueue);
 }
 
+void WalletModel::updateNumTransactions()
+{
+    m_count_due = m_reloads_running > 0;
+    if (m_count_due) return;
+
+    const int newNumTransactions = getNumTransactions();
+    if (cachedNumTransactions != newNumTransactions) {
+        cachedNumTransactions = newNumTransactions;
+
+        emit numTransactionsChanged(newNumTransactions);
+    }
+}
+
 void WalletModel::reloadTransactionView()
 {
     // The datetime-display cutoff option changed. Re-prime the node-side store
@@ -356,8 +365,21 @@ void WalletModel::reloadTransactionView()
     // Detailed) re-filter to the new cutoff on their next drain. Kick that drain
     // now rather than waiting up to MODEL_EVENT_DRAIN_INTERVAL for the periodic
     // tick so the change is reflected promptly.
-    txSource().prime(optionsModel->getLimitTxnDisplay(),
-                     optionsModel->getLimitTxnDateTime());
+    //
+    // The scan is on the order of the wallet and takes cs_main, so a front end
+    // can move it off this thread. The options are read here in either case.
+    interfaces::WalletTxSource& source = txSource();
+    const bool limit = optionsModel->getLimitTxnDisplay();
+    const int64_t from = optionsModel->getLimitTxnDateTime();
+    if (m_reload_runner) {
+        ++m_reloads_running;
+        m_reload_runner([&source, limit, from] { source.prime(limit, from); }, [this] {
+            if (m_reloads_running > 0) --m_reloads_running;
+            requestEventDrainSoon();
+        });
+        return;
+    }
+    source.prime(limit, from);
     requestEventDrainSoon();
 }
 
@@ -372,7 +394,9 @@ void WalletModel::updateAddressBook(const QString &address, const QString &label
     // got from reading LabelRole on every filter pass (windowed-model PR4-C). Use
     // the authoritative current label (empty after a delete) rather than the raw
     // notification argument. The enqueue is O(1); the store-worker re-snapshots and
-    // re-drives the cursors off the GUI thread.
+    // re-drives the cursors off the GUI thread. The re-snapshotted label also
+    // feeds the QML overview's address text
+    // (TransactionTableModel::RecordAddressTextRole).
     const QString current = addressTableModel
         ? addressTableModel->labelForAddress(address) : label;
     txSource().noteAddressBookChanged(address.toStdString(), current.toStdString());

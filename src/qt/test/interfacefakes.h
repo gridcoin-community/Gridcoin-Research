@@ -148,6 +148,14 @@ public:
     interfaces::ResearcherSnapshot m_snapshot;
     std::vector<interfaces::PoolRow> m_pools;
     std::vector<interfaces::ResearcherProjectRow> m_projects;
+    std::vector<interfaces::WhitelistProject> m_whitelist;
+    int m_max_project_name = 0;
+    int m_max_project_url = 0;
+    //! Called in whitelistProjects() when set; a test throws from it.
+    std::function<void()> m_whitelist_hook;
+
+    //! The thread of the last whitelistProjects() call.
+    std::atomic<std::thread::id> m_whitelist_thread{};
 
     // Recorded calls. The model reads the snapshot from the pushed state and
     // takes none from here, so these stay 0. reload() runs on a worker thread
@@ -175,10 +183,15 @@ public:
         ++m_projects_calls;
         return m_projects;
     }
-    std::vector<interfaces::WhitelistProject> whitelistProjects() override { return {}; }
+    std::vector<interfaces::WhitelistProject> whitelistProjects() override
+    {
+        m_whitelist_thread = std::this_thread::get_id();
+        if (m_whitelist_hook) m_whitelist_hook();
+        return m_whitelist;
+    }
     std::vector<interfaces::PoolRow> activePools() override { return m_pools; }
-    int maxProjectNameLength() override { return 0; }
-    int maxProjectUrlLength() override { return 0; }
+    int maxProjectNameLength() override { return m_max_project_name; }
+    int maxProjectUrlLength() override { return m_max_project_url; }
     std::vector<interfaces::WhitelistProject> v3CapableProjects() override { return {}; }
 
     bool switchMode(interfaces::ResearcherMode /*mode*/, const std::string& /*email*/) override
