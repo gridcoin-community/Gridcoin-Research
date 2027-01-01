@@ -10,6 +10,7 @@
 //! CoinControl, the coin control adapter, over the models a front end attaches
 //! and a scripted wallet: the section's option, the custom change address and
 //! its lookup, and Reset.
+//! Then what SendCoins takes from it into a send, and when it refuses one.
 //! It runs no event loop.
 class QmlCoinControlTests : public QObject
 {
@@ -27,6 +28,18 @@ private Q_SLOTS:
     void lookupRunsOffTheGuiThread();
     void resetClearsEverything();
     void detachDropsTheLookup();
+    void sendCarriesCoinsAndChange();
+    void secondPromptKeepsTheCoinControl();
+    void hiddenSectionSendsPlain();
+    void requestKeepsItsCoinControl();
+    void confirmationNamesTheChange();
+    void sentClearsTheCoinsOnly();
+    void hiddenSentUnticksTheCoins();
+    void unsentKeepsEverything();
+    void missingChangeAddressRefusesTheSend();
+    void settingsChangeDuringASend();
+    void detachDuringASendUnlocks();
+    void lockedDuringASend();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_COINCONTROLTESTS_H

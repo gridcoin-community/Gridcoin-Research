@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QT_QUICK_SENDADAPTER_H
 #define BITCOIN_QT_QUICK_SENDADAPTER_H
 
+#include <interfaces/wallet.h> // For WalletCoinControl.
 #include <qt/quick/sendrecipientmodel.h>
 #include <qt/sendfeenegotiator.h>
 
@@ -25,6 +26,7 @@
 #include <vector>
 
 class ClientModel;
+class CoinControlAdapter;
 class QmlCallRunner;
 class QQmlEngine;
 class QJSEngine;
@@ -45,6 +47,11 @@ class WalletOpGate;
 //! WalletOps again and tries again with the fee accepted so far. A URI waits
 //! in the core bridge while a send is in progress and is claimed when it
 //! finishes.
+//!
+//! A send takes a copy of CoinControl's coins and change address when it
+//! starts, and CoinControl refuses changes to them until it has finished. The
+//! settings screen can still show or hide the section, which the send's copy
+//! does not follow.
 class SendAdapter : public QObject
 {
     Q_OBJECT
@@ -61,8 +68,9 @@ public:
     Q_ENUM(Outcome)
 
     //! `marker` identifies the provider that owns this instance; every send
-    //! attempt goes through `gate`, which must outlive this object.
-    SendAdapter(int marker, WalletOpGate& gate);
+    //! attempt goes through `gate`. A send that starts while the coin control
+    //! section is shown copies `coin_control`'s. Both must outlive this object.
+    SendAdapter(int marker, WalletOpGate& gate, CoinControlAdapter& coin_control);
     ~SendAdapter() override;
 
     //! The singleton factory: hands QML the installed provider's instance with
@@ -94,10 +102,11 @@ public:
     //! types one. Without a saved one, a label that was filled in is emptied.
     Q_INVOKABLE bool updateRecipient(int row, const QVariantMap& fields);
     //! Validates every row, marks the invalid ones and returns 0 if any is
-    //! invalid (asking nothing); else copies the rows into a new request, posts
-    //! the read of the fee rate and returns the request's id. The confirmation
-    //! is asked for once the rate is there. 0 while unattached or busy, and
-    //! when the runner, closed at quit, refuses the read.
+    //! invalid, or if the shown coin control section lacks the address it asks
+    //! for (asking nothing); else copies the rows and coin control into a new
+    //! request, posts the read of the fee rate and returns the request's id.
+    //! The confirmation is asked for once the rate is there. 0 while unattached
+    //! or busy, and when the runner, closed at quit, refuses the read.
     Q_INVOKABLE quint64 send();
     //! Answers the confirmation of request `id`. False, and no call, unless
     //! the request is waiting for that answer.
@@ -143,13 +152,16 @@ private:
 
     enum class State { ReadingFeeRate, AwaitingConfirm, AwaitingGate, AttemptInFlight, AwaitingFee };
 
-    //! The one open request: the rows as confirmed, and the fee loop's state.
+    //! The one open request: the rows and the coin control as confirmed, and
+    //! the fee loop's state.
     struct Request {
         quint64 id{0};
         State state{State::ReadingFeeRate};
         quint64 gate_id{0};
         bool granted{false};
         QList<SendCoinsRecipient> recipients;
+        //! Nothing if the coin control section was hidden at the start.
+        std::optional<interfaces::WalletCoinControl> coin_control;
         std::unique_ptr<SendFeeNegotiator> negotiator;
     };
 
@@ -166,8 +178,8 @@ private:
     void postAttempt();
     void deliverAttempt(quint64 id, const AttemptResult& result);
     //! Every exit of a request but detach()'s: ends the gate's request if it was
-    //! granted, clears the rows on Sent, drops the request, clears busy, emits
-    //! finished and claims a URI that waited.
+    //! granted, clears the rows and the ticked coins on Sent, drops the request,
+    //! clears busy, emits finished and claims a URI that waited.
     void finish(SendAdapter::Outcome outcome, const QString& title, const QString& message, const QString& txid);
     void setBusy(bool busy);
     void onDisplayUnitChanged(int unit);
@@ -183,6 +195,7 @@ private:
 
     int m_marker;
     WalletOpGate& m_gate;
+    CoinControlAdapter& m_coin_control;
     SendRecipientModel m_recipients;
     WalletModel* m_wallet{nullptr};
     QmlCallRunner* m_runner{nullptr};

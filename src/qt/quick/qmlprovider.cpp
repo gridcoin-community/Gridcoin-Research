@@ -59,9 +59,11 @@ QmlProvider::QmlProvider(GuiFrontEnd& frontend)
     // first.
     m_wallet_prompt_latch = std::make_unique<WalletPromptLatch>();
     m_wallet_ops = std::make_unique<WalletOpGate>(m_marker, *m_wallet_prompt_latch);
+    // The send adapter keeps a reference to the coin control, and copies it
+    // into each send while the section is shown.
     m_coin_control = std::make_unique<CoinControlAdapter>(m_marker);
     m_poll_actions = std::make_unique<PollSubmitter>(m_marker, *m_wallet_ops);
-    m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops);
+    m_send_adapter = std::make_unique<SendAdapter>(m_marker, *m_wallet_ops, *m_coin_control);
     m_settings = std::make_unique<SettingsAdapter>(m_marker, *m_shell, *m_wallet_ops);
     m_security = std::make_unique<SecurityAdapter>(m_marker, frontend, *m_shell);
     m_researcher_setup = std::make_unique<ResearcherSetup>(m_marker, *m_shell);

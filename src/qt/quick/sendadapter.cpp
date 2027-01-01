@@ -12,6 +12,7 @@
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
+#include <qt/quick/coincontroladapter.h>
 #include <qt/quick/qmlcallrunner.h>
 #include <qt/quick/qmlprovider.h>
 #include <qt/quick/walletopgate.h>
@@ -111,8 +112,8 @@ struct SendAdapter::AttemptResult {
     WalletModel::SendCoinsReturn sent;
 };
 
-SendAdapter::SendAdapter(int marker, WalletOpGate& gate)
-    : QObject(nullptr), m_marker(marker), m_gate(gate), m_unit(BitcoinUnits::BTC)
+SendAdapter::SendAdapter(int marker, WalletOpGate& gate, CoinControlAdapter& coin_control)
+    : QObject(nullptr), m_marker(marker), m_gate(gate), m_coin_control(coin_control), m_unit(BitcoinUnits::BTC)
 {
 }
 
@@ -305,7 +306,9 @@ quint64 SendAdapter::send()
             m_recipients.setRow(row, value, {SendRecipientModel::AddressValidRole, SendRecipientModel::AmountValidRole});
         }
     }
-    if (!all_valid) return 0;
+    // Widgets sends without a valid change address, and the wallet picks one:
+    // the change would not go where the user asked, and a send is not undone.
+    if (!all_valid || m_coin_control.changeAddressMissing()) return 0;
 
     // The request's own copy: later edits, URIs and block heights do not
     // change what was confirmed. Only the first row carries the message, and
@@ -318,6 +321,7 @@ quint64 SendAdapter::send()
         if (row != 0 || !m_message_allowed) recipient.Message.clear();
         request.recipients.append(recipient);
     }
+    request.coin_control = m_coin_control.forRequest();
 
     // The confirmation shows the fee rate, which is the wallet's to say. The
     // wallet outlives the call, since the lane is drained before the wallet is
@@ -342,8 +346,11 @@ void SendAdapter::deliverFeeRate(quint64 id, CAmount fee_rate)
     // The request is in its new state before the signal and is not touched
     // after it.
     request->state = State::AwaitingConfirm;
+    // Empty when the wallet picks the change address.
+    const QString change_address =
+        request->coin_control ? QString::fromStdString(request->coin_control->dest_change) : QString();
     emit sendConfirmationRequested(id, QCoreApplication::translate("SendCoinsDialog", "Confirm send coins"),
-                                   SendCoinsDialog::FormatSendConfirmation(request->recipients, fee_rate, QString()));
+                                   SendCoinsDialog::FormatSendConfirmation(request->recipients, fee_rate, change_address));
 }
 
 bool SendAdapter::confirmSend(quint64 id, bool yes)
@@ -417,14 +424,15 @@ void SendAdapter::postAttempt()
     // before the wallet is detached.
     WalletModel& model = *m_wallet;
     const QList<SendCoinsRecipient> recipients = request.recipients;
+    const std::optional<interfaces::WalletCoinControl> coin_control = request.coin_control;
     const qint64 fee = request.negotiator->acceptedFee();
     auto holder = std::make_shared<AttemptResult>();
     const quint64 id = request.id;
     // A refused post leaves the request in flight; detach drops it.
     (void)m_gate.post(
         request.gate_id,
-        [&model, recipients, fee, holder](interfaces::Wallet&) {
-            holder->sent = model.sendCoins(recipients, std::nullopt, fee);
+        [&model, recipients, coin_control, fee, holder](interfaces::Wallet&) {
+            holder->sent = model.sendCoins(recipients, coin_control, fee);
         },
         [this, id, holder] { deliverAttempt(id, *holder); });
 }
@@ -474,7 +482,10 @@ void SendAdapter::finish(SendAdapter::Outcome outcome, const QString& title, con
 {
     const quint64 id = m_request->id;
     if (m_request->granted) m_gate.end(m_request->gate_id);
-    if (outcome == Sent) m_recipients.reset();
+    if (outcome == Sent) {
+        m_recipients.reset();
+        m_coin_control.selectionSent();
+    }
     m_request.reset();
     setBusy(false);
     emit finished(id, outcome, title, message, txid);
@@ -486,6 +497,7 @@ void SendAdapter::setBusy(bool busy)
 {
     if (busy == m_busy) return;
     m_busy = busy;
+    m_coin_control.setLocked(busy);
     emit busyChanged();
 }
 
