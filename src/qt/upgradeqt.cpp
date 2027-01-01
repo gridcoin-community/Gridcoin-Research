@@ -4,6 +4,7 @@
 
 #include "upgradeqt.h"
 #include "gridcoin/upgrade.h"
+#include "qt/guilog.h"
 #include "util.h"
 
 #include <QApplication>
@@ -75,7 +76,15 @@ int UpgradeQt::Msg(const std::string& text, const std::string& informativetext, 
     }
 }
 
-bool UpgradeQt::ResetBlockchain(QApplication& ResetBlockchainApp)
+UpgradeQt::ResetAction UpgradeQt::DecideReset(bool requested, bool core_started, bool stop_requested)
+{
+    if (!requested) return ResetAction::None;
+    if (!stop_requested) return ResetAction::Delete;
+
+    return core_started ? ResetAction::DeleteQuietly : ResetAction::Keep;
+}
+
+bool UpgradeQt::ResetBlockchain(QApplication& ResetBlockchainApp, bool show_result)
 {
     ResetBlockchainApp.processEvents();
     ResetBlockchainApp.setWindowIcon(QPixmap(":/images/gridcoin"));
@@ -86,7 +95,12 @@ bool UpgradeQt::ResetBlockchain(QApplication& ResetBlockchainApp)
 
     bool fSuccess = (DownloadStatus.GetCleanupBlockchainDataComplete() && !DownloadStatus.GetCleanupBlockchainDataFailed());
 
-    if (fSuccess)
+    if (!show_result)
+    {
+        if (!fSuccess) GUILogPrintf("%s", resetblockchain.ResetBlockchainMessages(Upgrade::CleanUp));
+    }
+
+    else if (fSuccess)
         Msg(_("Reset Blockchain Data: Blockchain data removal was a success"),
             _("The wallet will now shutdown. Please start your wallet to begin sync from zero"), false);
 
