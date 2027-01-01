@@ -590,6 +590,11 @@ void ResearcherModel::finishReload()
     }
 }
 
+void ResearcherModel::requestUpdate()
+{
+    m_gui_state.requestUpdate();
+}
+
 bool ResearcherModel::switchToSolo(const QString& email)
 {
     // Optimistically clear the noncruncher flag so the wizard's immediately
