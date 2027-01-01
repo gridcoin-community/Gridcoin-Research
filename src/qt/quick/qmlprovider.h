@@ -11,6 +11,7 @@ class AboutInfo;
 class AddressBookAdapter;
 class ClientStatus;
 class Clipboard;
+class CoinControlAdapter;
 class DebugInfo;
 class Diagnostics;
 class GuiFrontEnd;
@@ -65,6 +66,7 @@ public:
     Clipboard& clipboard();
     WalletPromptLatch& walletPromptLatch();
     WalletOpGate& walletOps();
+    CoinControlAdapter& coinControl();
     PollSubmitter& pollActions();
     SendAdapter& sendAdapter();
     SettingsAdapter& settings();
@@ -92,6 +94,7 @@ private:
     std::unique_ptr<Clipboard> m_clipboard;
     std::unique_ptr<WalletPromptLatch> m_wallet_prompt_latch;
     std::unique_ptr<WalletOpGate> m_wallet_ops;
+    std::unique_ptr<CoinControlAdapter> m_coin_control;
     std::unique_ptr<PollSubmitter> m_poll_actions;
     std::unique_ptr<SendAdapter> m_send_adapter;
     std::unique_ptr<SettingsAdapter> m_settings;

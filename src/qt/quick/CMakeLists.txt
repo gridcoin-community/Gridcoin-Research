@@ -56,6 +56,8 @@ qt_add_qml_module(gridcoinqml
         walletopgate.h
         sendrecipientmodel.cpp
         sendrecipientmodel.h
+        coincontroladapter.cpp
+        coincontroladapter.h
         sendadapter.cpp
         sendadapter.h
         settingsadapter.cpp

@@ -8,6 +8,7 @@
 #include "bridgetests.h"
 #include "callrunnertests.h"
 #include "carriedqmltests.h"
+#include "coincontroltests.h"
 #include "debuginfotests.h"
 #include "debugwindowwiringtests.h"
 #include "fonttests.h"
@@ -169,6 +170,9 @@ int main(int argc, char* argv[])
 
     QmlResearcherWizardTests test27;
     if (QTest::qExec(&test27) != 0) fInvalid = true;
+
+    QmlCoinControlTests test28;
+    if (QTest::qExec(&test28) != 0) fInvalid = true;
 
     // The test application swallows what its notify() catches; nothing a test
     // did not expect may be left.

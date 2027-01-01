@@ -10,6 +10,7 @@
 #include <qt/quick/aboutinfo.h>
 #include <qt/quick/addressbookadapter.h>
 #include <qt/quick/clientstatus.h>
+#include <qt/quick/coincontroladapter.h>
 #include <qt/quick/debuginfo.h>
 #include <qt/quick/diagnosticsadapter.h>
 #include <qt/quick/networkadapter.h>
@@ -203,6 +204,7 @@ void QmlFrontEnd::attachModels(const ModelBundle& models)
     m_provider->polls().attach(models.voting, models.voting_manager, *m_runner, m_callbacks.is_disconnect);
     m_provider->aboutInfo().attach(models.client, *m_runner);
     m_provider->walletOps().attach(models.wallet_interface, *m_runner);
+    m_provider->coinControl().attach(models.wallet, *m_runner);
     m_provider->pollActions().attach(models.voting, models.voting_manager, models.researcher_context, *m_runner,
                                      m_callbacks.is_disconnect);
     m_provider->sendAdapter().attach(models.wallet, &models.client, *m_runner);
@@ -343,6 +345,7 @@ void QmlFrontEnd::detachWallet()
     m_provider->walletOps().detach();
     m_provider->addressBook().detach();
     m_provider->sendAdapter().detach();
+    m_provider->coinControl().detach();
     m_provider->security().detach();
     m_provider->walletBackup().detach();
 }
