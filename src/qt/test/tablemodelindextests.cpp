@@ -12,8 +12,10 @@
 #include "qt/voting/votingmodel.h"
 
 #include <QAbstractItemModel>
+#include <QFile>
 #include <QIcon>
 #include <QImage>
+#include <QImageReader>
 #include <QModelIndex>
 #include <QPixmap>
 #include <QString>
@@ -89,15 +91,29 @@ void TableModelIndexTests::projectTableRefusesAnIndexOutsideItsRows()
 
 void TableModelIndexTests::projectTableNamesItsStateIcons()
 {
-    const std::map<QString, QImage> pictures{
-        {QStringLiteral("check"), Picture(QIcon(QStringLiteral(":/icons/round_green_check")))},
-        {QStringLiteral("warning"), Picture(QIcon(QStringLiteral(":/icons/warning")))},
-        {QStringLiteral("cross"), Picture(QIcon(QStringLiteral(":/icons/white_and_red_x")))},
+    const std::map<QString, QString> files{
+        {QStringLiteral("check"), QStringLiteral(":/icons/round_green_check")},
+        {QStringLiteral("warning"), QStringLiteral(":/icons/warning")},
+        {QStringLiteral("cross"), QStringLiteral(":/icons/white_and_red_x")},
     };
-    QVERIFY(!pictures.at(QStringLiteral("check")).isNull());
-    QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("warning")));
-    QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("cross")));
-    QVERIFY(pictures.at(QStringLiteral("warning")) != pictures.at(QStringLiteral("cross")));
+    std::map<QString, QImage> pictures;
+    for (const auto& [name, file] : files) {
+        QVERIFY2(QFile::exists(file), qPrintable(file));
+        pictures[name] = Picture(QIcon(file));
+    }
+
+    // The icons are SVG files. Qt reads those with a plugin, which some
+    // distributions package on its own. Without it the pictures are empty, and
+    // only the names are compared.
+    const bool svg = QImageReader::supportedImageFormats().contains("svg");
+    if (svg) {
+        for (const auto& [name, picture] : pictures) QVERIFY2(!picture.isNull(), qPrintable(name));
+        QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("warning")));
+        QVERIFY(pictures.at(QStringLiteral("check")) != pictures.at(QStringLiteral("cross")));
+        QVERIFY(pictures.at(QStringLiteral("warning")) != pictures.at(QStringLiteral("cross")));
+    } else {
+        qWarning("Qt has no SVG reader here: the icons' pictures are not compared");
+    }
 
     const std::vector<std::pair<ProjectRow::WhiteListStatus, QString>> states{
         {ProjectRow::True, QStringLiteral("check")},
@@ -137,7 +153,7 @@ void TableModelIndexTests::projectTableNamesItsStateIcons()
             const QVariant icon = m.data(cell, Qt::DecorationRole);
             const QString name = m.data(cell, ProjectTableModel::StateIconRole).toString();
             QCOMPARE(icon.isValid(), !name.isEmpty());
-            if (!name.isEmpty()) QCOMPARE(Picture(icon.value<QIcon>()), pictures.at(name));
+            if (svg && !name.isEmpty()) QCOMPARE(Picture(icon.value<QIcon>()), pictures.at(name));
         }
     }
 
