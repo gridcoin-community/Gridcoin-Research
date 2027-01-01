@@ -348,6 +348,14 @@ Rectangle {
             }
         }
 
+        CoinControlPanel {
+            objectName: "coinControlPanel"
+            visible: CoinControl.featuresEnabled
+            Layout.fillWidth: true
+            Layout.leftMargin: 10
+            Layout.rightMargin: 10
+        }
+
         Rectangle {
             id: bottomControls
             color: MMPTheme.ternaryBodyColor
@@ -371,8 +379,11 @@ Rectangle {
                 }
                 Button {
                     id: advancedCoinControlButton
+                    objectName: "coinControlButton"
                     icon.source: MMPTheme.themeSelect("qrc:/icons/buttons/ic_btn_sign_light.svg","qrc:/icons/buttons/ic_btn_sign_dark.svg")
                     text: qsTr("Advanced Coin Control")
+                    enabled: !SendCoins.busy
+                    onClicked: CoinControl.toggleFeatures()
                 }
 
                 Item {
