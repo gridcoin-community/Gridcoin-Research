@@ -65,6 +65,7 @@ qt_add_qml_module(gridcoinqmlapp
         BuildMismatchBanner.qml
         Circle.qml
         ClickableLink.qml
+        CoinControlPanel.qml
         ColorizableImage.qml
         CommandLineOptionsWindow.qml
         CoreMessageWindow.qml
