@@ -11,6 +11,8 @@
 //! and a scripted wallet: the section's option, the custom change address and
 //! its lookup, and Reset.
 //! Then what SendCoins takes from it into a send, and when it refuses one.
+//! Last, the section on the send page, and the wallet detached and attached
+//! again.
 //! It runs no event loop.
 class QmlCoinControlTests : public QObject
 {
@@ -37,9 +39,17 @@ private Q_SLOTS:
     void hiddenSentUnticksTheCoins();
     void unsentKeepsEverything();
     void missingChangeAddressRefusesTheSend();
+    void refusedSendMarksTheRows();
+    void hiddenBeforeTheConfirmation();
     void settingsChangeDuringASend();
     void detachDuringASendUnlocks();
     void lockedDuringASend();
+    void sectionKeepsItsValuesAcrossPages();
+    void typedAddressIsSent();
+    void sectionIsOffDuringASend();
+    void refusedSendMarksTheField();
+    void attachedAgainLooksUpTheAddress();
+    void frontEndDetachesIt();
 };
 
 #endif // BITCOIN_QT_QUICK_TEST_COINCONTROLTESTS_H
