@@ -266,6 +266,8 @@ BASE_SCRIPTS = [
     'rpc_getaddednodeinfo.py',
     # rpc_dumpcontracts.py: dumpcontracts refuses heights that are not on the chain.
     'rpc_dumpcontracts.py',
+    # rpc_exportstats1.py: exportstats1 returns for an endblock below the tip.
+    'rpc_exportstats1.py',
     'rpc_multisig.py',
     # rpc_votebyid.py: votebyid refuses a choice id outside 0..255.
     'rpc_votebyid.py',
@@ -295,6 +297,7 @@ BASE_SCRIPTS = [
     # feature_options_named_no.py: -noncruncher, -nonewprivs and -nobuildwarn are
     # taken by their own names on the command line and in the config file.
     'feature_options_named_no.py',
+    'feature_peer_timeout.py',
     # interface_cli_listener_check.py: the RPC client identifies the owner of the RPC
     # listener before it sends credentials; -rpcserviceuser and -rpcskiplistenercheck.
     'interface_cli_listener_check.py',
