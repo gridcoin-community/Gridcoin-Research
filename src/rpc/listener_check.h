@@ -151,8 +151,9 @@ bool AclGrantsWriteToOthers(const std::vector<AceFacts>& aces);
 PathSecurityFacts WindowsPathFacts(const util::winacl::ObservedAcl& acl);
 
 //! Both strings are Windows paths ('\\' or '/' separators, ASCII case-insensitive). True when
-//! listener_image equals self_image, or is gridcoinresearch.exe in self_image's directory, or in
-//! its parent when that directory is named "daemon" (the NSIS layout).
+//! listener_image equals self_image, or is a GUI (gridcoinresearch.exe, or gridcoinresearch-qml.exe,
+//! the QML one) in self_image's directory, or in its parent when that directory is named "daemon"
+//! (the NSIS layout).
 bool IsInstalledCoreImage(const std::string& listener_image, const std::string& self_image);
 
 //! The conf may name a service account: conf file and its directory owned by "0" (Windows:

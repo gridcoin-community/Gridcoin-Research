@@ -1292,10 +1292,14 @@ BOOST_AUTO_TEST_CASE(core_image_names)
 {
     BOOST_CHECK(IsCoreImageName(L"gridcoinresearchd.exe"));
     BOOST_CHECK(IsCoreImageName(L"gridcoinresearch.exe"));
+    BOOST_CHECK(IsCoreImageName(L"gridcoinresearch-qml.exe"));
     BOOST_CHECK(IsCoreImageName(L"GridcoinResearchD.EXE"));
+    BOOST_CHECK(IsCoreImageName(L"GridcoinResearch-QML.EXE"));
     BOOST_CHECK(!IsCoreImageName(L"gridcoin-service.exe"));
     BOOST_CHECK(!IsCoreImageName(L"gridcoinresearchd"));
     BOOST_CHECK(!IsCoreImageName(L"xgridcoinresearchd.exe"));
+    BOOST_CHECK(!IsCoreImageName(L"gridcoinresearch-qml"));
+    BOOST_CHECK(!IsCoreImageName(L"xgridcoinresearch-qml.exe"));
     BOOST_CHECK(!IsCoreImageName(L""));
 }
 
