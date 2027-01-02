@@ -7,8 +7,14 @@
 
 #include <memory>
 #include <QAbstractTableModel>
+#include <QByteArray>
+#include <QHash>
+#include <QString>
 #include <QStringList>
 
+#include <vector>
+
+class ProjectRow;
 class ProjectTableData;
 class ResearcherModel;
 
@@ -27,6 +33,12 @@ public:
         Cpid,
     };
 
+    //! The name of the cell's state icon: "check", "warning", "cross", or ""
+    //! for a cell without one. DecorationRole's icon follows from it.
+    enum Role {
+        StateIconRole = Qt::UserRole + 1,
+    };
+
     explicit ProjectTableModel(
         ResearcherModel *parent = nullptr,
         const bool extended = true);
@@ -42,11 +54,18 @@ public:
     QModelIndex index(int row, int column, const QModelIndex &parent) const override;
     Qt::ItemFlags flags(const QModelIndex &index) const override;
     void sort(int column, Qt::SortOrder order) override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    //! Replaces the rows with ones the caller read itself, in the present sort
+    //! order. Needs no ResearcherModel.
+    void setRows(std::vector<ProjectRow> rows);
 
 public slots:
     void refresh();
 
 private:
+    static QString stateIcon(const ProjectRow& row, int column);
+
     ResearcherModel *m_model;
     QStringList m_columns;
     std::unique_ptr<ProjectTableData> m_data;

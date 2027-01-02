@@ -22,6 +22,8 @@ private slots:
     void coreFileOpenDecision();
     void webLinkHtml_data();
     void webLinkHtml();
+    void linkRule_data();
+    void linkRule();
     void pollTitleLabelsShowPlainText();
 };
 
