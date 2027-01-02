@@ -294,9 +294,8 @@ QString HtmlEscape(const std::string& str, bool fMultiLine)
     return HtmlEscape(QString::fromStdString(str), fMultiLine);
 }
 
-QString WebLinkHtml(const QString& url)
+QString WebLinkTarget(const QString& url)
 {
-    const QString text = url.toHtmlEscaped();
     const QUrl parsed(url, QUrl::StrictMode);
     const QString scheme = parsed.scheme();
 
@@ -304,12 +303,22 @@ QString WebLinkHtml(const QString& url)
         || parsed.host().isEmpty()
         || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
     {
+        return QString();
+    }
+
+    return QString::fromUtf8(parsed.toEncoded());
+}
+
+QString WebLinkHtml(const QString& url)
+{
+    const QString text = url.toHtmlEscaped();
+    const QString target = WebLinkTarget(url);
+
+    if (target.isEmpty()) {
         return text;
     }
 
-    const QString target = QString::fromUtf8(parsed.toEncoded()).toHtmlEscaped();
-
-    return QStringLiteral("<a href=\"%1\">%2</a>").arg(target, text);
+    return QStringLiteral("<a href=\"%1\">%2</a>").arg(target.toHtmlEscaped(), text);
 }
 
 SecureString SecureStringFromQString(const QString& text)

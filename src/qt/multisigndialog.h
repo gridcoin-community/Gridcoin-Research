@@ -6,8 +6,8 @@
 #define BITCOIN_QT_MULTISIGNDIALOG_H
 
 #include <QDialog>
+#include <QString>
 
-#include <cstdint>
 #include <vector>
 
 namespace Ui {
@@ -37,6 +37,22 @@ class MultisignPSGTDialog : public QDialog
 public:
     explicit MultisignPSGTDialog(QWidget* parent = nullptr);
     ~MultisignPSGTDialog();
+
+    //! \name The dialog's texts, shared with the QML front end's Multisign page
+    //! @{
+
+    //! The human-readable report on a described PSGT, with its amounts in
+    //! display unit \p unit (a BitcoinUnits::Unit). Plain text: it holds
+    //! strings that come from the PSGT.
+    static QString DescribePSGT(const interfaces::PSGTDescription& description, int unit);
+    //! The bytes of the base64 text \p text, whose white space is ignored, in
+    //! \p bytes. A text of white space alone gives no bytes. False when the
+    //! text is not base64.
+    static bool DecodePSGTText(const QString& text, std::vector<unsigned char>& bytes);
+    //! \p psgt_bytes as base64, empty for no bytes.
+    static QString EncodePSGTText(const std::vector<unsigned char>& psgt_bytes);
+
+    //! @}
 
     void setModel(WalletModel *model);
 
@@ -73,12 +89,9 @@ private:
     //! interface is available, the "wallet's signature present" line).
     void renderDecoded(const interfaces::PSGTDescription& description);
 
-    //! Format a satoshi amount with BitcoinUnits in the wallet's selected display
-    //! unit (consistent with the rest of the GUI), falling back to GRC.
-    QString FormatAmount(int64_t nValue) const;
-
-    //! Build the human-readable decoded-PSGT description shown in the decoded view.
-    QString DescribePSGT(const interfaces::PSGTDescription& description) const;
+    //! The wallet's selected display unit (consistent with the rest of the GUI),
+    //! falling back to GRC.
+    int displayUnit() const;
 
     void setStatus(const QString& text, bool error);
 
