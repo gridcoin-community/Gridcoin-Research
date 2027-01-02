@@ -143,6 +143,11 @@ public:
 
     std::vector<ProjectRow> buildProjectTable(bool extended = true) const;
 
+    //! Map one node-side project row into a Qt ProjectRow, translating the
+    //! whitelist status and resolving the (translatable) error label. Reads no
+    //! member, so a caller that has the rows already needs no model.
+    static ProjectRow mapProjectRow(const interfaces::ResearcherProjectRow& src);
+
     // V3 beacon ownership proof support
     bool isV14Enabled() const;
     bool hasV3CapableProjects() const;
@@ -181,10 +186,6 @@ private:
     //! the groups of fields that differ.
     void install(interfaces::ResearcherSnapshot next, bool notify);
 
-    //! Map one node-side project row into a Qt ProjectRow, translating the
-    //! whitelist status and resolving the (translatable) error label.
-    ProjectRow mapProjectRow(const interfaces::ResearcherProjectRow& src) const;
-
 signals:
     void researcherChanged();
     void beaconChanged();
@@ -199,6 +200,9 @@ signals:
 public slots:
     //! Reload the core's researcher state (a user action), off the GUI thread.
     void reload();
+    //! Ask the core for a push now rather than at its own cadence. For a caller
+    //! that changed the researcher state without going through this model.
+    void requestUpdate();
     bool switchToSolo(const QString& email);
     bool switchToPool();
     bool switchToNoncruncher();

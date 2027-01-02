@@ -7,7 +7,15 @@
 
 #include <QIcon>
 
+#include <algorithm>
+#include <utility>
+
 namespace {
+//! StateIconRole's values.
+const QString ICON_CHECK = QStringLiteral("check");
+const QString ICON_WARNING = QStringLiteral("warning");
+const QString ICON_CROSS = QStringLiteral("cross");
+
 //!
 //! \brief Compares rows in a project table for sorting order.
 //!
@@ -190,37 +198,16 @@ QVariant ProjectTableModel::data(const QModelIndex &index, int role) const
             }
             break;
 
-        case Qt::DecorationRole:
-            switch (index.column()) {
-                case Eligible:
-                    if (row->m_error.isEmpty()) {
-                        return QIcon(":/icons/round_green_check");
-                    }
-                    break;
-                case Whitelisted:
-                    if (row->m_whitelisted == ProjectRow::WhiteListStatus::True) {
-                        return QIcon(":/icons/round_green_check");
-                    } else if (row->m_whitelisted == ProjectRow::WhiteListStatus::Excluded) {
-                        return QIcon(":/icons/warning");
-                    } else if (row->m_whitelisted == ProjectRow::WhiteListStatus::Manually_Greylisted) {
-                        return QIcon(":/icons/warning");
-                    } else if (row->m_whitelisted == ProjectRow::WhiteListStatus::Automatically_Greylisted) {
-                        return QIcon(":/icons/warning");
-                    } else if (row->m_whitelisted == ProjectRow::WhiteListStatus::False) {
-                        return QIcon(":/icons/white_and_red_x");
-                    }
-                    break;
-                case GDPRControls:
-                    if (row->m_gdpr_controls && *row->m_gdpr_controls && row->m_error.isEmpty()) {
-                        if (row->m_rac <= 0) {
-                                return QIcon(":/icons/warning");
-                            } else {
-                                return QIcon(":/icons/round_green_check");
-                        }
-                    }
-                    break;
-            }
+        case Qt::DecorationRole: {
+            const QString name = stateIcon(*row, index.column());
+            if (name == ICON_CHECK) return QIcon(":/icons/round_green_check");
+            if (name == ICON_WARNING) return QIcon(":/icons/warning");
+            if (name == ICON_CROSS) return QIcon(":/icons/white_and_red_x");
             break;
+        }
+
+        case StateIconRole:
+            return stateIcon(*row, index.column());
 
         case Qt::TextAlignmentRole:
             switch (index.column()) {
@@ -233,6 +220,41 @@ QVariant ProjectTableModel::data(const QModelIndex &index, int role) const
     }
 
     return QVariant();
+}
+
+QString ProjectTableModel::stateIcon(const ProjectRow& row, int column)
+{
+    switch (column) {
+        case Eligible:
+            if (row.m_error.isEmpty()) return ICON_CHECK;
+            break;
+        case Whitelisted:
+            switch (row.m_whitelisted) {
+                case ProjectRow::WhiteListStatus::True:
+                    return ICON_CHECK;
+                case ProjectRow::WhiteListStatus::Excluded:
+                case ProjectRow::WhiteListStatus::Manually_Greylisted:
+                case ProjectRow::WhiteListStatus::Automatically_Greylisted:
+                    return ICON_WARNING;
+                case ProjectRow::WhiteListStatus::False:
+                    return ICON_CROSS;
+            }
+            break;
+        case GDPRControls:
+            if (row.m_gdpr_controls && *row.m_gdpr_controls && row.m_error.isEmpty()) {
+                return row.m_rac <= 0 ? ICON_WARNING : ICON_CHECK;
+            }
+            break;
+    }
+
+    return QString("");
+}
+
+QHash<int, QByteArray> ProjectTableModel::roleNames() const
+{
+    QHash<int, QByteArray> names = QAbstractTableModel::roleNames();
+    names.insert(StateIconRole, "stateIcon");
+    return names;
 }
 
 QVariant ProjectTableModel::headerData(int section, Qt::Orientation orientation, int role) const
@@ -275,6 +297,13 @@ void ProjectTableModel::sort(int column, Qt::SortOrder order)
     emit layoutAboutToBeChanged();
     m_data->sort(column, order);
     emit layoutChanged();
+}
+
+void ProjectTableModel::setRows(std::vector<ProjectRow> rows)
+{
+    beginResetModel();
+    m_data->reload(std::move(rows));
+    endResetModel();
 }
 
 void ProjectTableModel::refresh()

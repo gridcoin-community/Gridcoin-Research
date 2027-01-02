@@ -489,7 +489,7 @@ QString ResearcherModel::formatBeaconVerificationCode() const
     return QString::fromStdString(m_snapshot.beacon_verification_code);
 }
 
-ProjectRow ResearcherModel::mapProjectRow(const interfaces::ResearcherProjectRow& src) const
+ProjectRow ResearcherModel::mapProjectRow(const interfaces::ResearcherProjectRow& src)
 {
     using WS = interfaces::ResearcherProjectRow::WhitelistStatus;
     using EK = interfaces::ResearcherProjectRow::ErrorKind;
@@ -588,6 +588,11 @@ void ResearcherModel::finishReload()
         m_reload_again = false;
         reload();
     }
+}
+
+void ResearcherModel::requestUpdate()
+{
+    m_gui_state.requestUpdate();
 }
 
 bool ResearcherModel::switchToSolo(const QString& email)
